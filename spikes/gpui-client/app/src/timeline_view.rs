@@ -171,7 +171,7 @@ pub struct TimelineView {
     /// Effective row index carrying the "Read up to here" divider below it.
     read_marker_ix: Option<usize>,
     /// Short-lived acknowledgement toast after clicking "Request keys and retry".
-    key_request_toast: Option<(RequestId, SharedString)>,
+    key_request_toast: Option<RequestId>,
     key_request_toast_timer: Option<Task<()>>,
     /// What rows draw from Core's state alone: history-key requests and the
     /// repair of gaps. A change repaints and measures the rows that show it.
@@ -225,11 +225,7 @@ impl TimelineView {
                     this.sync_read_marker(cx);
                 }
                 StoreEvent::Failed { request_id, .. } => {
-                    if this
-                        .key_request_toast
-                        .as_ref()
-                        .is_some_and(|(id, _)| id == request_id)
-                    {
+                    if this.key_request_toast == Some(*request_id) {
                         this.key_request_toast = None;
                         this.key_request_toast_timer = None;
                         cx.notify();
@@ -296,17 +292,13 @@ impl TimelineView {
     /// Shows the immediate "Decryption key requested" acknowledgement toast for
     /// 4 seconds, clearing early if `request_id` fails.
     pub fn show_key_request_toast(&mut self, request_id: RequestId, cx: &mut Context<Self>) {
-        self.key_request_toast = Some((request_id, t("timeline.keyRequestToast")));
+        self.key_request_toast = Some(request_id);
         self.key_request_toast_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(KEY_REQUEST_TOAST_DURATION)
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this
-                    .key_request_toast
-                    .as_ref()
-                    .is_some_and(|(id, _)| *id == request_id)
-                {
+                if this.key_request_toast == Some(request_id) {
                     this.key_request_toast = None;
                     this.key_request_toast_timer = None;
                     cx.notify();
@@ -317,12 +309,38 @@ impl TimelineView {
     }
 
     fn sync_read_marker(&mut self, cx: &mut Context<Self>) {
-        let marker_id = self
+        let state = self.store.read(cx).state();
+        let has_unread_marker = self
             .model
             .navigation
             .as_ref()
-            .and_then(|n| n.read_marker_display_event_id.as_deref());
-        let me = row::actions::own_user_id(self.store.read(cx).state());
+            .and_then(|n| n.first_unread_display_event_id.as_deref())
+            .is_some();
+        let in_thread = matches!(self.model.key.kind, TimelineKind::Thread { .. });
+        let marker_id = if has_unread_marker {
+            None
+        } else {
+            self.model
+                .navigation
+                .as_ref()
+                .and_then(|n| {
+                    n.read_marker_display_event_id
+                        .as_deref()
+                        .or(n.read_marker_event_id.as_deref())
+                })
+                .or_else(|| {
+                    (!in_thread)
+                        .then(|| {
+                            state
+                                .live_signals
+                                .rooms
+                                .get(self.model.key.room_id())
+                                .and_then(|r| r.fully_read_event_id.as_deref())
+                        })
+                        .flatten()
+                })
+        };
+        let me = row::actions::own_user_id(state);
         let next = effective_read_marker_index(&self.model.items, marker_id, me);
         if next == self.read_marker_ix {
             return;
@@ -1063,8 +1081,7 @@ impl Render for TimelineView {
             .and_then(|n| row::bars::read_state_status(n.read_state_sync));
         let key_request_toast = self
             .key_request_toast
-            .as_ref()
-            .map(|(_, text)| text.clone());
+            .map(|_| t("timeline.keyRequestToast"));
         let paginating_top =
             self.model.back == PaginationState::Paginating && self.visible.start == 0;
         {

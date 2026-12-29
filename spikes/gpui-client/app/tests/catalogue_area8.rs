@@ -468,17 +468,6 @@ fn timeline_replacement_room_presence_read_marker_locked_send_and_key_toast(
 
     for lang in LOCALES {
         set_lang(lang);
-        // Trigger a fresh key request toast in the active language so its
-        // translated text is verified in every locale.
-        timeline.update(vcx, |view, cx| {
-            view.show_key_request_toast(
-                RequestId {
-                    connection_id: RuntimeConnectionId(1),
-                    sequence: 99,
-                },
-                cx,
-            )
-        });
         settle(vcx);
 
         let shown = painted(vcx);
@@ -542,11 +531,15 @@ fn timeline_replacement_room_presence_read_marker_locked_send_and_key_toast(
     set_lang("en");
 
     // Failed RequestRoomKey clears the key-request toast immediately.
+    let failed_req = RequestId {
+        connection_id: RuntimeConnectionId(1),
+        sequence: 99,
+    };
+    timeline.update(vcx, |view, cx| view.show_key_request_toast(failed_req, cx));
+    settle(vcx);
+    assert!(contains_text(&painted(vcx), &t("timeline.keyRequestToast")));
     tx.unbounded_send(BridgeMsg::Failed {
-        request_id: RequestId {
-            connection_id: RuntimeConnectionId(1),
-            sequence: 99,
-        },
+        request_id: failed_req,
         failure: CoreFailure::StoreUnavailable,
     })
     .unwrap();
@@ -555,6 +548,20 @@ fn timeline_replacement_room_presence_read_marker_locked_send_and_key_toast(
         !contains_text(&painted(vcx), &t("timeline.keyRequestToast")),
         "failed key request must clear keyRequestToast"
     );
+
+    // When an unread marker is present, readMarker is suppressed (matches Tauri).
+    tx.unbounded_send(nav_event(
+        &key,
+        Some("$e-away:example.invalid"),
+        Some("$e-offline:example.invalid"),
+    ))
+    .unwrap();
+    settle(vcx);
+    assert!(
+        !contains_text(&painted(vcx), &t("timeline.readMarker")),
+        "readMarker must be hidden while unreadMarker is shown"
+    );
+    assert!(vcx.debug_bounds("read-marker").is_none());
 
     // Unlocking switches Waiting to send -> Sending; clearing read marker & replacement room hides them.
     let unlocked = ready_session_state(false);
