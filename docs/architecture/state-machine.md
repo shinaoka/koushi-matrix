@@ -2960,7 +2960,11 @@ stateDiagram-v2
   tracked unread roots outside the room's current timeline window, so reading
   an older thread can clear its room and native badges.
 - The reducer derives both thread fields from the per-root SDK thread-cache
-  values its room timeline actors observed (`ThreadUnreadObserved`), so the values
+  values its room timeline actors observed (`ThreadUnreadObserved`). The room
+  actor publishes only changed attention, or the first observation for a root
+  in its lifetime. Room leave and session reset retire the actor, so the next
+  actor can replay the first observation even if the SDK value is unchanged.
+  The values
   are session-scoped mirrors and are never persisted or computed in React. They
   survive a room-list snapshot (which does not carry them) and are cleared with
   the session. `RoomAttentionProjection.has_unread_content` and
@@ -4853,6 +4857,65 @@ sanitizes it before exposing it through `TimelineItem.formatted`.
   pretty-printed and minified equivalent markup must produce equivalent compact
   layout. This normalization happens after Rust-owned UTF-16 link/spoiler range
   projection and must not shift those range inputs.
+
+## Derived timeline projections (#2795)
+
+These projections are derived, never product truth. Product state remains the
+committed canonical timeline, the timeline generation fence and the bounded
+thread-root/quote ledgers.
+
+- **Ownership and lifetime.** One `PreviewProjectionCache`,
+  `RoomThreadActivityIndex` and `QuoteDependencyIndex` belong to one timeline
+  actor (the thread-unread signature/sender map belongs to the shared
+  `ThreadRootProjectionService` and is cleared for a room on confirmed leave).
+  Entries are bounded by the existing cache constants; the last consumer is the
+  owning actor or room clear, which releases them with the actor. No derived
+  plaintext is persisted or crosses accounts.
+- **Invalidation inputs.** A preview entry is valid for `(event id, content
+  revision)` over body, formatted body, spoiler spans, mentions and media
+  filename. Root activity depends on the committed batch's replaced/added rows
+  and the canonical root set; quote dependents depend on committed quote-target
+  edges and ledger settlements; thread unread depends on the room-side summary
+  signature, latest sender, stored attention and targeted root identity. Local
+  quote overlay updates its dependency entry when a row changes.
+- **Demand and coalescing.** Activity rows and thread activity compute the
+  preview once at first demand and reuse it across consumers. A hidden Activity
+  pane and unrelated batches do no preview parsing for unchanged events; a
+  targeted thread read reads one root's SDK cache; a scheduled recheck reads
+  only outstanding roots. MCP Recent reads use the same projection and its
+  own immutable pagination scope, not a second projection path.
+- **Hidden account.** `AccountVisibility` has two states. `Shown → Hidden` (the
+  tab of another account is selected) stops the actor from starting automatic
+  fetches; triggers go on being recorded. `Hidden → Shown` starts the deferred
+  live-tail refresh unless it was cancelled meanwhile, then the pending gap
+  inspection, then a held topology snapshot, and releases the waiting quote and
+  thread lookups. Selecting a third account keeps `Hidden`; clearing the
+  selection at shutdown is no transition. Which work waits is listed under
+  [Account demand](overview.md#demand-driven-timeline-projections-2795).
+- **Always-on bookkeeping.** Position publication is skipped when a batch only
+  changes metadata outside the position index (same event identity, text byte
+  totals, readability, redaction and thread root). Undecryptable-event evidence
+  updates by event identity from the diff stream; removals request a rebuild
+  only while UTD evidence exists, and resets/recovery snapshots rebuild it. The
+  no-premature-recovery-close rule across gaps is unchanged.
+- **Receipts and reducer projections.** Compact live receipt summaries read the
+  maintained per-endpoint reader indexes: one endpoint yields its exact count
+  and newest three readers without materializing the full set; a row with
+  policy-hidden partners merges the involved endpoints by user once, excluding
+  own and ignored readers, while the paged popover keeps its revision-bound
+  union. A draft-store revision token changes only on a real draft mutation and
+  drives persistence/lifecycle decisions without per-action clones or full
+  comparisons; thread badge totals change by the affected root's delta and
+  room-list replacement sums all roots once; the open scheduled-sends list
+  recomposes only for actions that can change its inputs.
+- **Failure, reset and reactivation.** A stale generation rejects the commit
+  and neither mutates indexes nor publishes. Recovery/reset replaces the
+  canonical window and rebuilds the indexes from the authoritative items,
+  clears the preview cache and re-arms demand on the next read. Failed
+  hydration/aggregate refreshes keep their existing bounded retry and terminal
+  records; reactivation starts from the rebuilt state without replaying hidden
+  frames. A renderer view reactivates by reading the current model and only
+  notifying or reporting viewport demand for events that apply to its key.
 
 ## Profiles And Avatars
 

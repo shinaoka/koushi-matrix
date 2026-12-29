@@ -230,12 +230,18 @@ impl TimelineManagerActor {
 
     /// A thread receipt can originate in the room timeline. Refresh the room's
     /// SDK-owned attention on success, even when no thread pane is mounted.
-    pub(super) async fn refresh_room_after_thread_read(&mut self, room_id: &str) {
+    pub(super) async fn refresh_room_after_thread_read(
+        &mut self,
+        room_id: &str,
+        root_event_id: &str,
+    ) {
         if let Some((_, handle)) = self.timelines.iter().find(
             |(key, _)| matches!(&key.kind, TimelineKind::Room { room_id: id } if id == room_id),
         ) {
             let _ = handle
-                .send_control(TimelineActorControl::RefreshThreadUnread)
+                .send_control(TimelineActorControl::RefreshThreadUnreadRoot {
+                    root_event_id: root_event_id.to_owned(),
+                })
                 .await;
         }
     }

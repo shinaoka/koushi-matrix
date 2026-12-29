@@ -1733,6 +1733,8 @@ pub(super) struct TimelineGapRepairTracker {
     next_serial: u64,
     pub(super) active_serial: Option<u64>,
     pub(super) pending_trigger: Option<TimelineGapRepairTrigger>,
+    /// A topology snapshot that waits for the account's tab (#2795).
+    held_topology_snapshot: bool,
     pub(super) gap_count: u32,
     attempt_gap_id: Option<TimelineGapId>,
     attempt_demand_revision: Option<u64>,
@@ -1772,6 +1774,12 @@ impl TimelineGapRepairTracker {
             self.pending_trigger
                 .map_or(trigger, |pending| pending.max(trigger)),
         );
+    }
+
+    /// Demand ended: nothing waits for an inspection any more.
+    pub(super) fn clear_pending(&mut self) {
+        self.pending_trigger = None;
+        self.held_topology_snapshot = false;
     }
 
     fn replace_projected_gaps(
@@ -2020,6 +2028,13 @@ impl TimelineActor {
             return;
         }
 
+        // #2795: started when the account's tab is shown, unless the manager
+        // cancels or replaces it first.
+        if !self.account_visibility.is_shown() {
+            self.deferred_live_tail_start = Some((epoch, operation_generation, limit));
+            return;
+        }
+
         let cancellation = MatrixLiveTailRefreshCancellation::new();
         let task_cancellation = cancellation.clone();
         let session = self.session.clone();
@@ -2053,6 +2068,29 @@ impl TimelineActor {
                 .await;
         });
         self.live_tail_refresh = Some((operation_generation, cancellation, task));
+    }
+
+    /// #2795: another account tab came on screen. Automatic fetches of a hidden
+    /// account wait; those that were held start when its tab returns, from the
+    /// state the room has then.
+    pub(super) async fn handle_account_visibility_changed(&mut self) {
+        if !self.account_visibility.is_shown() {
+            self.handle_cancel_link_previews(koushi_protocol::ids::RequestId {
+                connection_id: koushi_protocol::ids::RuntimeConnectionId(0),
+                sequence: 0,
+            });
+            return;
+        }
+        if self.live_tail_refresh.is_none()
+            && let Some((epoch, operation_generation, limit)) = self.deferred_live_tail_start.take()
+        {
+            self.start_live_tail_refresh(epoch, operation_generation, limit);
+        }
+        self.start_pending_timeline_gap_inspection().await;
+        if std::mem::take(&mut self.gap_repair.held_topology_snapshot) {
+            self.request_timeline_gap_inspection(TimelineGapRepairTrigger::LiveTailSnapshot)
+                .await;
+        }
     }
 
     pub(super) fn cancel_live_tail_start(&mut self, operation_generation: u64) {
@@ -2208,10 +2246,22 @@ impl TimelineActor {
         if !matches!(self.key.kind, TimelineKind::Room { .. }) {
             return;
         }
+        // #2795: a snapshot outranks the other triggers in the single pending
+        // slot. Held there, it would replace the repair that waits with it.
+        if matches!(trigger, TimelineGapRepairTrigger::LiveTailSnapshot)
+            && !self.account_visibility.is_shown()
+        {
+            self.gap_repair.held_topology_snapshot = true;
+            return;
+        }
         self.gap_repair.queue_inspection(trigger);
         self.start_pending_timeline_gap_inspection().await;
     }
     pub(super) async fn start_pending_timeline_gap_inspection(&mut self) {
+        // #2795: the trigger stays queued while the account's tab is hidden.
+        if !self.account_visibility.is_shown() {
+            return;
+        }
         if self.pagination_task.is_some()
             || self.gap_projection_correlation.is_pending()
             || self.pending_gap_projection.is_some()

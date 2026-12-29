@@ -775,7 +775,7 @@ pub(crate) fn handle_composer_drafts_loaded(
         return Vec::new();
     }
 
-    state.composer_drafts = drafts;
+    state.composer_drafts.replace_with(drafts);
     let mut effects = Vec::new();
     if let Some(room_id) = state.timeline.room_id.clone()
         && state.timeline.composer.pending_transaction_id.is_none()

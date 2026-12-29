@@ -694,41 +694,6 @@ fn timeline_diff_items_mut(diffs: &mut [TimelineDiff]) -> impl Iterator<Item = &
     })
 }
 
-/// Project the originals for `targets` found in `batch` (preferred) or in
-/// `canonical`, in a single pass per source.
-fn known_originals(
-    room_id: &str,
-    targets: &[String],
-    batch: &[&TimelineItem],
-    canonical: &[TimelineItem],
-    hydration: &ReplyQuoteHydration,
-    batch_descriptors: &HashMap<String, Option<ReplyQuoteMedia>>,
-) -> HashMap<String, ReplyQuote> {
-    let wanted: HashSet<&str> = targets.iter().map(String::as_str).collect();
-    if wanted.is_empty() {
-        return HashMap::new();
-    }
-    let mut originals = HashMap::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    for item in batch.iter().copied().chain(canonical.iter()) {
-        let Some(event_id) = super::item_projection::timeline_item_event_id(item) else {
-            continue;
-        };
-        if !wanted.contains(event_id) || !seen.insert(event_id.to_owned()) {
-            continue;
-        }
-        if let Some(quote) = reply_quote_from_timeline_item_with_media(
-            room_id,
-            event_id,
-            item,
-            quote_media_for(event_id, batch_descriptors, hydration),
-        ) {
-            originals.insert(event_id.to_owned(), quote);
-        }
-    }
-    originals
-}
-
 /// Originals a batch projects plus the changes they caused.
 #[derive(Debug, Default)]
 pub(super) struct BatchReplyQuotes {
@@ -768,14 +733,41 @@ fn merge_originals_for(
     merged
 }
 
-/// The original targets a batch overlay must derive: the batch's own quote
-/// targets, plus every displayed quote target (the actor's canonical items or a
-/// pending send) that this batch changes.
-///
-/// A batch can change an original that only a canonical item or a pending send
-/// quotes — for example an unrelated transaction-backed item shares the batch
-/// with the redaction — and a pre-commit consumer must see that newest value
-/// instead of the previous committed one.
+#[cfg(test)]
+fn known_originals(
+    room_id: &str,
+    targets: &[String],
+    batch: &[&TimelineItem],
+    canonical: &[TimelineItem],
+    hydration: &ReplyQuoteHydration,
+    batch_descriptors: &HashMap<String, Option<ReplyQuoteMedia>>,
+) -> HashMap<String, ReplyQuote> {
+    let wanted: HashSet<&str> = targets.iter().map(String::as_str).collect();
+    if wanted.is_empty() {
+        return HashMap::new();
+    }
+    let mut originals = HashMap::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for item in batch.iter().copied().chain(canonical.iter()) {
+        let Some(event_id) = super::item_projection::timeline_item_event_id(item) else {
+            continue;
+        };
+        if !wanted.contains(event_id) || !seen.insert(event_id.to_owned()) {
+            continue;
+        }
+        if let Some(quote) = reply_quote_from_timeline_item_with_media(
+            room_id,
+            event_id,
+            item,
+            quote_media_for(event_id, batch_descriptors, hydration),
+        ) {
+            originals.insert(event_id.to_owned(), quote);
+        }
+    }
+    originals
+}
+
+#[cfg(test)]
 fn batch_original_targets<'b, 'd>(
     batch: &[&'b TimelineItem],
     displayed: impl IntoIterator<Item = &'d str>,
@@ -794,6 +786,138 @@ fn batch_original_targets<'b, 'd>(
         }
     }
     targets.into_iter().collect()
+}
+
+/// Resolve originals for `targets` from the batch first, then from the
+/// canonical window through the committed rank map. O(targets), not O(window).
+fn known_originals_indexed(
+    room_id: &str,
+    targets: &[String],
+    batch: &[&TimelineItem],
+    canonical: &[TimelineItem],
+    ranks: &HashMap<String, u64>,
+    hydration: &ReplyQuoteHydration,
+    batch_descriptors: &HashMap<String, Option<ReplyQuoteMedia>>,
+) -> HashMap<String, ReplyQuote> {
+    if targets.is_empty() {
+        return HashMap::new();
+    }
+    let batch_by_event = batch
+        .iter()
+        .filter_map(|item| {
+            super::item_projection::timeline_item_event_id(item).map(|id| (id, *item))
+        })
+        .collect::<HashMap<_, _>>();
+    let mut originals = HashMap::new();
+    for target in targets {
+        let item = batch_by_event.get(target.as_str()).copied().or_else(|| {
+            ranks
+                .get(target)
+                .copied()
+                .and_then(|rank| usize::try_from(rank).ok())
+                .and_then(|rank| canonical.get(rank))
+        });
+        let Some(item) = item else {
+            continue;
+        };
+        if let Some(quote) = reply_quote_from_timeline_item_with_media(
+            room_id,
+            target,
+            item,
+            quote_media_for(target, batch_descriptors, hydration),
+        ) {
+            originals.insert(target.clone(), quote);
+        }
+    }
+    originals
+}
+
+/// Reverse dependency index for reply-quote targets in the canonical window.
+///
+/// `dependents` maps an original event id to the row event ids that quote it,
+/// so an edit/redaction of an off-screen original reaches a visible row without
+/// walking the retained window. `unresolved` is the subset whose row still
+/// waits for the original (`Loading`/`Failed`). Only identities are retained.
+#[derive(Default)]
+pub(super) struct QuoteDependencyIndex {
+    dependents: HashMap<String, HashSet<String>>,
+    unresolved: HashMap<String, HashSet<String>>,
+}
+
+impl QuoteDependencyIndex {
+    pub(super) fn from_items(items: &[TimelineItem]) -> Self {
+        let mut index = Self::default();
+        for item in items {
+            index.add(item);
+        }
+        index
+    }
+
+    fn add(&mut self, item: &TimelineItem) {
+        let Some(row_event_id) = super::item_projection::timeline_item_event_id(item) else {
+            return;
+        };
+        let Some(quote) = item.reply_quote.as_ref() else {
+            return;
+        };
+        self.dependents
+            .entry(quote.event_id.clone())
+            .or_default()
+            .insert(row_event_id.to_owned());
+        if reply_quote_is_unresolved(quote) {
+            self.unresolved
+                .entry(quote.event_id.clone())
+                .or_default()
+                .insert(row_event_id.to_owned());
+        }
+    }
+
+    fn remove(&mut self, item: &TimelineItem) {
+        let Some(row_event_id) = super::item_projection::timeline_item_event_id(item) else {
+            return;
+        };
+        let Some(quote) = item.reply_quote.as_ref() else {
+            return;
+        };
+        if let Some(rows) = self.dependents.get_mut(&quote.event_id) {
+            rows.remove(row_event_id);
+            if rows.is_empty() {
+                self.dependents.remove(&quote.event_id);
+            }
+        }
+        if let Some(rows) = self.unresolved.get_mut(&quote.event_id) {
+            rows.remove(row_event_id);
+            if rows.is_empty() {
+                self.unresolved.remove(&quote.event_id);
+            }
+        }
+    }
+
+    pub(super) fn apply_batch<'a>(
+        &mut self,
+        replaced: impl IntoIterator<Item = &'a TimelineItem>,
+        added: impl IntoIterator<Item = &'a TimelineItem>,
+    ) {
+        for item in replaced {
+            self.remove(item);
+        }
+        for item in added {
+            self.add(item);
+        }
+    }
+
+    pub(super) fn update_item(&mut self, previous: &TimelineItem, next: &TimelineItem) {
+        self.remove(previous);
+        self.add(next);
+    }
+
+    pub(super) fn dependents_for(&self, original_event_id: &str) -> Option<&HashSet<String>> {
+        self.dependents.get(original_event_id)
+    }
+
+    pub(super) fn unresolved_targets(&self) -> impl Iterator<Item = &String> {
+        self.unresolved.keys()
+    }
 }
 
 impl TimelineActor {
@@ -821,12 +945,34 @@ impl TimelineActor {
                 &self.media_sources,
                 batch_descriptors,
             );
-            batch_original_targets(
-                &items,
-                quote_targets(self.navigation_items.iter())
-                    .into_iter()
-                    .chain(quote_targets(self.display_projection.pending_items())),
-            )
+            let pending_targets = quote_targets(self.display_projection.pending_items())
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<HashSet<_>>();
+            let mut targets = HashSet::new();
+            for item in &items {
+                if let Some(quote) = item.reply_quote.as_ref()
+                    && (reply_quote_is_unresolved(quote)
+                        || refreshes.changed.contains(&quote.event_id))
+                {
+                    targets.insert(quote.event_id.clone());
+                }
+            }
+            targets.extend(refreshes.changed.iter().cloned());
+            for item in &items {
+                let Some(event_id) = super::item_projection::timeline_item_event_id(item) else {
+                    continue;
+                };
+                if self
+                    .quote_dependency_index
+                    .dependents_for(event_id)
+                    .is_some_and(|dependents| !dependents.is_empty())
+                    || pending_targets.contains(event_id)
+                {
+                    targets.insert(event_id.to_owned());
+                }
+            }
+            targets.into_iter().collect::<Vec<_>>()
         };
         if targets.is_empty() {
             return BatchReplyQuotes {
@@ -839,11 +985,13 @@ impl TimelineActor {
             for item in timeline_diff_items_mut(diffs) {
                 items.push(&*item);
             }
-            known_originals(
+            let ranks = self.position_tx.borrow().ranks.clone();
+            known_originals_indexed(
                 self.reply_quote_hydration.room_id(),
                 &targets,
                 &items,
                 &self.navigation_items,
+                &ranks,
                 &self.reply_quote_hydration,
                 batch_descriptors,
             )
@@ -887,11 +1035,13 @@ impl TimelineActor {
         if targets.is_empty() {
             return;
         }
-        let canonical = known_originals(
+        let ranks = self.position_tx.borrow().ranks.clone();
+        let canonical = known_originals_indexed(
             self.reply_quote_hydration.room_id(),
             &targets,
             &[],
             &self.navigation_items,
+            &ranks,
             &self.reply_quote_hydration,
             &HashMap::new(),
         );
@@ -931,18 +1081,26 @@ impl TimelineActor {
             .thread_root_projection_service
             .lock()
             .expect("thread-root projection service lock must not be poisoned");
-        let targets = quote_targets(service.root_items_mut(room_id).map(|item| &*item))
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
+        let targets = service
+            .root_items_mut(room_id)
+            .flat_map(|item| {
+                item.reply_quote.as_ref().and_then(|quote| {
+                    (reply_quote_is_unresolved(quote) || refresh.contains(&quote.event_id))
+                        .then(|| quote.event_id.clone())
+                })
+            })
+            .collect::<HashSet<_>>();
         if targets.is_empty() {
             return false;
         }
-        let originals = known_originals(
+        let targets = targets.into_iter().collect::<Vec<_>>();
+        let ranks = self.position_tx.borrow().ranks.clone();
+        let originals = known_originals_indexed(
             self.reply_quote_hydration.room_id(),
             &targets,
             &[],
             &self.navigation_items,
+            &ranks,
             &self.reply_quote_hydration,
             &HashMap::new(),
         );
@@ -964,34 +1122,59 @@ impl TimelineActor {
         // Before the canonical `Set`s below reproject the display rows.
         let thread_roots_changed = self.overlay_reply_quotes_on_thread_roots(refresh);
         let mut reprojected = false;
-        let targets = quote_targets(self.navigation_items.iter())
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
+        let mut targets = refresh.clone();
+        targets.extend(self.quote_dependency_index.unresolved_targets().cloned());
         if !targets.is_empty() {
-            let originals = known_originals(
+            let mut dependent_ids = HashSet::new();
+            for target in &targets {
+                if let Some(dependents) = self.quote_dependency_index.dependents_for(target) {
+                    dependent_ids.extend(dependents.iter().cloned());
+                }
+            }
+            let targets = targets.into_iter().collect::<Vec<_>>();
+            let ranks = self.position_tx.borrow().ranks.clone();
+            let originals = known_originals_indexed(
                 self.reply_quote_hydration.room_id(),
                 &targets,
                 &[],
                 &self.navigation_items,
+                &ranks,
                 &self.reply_quote_hydration,
                 &HashMap::new(),
             );
-            let mut core_diffs = Vec::new();
-            for (index, item) in self.navigation_items.iter_mut().enumerate() {
+            let mut changed_rows = Vec::new();
+            for event_id in dependent_ids {
+                let Some(rank) = ranks.get(&event_id).copied() else {
+                    continue;
+                };
+                let Some(index) = usize::try_from(rank).ok() else {
+                    continue;
+                };
+                let Some(item) = self.navigation_items.get(index) else {
+                    continue;
+                };
+                let previous = item.clone();
+                let mut next = item.clone();
                 if overlay_reply_quotes(
-                    std::iter::once(&mut *item),
+                    std::iter::once(&mut next),
                     |event_id| originals.get(event_id).cloned(),
                     &self.reply_quote_hydration,
                     refresh,
                 ) {
-                    core_diffs.push(TimelineDiff::Set {
-                        index,
-                        item: item.clone(),
-                    });
+                    changed_rows.push((index, previous, next));
                 }
             }
+            let mut core_diffs = Vec::with_capacity(changed_rows.len());
+            for (index, previous, next) in changed_rows {
+                self.quote_dependency_index.update_item(&previous, &next);
+                self.navigation_items[index] = next.clone();
+                core_diffs.push(TimelineDiff::Set { index, item: next });
+            }
             if !core_diffs.is_empty() {
+                core_diffs.sort_by_key(|diff| match diff {
+                    TimelineDiff::Set { index, .. } => *index,
+                    _ => 0,
+                });
                 reprojected = true;
                 let _ = self.emit_non_sdk_item_sets(core_diffs);
             }
@@ -1003,16 +1186,26 @@ impl TimelineActor {
             }
         }
 
+        let pending_targets = self
+            .display_projection
+            .pending_items()
+            .iter()
+            .filter_map(|item| item.reply_quote.as_ref())
+            .filter(|quote| refresh.contains(&quote.event_id) || reply_quote_is_unresolved(quote))
+            .map(|quote| quote.event_id.clone())
+            .collect::<HashSet<_>>();
+        if pending_targets.is_empty() {
+            return;
+        }
+        let pending_targets = pending_targets.into_iter().collect::<Vec<_>>();
         let originals = {
-            let pending_targets = quote_targets(self.display_projection.pending_items())
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            known_originals(
+            let ranks = self.position_tx.borrow().ranks.clone();
+            known_originals_indexed(
                 self.reply_quote_hydration.room_id(),
                 &pending_targets,
                 &[],
                 &self.navigation_items,
+                &ranks,
                 &self.reply_quote_hydration,
                 &HashMap::new(),
             )
@@ -1086,6 +1279,7 @@ impl TimelineActor {
             .settled_quote(&event_id)
             .is_some()
         {
+            self.reply_quote_refresh.insert(event_id);
             self.republish_reply_quote_dependents();
             self.maybe_hydrate_reply_quotes();
         }
@@ -1143,7 +1337,11 @@ impl TimelineActor {
                     let session = Arc::clone(&self.session);
                     let key = self.key.clone();
                     let lookup_event_id = event_id.clone();
+                    // #2795: nobody reads the quote while the account's tab is
+                    // hidden. The attempt's timeout starts when it is shown.
+                    let visibility = self.account_visibility.clone();
                     let task = executor::spawn(async move {
+                        visibility.shown().await;
                         let outcome = match Box::pin(executor::timeout(
                             REPLY_QUOTE_ATTEMPT_TIMEOUT,
                             super::thread_projection::load_exact_timeline_event_projection_with_media(

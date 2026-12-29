@@ -755,3 +755,35 @@ fn a_loaded_lookup_keeps_the_media_source_it_resolved() {
         Some(koushi_state::ReplyQuoteMediaKind::Image)
     );
 }
+
+#[test]
+fn quote_dependency_index_tracks_resolved_and_unresolved_dependents() {
+    let original = original_item(ORIGINAL, "original");
+    let mut reply = reply_item("txn", ORIGINAL);
+    reply.id = TimelineItemId::Event {
+        event_id: "$reply:example.invalid".to_owned(),
+    };
+    let mut index = QuoteDependencyIndex::from_items(&[original.clone(), reply.clone()]);
+    assert!(
+        index
+            .dependents_for(ORIGINAL)
+            .is_some_and(|rows| rows.contains("$reply:example.invalid"))
+    );
+    assert_eq!(
+        index.unresolved_targets().collect::<Vec<_>>(),
+        vec![&ORIGINAL.to_owned()]
+    );
+
+    let mut resolved = reply.clone();
+    resolved.reply_quote = Some(ready_quote(ORIGINAL, "original"));
+    index.update_item(&reply, &resolved);
+    assert!(index.unresolved_targets().next().is_none());
+    assert!(
+        index
+            .dependents_for(ORIGINAL)
+            .is_some_and(|rows| rows.contains("$reply:example.invalid"))
+    );
+
+    index.apply_batch([&resolved], std::iter::empty());
+    assert!(index.dependents_for(ORIGINAL).is_none());
+}

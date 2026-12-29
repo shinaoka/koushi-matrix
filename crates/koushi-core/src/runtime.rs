@@ -37,11 +37,11 @@ use composer::{
     timeline_submission_revision_exhaustion,
 };
 use navigation::{
-    EventNavigationPrepared, NavigationPersistenceStatus, NavigationReplacementRoomForCleanup,
-    PendingEventNavigation, PendingFocusedNavigation, PendingNavigationPersist,
-    cancel_replaced_room_timeline_link_previews_key, cancel_replaced_room_timeline_pagination_key,
-    command_supersedes_event_navigation, effects_open_focused_timeline,
-    navigation_replacement_room_for_cleanup, unsubscribe_replaced_timeline_key,
+    EventNavigationPrepared, NavigationCleanupAction, NavigationPersistenceStatus,
+    NavigationReplacementRoomForCleanup, PendingEventNavigation, PendingFocusedNavigation,
+    PendingNavigationPersist, cancel_replaced_room_timeline_link_previews_key,
+    cancel_replaced_room_timeline_pagination_key, command_supersedes_event_navigation,
+    effects_open_focused_timeline, unsubscribe_replaced_timeline_key,
 };
 use scheduled_send::{scheduled_send_id, scheduled_send_session_key};
 
@@ -2218,6 +2218,23 @@ impl AppActor {
                         hidden_event_ids.clone(),
                     );
                 }
+                AppAction::CanonicalActivityWindowChanged {
+                    room_id,
+                    rows,
+                    removed_event_ids,
+                    redacted_event_ids,
+                    hidden_event_ids,
+                    unhidden_event_ids,
+                } => {
+                    self.activity_projection.apply_canonical_window_change(
+                        room_id.clone(),
+                        rows.clone(),
+                        removed_event_ids.clone(),
+                        redacted_event_ids.clone(),
+                        hidden_event_ids.clone(),
+                        unhidden_event_ids.clone(),
+                    );
+                }
                 AppAction::CanonicalActivityWindowReleased { room_id } => {
                     self.activity_projection.release_canonical_window(room_id);
                 }
@@ -2307,7 +2324,7 @@ impl AppActor {
             // login, restore, sync, or recovery work.
             let active_room_before_reduce = self.state.navigation.active_room_id.clone();
             let room_timeline_before_reduce = self.current_room_timeline_key();
-            let action_for_navigation_cleanup = action.clone();
+            let navigation_cleanup_action = NavigationCleanupAction::from_action(&action);
             let (post_projection_effects, deferred_reducer_side_effects) =
                 self.reduce_app_action_state(action);
             if deferred_reducer_side_effects.discards_composer_drafts() {
@@ -2319,11 +2336,11 @@ impl AppActor {
             }
             let active_room_changed =
                 active_room_before_reduce != self.state.navigation.active_room_id;
-            let replacement_room_for_cleanup = navigation_replacement_room_for_cleanup(
-                &action_for_navigation_cleanup,
-                active_room_before_reduce.as_deref(),
-                self.state.navigation.active_room_id.as_deref(),
-            );
+            let replacement_room_for_cleanup = navigation_cleanup_action
+                .replacement_room_for_cleanup(
+                    active_room_before_reduce.as_deref(),
+                    self.state.navigation.active_room_id.as_deref(),
+                );
             let replacement_room_id_for_cleanup = replacement_room_for_cleanup
                 .as_ref()
                 .and_then(NavigationReplacementRoomForCleanup::room_id);
@@ -2359,10 +2376,7 @@ impl AppActor {
             } else {
                 None
             };
-            if matches!(
-                action_for_navigation_cleanup,
-                AppAction::SelectSpace { .. } | AppAction::SelectSpaceWithoutRoom { .. }
-            ) {
+            if navigation_cleanup_action.is_select_space() {
                 record(
                     DiagnosticEvent::new(DiagnosticLevel::Debug, "core.space.transition", "reduce")
                         .field(DiagnosticField::boolean(
@@ -7199,7 +7213,8 @@ impl AppActor {
         }
         let internal_changed = {
             let published = self.snapshot_tx.borrow();
-            self.state != published.state
+            self.state.composer_drafts.revision() != published.state.composer_drafts.revision()
+                || self.state != published.state
         };
         if internal_changed {
             self.publish_snapshot_refresh_without_delta();

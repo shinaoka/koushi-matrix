@@ -1341,6 +1341,17 @@ pub enum AppAction {
         redacted_event_ids: Vec<String>,
         hidden_event_ids: Vec<String>,
     },
+    /// Internal difference between two canonical windows of one room; never
+    /// crosses the serialized app-state wire.
+    CanonicalActivityWindowChanged {
+        room_id: String,
+        /// Rows that entered the window or changed inside it.
+        rows: Vec<ActivityRow>,
+        removed_event_ids: Vec<String>,
+        redacted_event_ids: Vec<String>,
+        hidden_event_ids: Vec<String>,
+        unhidden_event_ids: Vec<String>,
+    },
     /// Forget the window owned by a retired Room timeline.
     CanonicalActivityWindowReleased {
         room_id: String,
@@ -2486,6 +2497,33 @@ impl fmt::Debug for AppAction {
                 .field(
                     "hidden_event_ids",
                     &format_args!("{} event id(s)", hidden_event_ids.len()),
+                )
+                .finish(),
+            Self::CanonicalActivityWindowChanged {
+                rows,
+                removed_event_ids,
+                redacted_event_ids,
+                hidden_event_ids,
+                unhidden_event_ids,
+                ..
+            } => formatter
+                .debug_struct("CanonicalActivityWindowChanged")
+                .field("rows", &format_args!("{} row(s)", rows.len()))
+                .field(
+                    "removed_event_ids",
+                    &format_args!("{} event id(s)", removed_event_ids.len()),
+                )
+                .field(
+                    "redacted_event_ids",
+                    &format_args!("{} event id(s)", redacted_event_ids.len()),
+                )
+                .field(
+                    "hidden_event_ids",
+                    &format_args!("{} event id(s)", hidden_event_ids.len()),
+                )
+                .field(
+                    "unhidden_event_ids",
+                    &format_args!("{} event id(s)", unhidden_event_ids.len()),
                 )
                 .finish(),
             Self::CanonicalActivityWindowReleased { .. } => {

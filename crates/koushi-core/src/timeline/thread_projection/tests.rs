@@ -45,10 +45,12 @@ use super::super::test_support::{
 };
 use crate::threads_list::AuthoritativeThreadAggregate;
 
+use super::super::preview_projection::PreviewProjectionCache;
 use super::{
-    ThreadAttentionBatchProvenance, ThreadAttentionCounters, ThreadAttentionObservation,
-    ThreadAttentionTracker, ThreadRootProjectionFetchRegistry, overlay_thread_summary_diff,
-    reaction_groups_from_cached_relation_events, thread_attention_observation_from_event_origin,
+    RoomThreadActivityIndex, ThreadAttentionBatchProvenance, ThreadAttentionCounters,
+    ThreadAttentionObservation, ThreadAttentionTracker, ThreadRootProjectionFetchRegistry,
+    overlay_thread_summary_diff, reaction_groups_from_cached_relation_events,
+    targeted_thread_root_activities, thread_attention_observation_from_event_origin,
     thread_root_item_with_authoritative_aggregate, thread_root_projection_activity_from_item,
     thread_root_projection_item_from_raw, thread_summary_affected_root_event_ids,
 };
@@ -2550,4 +2552,99 @@ fn the_thread_root_row_is_repainted_only_where_the_reaction_groups_differ() {
             .is_none(),
         "an unchanged reaction set emits nothing"
     );
+}
+
+#[test]
+fn targeted_thread_activity_work_follows_affected_roots_not_window_size() {
+    let key = room_key();
+    let mut results = Vec::new();
+    for unrelated in [2usize, 300] {
+        let mut items = vec![
+            thread_reply_item("$reply-a1:test", "@a:test", "$root-a:test"),
+            thread_reply_item("$reply-a2:test", "@b:test", "$root-a:test"),
+        ];
+        for index in 0..unrelated {
+            let mut item = timeline_item(
+                &format!("$unrelated-{index}:test"),
+                Some("unrelated formatted body"),
+                "@c:test",
+                false,
+            );
+            if index % 2 == 0 {
+                item.formatted = Some(koushi_protocol::event::TimelineFormattedBody {
+                    html: "<b>unrelated</b>".to_owned(),
+                    plain_text: "unrelated".to_owned(),
+                    code_blocks: Vec::new(),
+                });
+            }
+            items.push(item);
+        }
+        let ranks = items
+            .iter()
+            .enumerate()
+            .filter_map(|(rank, item)| {
+                timeline_item_event_id(item).map(|id| (id.to_owned(), rank as u64))
+            })
+            .collect::<HashMap<_, _>>();
+        let index = RoomThreadActivityIndex::from_items(&items);
+        let affected = HashSet::from(["$root-a:test".to_owned()]);
+        let mut cache = PreviewProjectionCache::default();
+        let activities = targeted_thread_root_activities(
+            key.room_id(),
+            &items,
+            &ranks,
+            &index,
+            &affected,
+            &mut cache,
+        );
+        let work = cache.take_work();
+        assert_eq!(
+            work.lookups, 1,
+            "only the winning reply reaches the preview cache"
+        );
+        assert_eq!(work.computes, 1);
+        assert_eq!(work.mention_parses, 0);
+        assert_eq!(activities.len(), 1);
+        let activity = activities.get("$root-a:test").expect("affected root");
+        assert_eq!(activity.activity_event_id, "$reply-a2:test");
+        results.push(activity.clone());
+    }
+    assert_eq!(results[0], results[1]);
+}
+
+#[test]
+fn room_thread_activity_index_tracks_batch_changes_by_identity() {
+    let mut root = timeline_item("$root:test", Some("root"), "@a:test", false);
+    root.thread_summary = Some(ThreadSummaryDto {
+        latest_preview_formulas: Vec::new(),
+        reply_count: 1,
+        unread_count: 0,
+        latest_event_id: Some("$reply:test".to_owned()),
+        latest_sender: Some("@b:test".to_owned()),
+        latest_sender_label: None,
+        latest_body_preview: Some("reply".to_owned()),
+        latest_timestamp_ms: Some(10),
+    });
+    let reply = thread_reply_item("$reply:test", "@b:test", "$root:test");
+    let mut index = RoomThreadActivityIndex::from_items(&[root.clone(), reply.clone()]);
+    assert!(index.is_canonical_root("$root:test"));
+    assert!(
+        index
+            .replies_for_root("$root:test")
+            .is_some_and(|r| r.contains("$reply:test"))
+    );
+    assert!(!index.is_redacted("$reply:test"));
+
+    let mut redacted = reply.clone();
+    redacted.is_redacted = true;
+    index.apply_batch([&reply], [&redacted]);
+    assert!(index.is_redacted("$reply:test"));
+    assert!(
+        index
+            .replies_for_root("$root:test")
+            .is_some_and(|r| r.contains("$reply:test"))
+    );
+
+    index.apply_batch([&root], std::iter::empty());
+    assert!(!index.is_canonical_root("$root:test"));
 }

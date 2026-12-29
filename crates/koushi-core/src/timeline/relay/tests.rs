@@ -37,8 +37,8 @@ use super::super::test_support::{
 };
 use super::super::thread_projection::ThreadAttentionBatchProvenance;
 use super::{
-    PreparedRelayRecovery, RelayRestartBackoff, RelayRestartSchedule, TimelineRelayBatch,
-    TimelineRelayControl, accepted_relay_batch, authoritative_receipts_action,
+    HistoryUndecryptableEvidence, PreparedRelayRecovery, RelayRestartBackoff, RelayRestartSchedule,
+    TimelineRelayBatch, TimelineRelayControl, accepted_relay_batch, authoritative_receipts_action,
     authoritative_search_removals, authoritative_window_reconciliation,
     commit_authoritative_recovery_window, pending_display_inputs_for_incoming_transactions,
     prepare_relay_recovery, replace_authoritative_cache, run_diff_relay, spawn_relay_restart_timer,
@@ -696,4 +696,31 @@ async fn relay_overflow_signal_triggers_generation_bump() {
 
     drop(actor_tx);
     drop(actor_rx);
+}
+
+#[test]
+fn history_undecryptable_evidence_avoids_rebuilds_without_utd() {
+    let mut evidence = HistoryUndecryptableEvidence::default();
+    evidence.observe_removal();
+    assert!(!evidence.needs_rebuild());
+    assert!(!evidence.has_utd());
+
+    evidence.observe_event(Some("$utd:test"), true);
+    assert!(evidence.has_utd());
+    assert!(!evidence.needs_rebuild());
+    evidence.observe_event(Some("$utd:test"), false);
+    assert!(!evidence.has_utd());
+
+    evidence.observe_event(Some("$utd:test"), true);
+    evidence.observe_removal();
+    assert!(
+        evidence.needs_rebuild(),
+        "a removal may have dropped the UTD"
+    );
+
+    evidence.observe_event(None, true);
+    assert!(
+        evidence.has_utd(),
+        "an identity-less UTD stays conservative"
+    );
 }

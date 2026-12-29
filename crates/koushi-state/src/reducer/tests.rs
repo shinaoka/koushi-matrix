@@ -2388,3 +2388,164 @@ fn gif_metadata_bound_evicts_least_recently_used() {
         crate::MAX_GIF_PICKER_MEDIA_CACHE_ENTRIES
     );
 }
+
+#[test]
+fn thread_badge_totals_rebuild_in_one_pass_over_rooms_and_roots() {
+    use crate::state::ThreadRootAttention;
+    use crate::state::shared_counters::{
+        reset as reset_counters, thread_badge_room_visits, thread_badge_visits,
+    };
+
+    let mut state = ready_state();
+    let rooms: Vec<_> = (0..120)
+        .map(|index| test_room(&format!("!room-{index}:example.invalid"), None))
+        .collect();
+    let mut rooms = rooms;
+    for index in 0..120 {
+        for root in 0..3 {
+            state.thread_unread.insert(
+                (
+                    format!("!room-{index}:example.invalid"),
+                    format!("$root-{root}"),
+                ),
+                ThreadRootAttention {
+                    unread: root + 1,
+                    highlight: 0,
+                },
+            );
+        }
+    }
+    reset_counters();
+    super::thread::apply_thread_badge_totals(&state.thread_unread, &mut rooms);
+    assert_eq!(thread_badge_visits(), 360, "one visit per root");
+    assert_eq!(thread_badge_room_visits(), 120, "one visit per room");
+    for room in &rooms {
+        assert_eq!(room.thread_unread_count, 6);
+        assert_eq!(room.thread_highlight_count, 0);
+    }
+
+    // A single root update adjusts only its room total and keeps the room list
+    // exact after root removal.
+    let mut state = ready_state();
+    let mut room = test_room("!room-0:example.invalid", None);
+    room.thread_unread_count = 6;
+    state.rooms = vec![room].into();
+    state.thread_unread.insert(
+        ("!room-0:example.invalid".to_owned(), "$root-0".to_owned()),
+        ThreadRootAttention {
+            unread: 1,
+            highlight: 0,
+        },
+    );
+    state.thread_unread.insert(
+        ("!room-0:example.invalid".to_owned(), "$root-1".to_owned()),
+        ThreadRootAttention {
+            unread: 2,
+            highlight: 0,
+        },
+    );
+    state.thread_unread.insert(
+        ("!room-0:example.invalid".to_owned(), "$root-2".to_owned()),
+        ThreadRootAttention {
+            unread: 3,
+            highlight: 0,
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::ThreadUnreadObserved {
+            room_id: "!room-0:example.invalid".to_owned(),
+            root_event_id: "$root-0".to_owned(),
+            unread: 5,
+            highlight: 1,
+        },
+    );
+    assert_eq!(state.rooms[0].thread_unread_count, 10);
+    assert_eq!(state.rooms[0].thread_highlight_count, 1);
+    reduce(
+        &mut state,
+        AppAction::ThreadUnreadObserved {
+            room_id: "!room-0:example.invalid".to_owned(),
+            root_event_id: "$root-0".to_owned(),
+            unread: 0,
+            highlight: 0,
+        },
+    );
+    assert_eq!(state.rooms[0].thread_unread_count, 5);
+    assert_eq!(state.rooms[0].thread_highlight_count, 0);
+    assert!(super::thread::clear_room_thread_unread(
+        &mut state,
+        "!room-0:example.invalid"
+    ));
+    assert_eq!(state.rooms[0].thread_unread_count, 0);
+    assert_eq!(state.rooms[0].thread_highlight_count, 0);
+}
+
+#[test]
+fn open_space_scheduled_sends_skip_recomposition_for_unrelated_actions() {
+    use crate::state::{
+        ScheduledSendCapability, ScheduledSendHandle, ScheduledSendItem, ScheduledSendsListState,
+        ScheduledSendsScope,
+    };
+    let mut state = ready_state();
+    let room_id = "!room-0:example.invalid";
+    let space_id = "!space:example.invalid";
+    let mut space = test_space(space_id);
+    space.child_room_ids = vec![room_id.to_owned()];
+    state.spaces = vec![space];
+    state.rooms = vec![test_room(room_id, None)].into();
+    state.navigation.active_space_id = Some(space_id.to_owned());
+    state.scheduled_sends.capability = ScheduledSendCapability::LocalFallback;
+    state.scheduled_sends.insert(ScheduledSendItem {
+        scheduled_id: "scheduled-1".to_owned(),
+        room_id: room_id.to_owned(),
+        thread_root_event_id: None,
+        body: "later".to_owned(),
+        document: None,
+        send_at_ms: 10,
+        handle: ScheduledSendHandle::Local,
+        is_dispatching: false,
+    });
+    reduce(
+        &mut state,
+        AppAction::OpenScheduledSendsList {
+            scope: ScheduledSendsScope::Space {
+                space_id: space_id.to_owned(),
+            },
+        },
+    );
+    assert!(matches!(
+        &state.scheduled_sends_list,
+        ScheduledSendsListState::Open { items, .. } if items.len() == 1
+    ));
+    // Replace the derived items with a sentinel: an unrelated action must not
+    // recompose the sidebar/list.
+    if let ScheduledSendsListState::Open { items, .. } = &mut state.scheduled_sends_list {
+        items.clear();
+    }
+    reduce(
+        &mut state,
+        AppAction::ThreadUnreadObserved {
+            room_id: room_id.to_owned(),
+            root_event_id: "$root".to_owned(),
+            unread: 1,
+            highlight: 0,
+        },
+    );
+    assert!(matches!(
+        &state.scheduled_sends_list,
+        ScheduledSendsListState::Open { items, .. } if items.is_empty()
+    ));
+    // A relevant input change recomposes it.
+    reduce(
+        &mut state,
+        AppAction::ScheduledSendCapabilityChanged {
+            capability: ScheduledSendCapability::ServerDelayedEvents,
+        },
+    );
+    assert!(matches!(
+        &state.scheduled_sends_list,
+        ScheduledSendsListState::Open { items, capability, .. }
+            if items.len() == 1 && *capability == ScheduledSendCapability::ServerDelayedEvents
+    ));
+}

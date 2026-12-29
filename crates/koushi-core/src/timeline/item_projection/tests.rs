@@ -21,6 +21,93 @@ use super::{SendStateAuthority, carry_resolved_send_failures, retry_admission};
 use crate::event_projection::message_actions_for_timeline_item;
 use koushi_protocol::command::TimelineCommand;
 
+#[tokio::test]
+async fn empty_receipt_window_clears_only_scoped_events() {
+    use super::super::test_support::live_tail_test_manager;
+    use super::{ReceiptObservationTarget, emit_compact_receipt_summary_actions};
+    use koushi_sdk::MatrixClientSession;
+    use koushi_state::{
+        AppState, LiveEventReceiptSummary, ReceiptScope, SessionAuthenticationMethod, SessionInfo,
+        SessionState, reduce,
+    };
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let info = SessionInfo {
+        homeserver: server.server().uri(),
+        user_id: "@alice:example.invalid".into(),
+        device_id: "SYNTHETIC".into(),
+        authentication_method: SessionAuthenticationMethod::Unknown,
+    };
+    let session = MatrixClientSession::from_client_for_testing(client, info.clone());
+    let key = room_key();
+    let room_id = "!r:test";
+    let manager = live_tail_test_manager(Default::default());
+    let gate = &manager.timeline_actor_generations;
+    let generation = gate.activate_after_quiescence(&key).await.generation;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let stale = "$stale:example.invalid";
+    let unrelated = "$unrelated:example.invalid";
+    for target in [
+        ReceiptObservationTarget::Live {
+            scope: ReceiptScope::Main,
+            scoped_event_ids: vec![stale.into()],
+        },
+        ReceiptObservationTarget::Authoritative {
+            scope: ReceiptScope::Main,
+            scoped_event_ids: vec![stale.into()],
+        },
+    ] {
+        let mut state = AppState {
+            session: SessionState::Ready(info.clone()),
+            ..Default::default()
+        };
+        let receipts = &mut state
+            .live_signals
+            .rooms
+            .get_or_insert_default(&room_id.to_owned())
+            .receipts_by_event;
+        for id in [stale, unrelated] {
+            receipts.insert(
+                id.into(),
+                LiveEventReceiptSummary {
+                    total_count: 1,
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(
+            emit_compact_receipt_summary_actions(
+                &session,
+                &tx,
+                gate,
+                &key,
+                generation,
+                room_id,
+                &BTreeSet::new(),
+                Vec::new(),
+                target
+            )
+            .await
+        );
+        for action in rx
+            .try_recv()
+            .expect("empty scoped window must emit an action")
+        {
+            reduce(&mut state, action);
+        }
+        let receipts = &state
+            .live_signals
+            .rooms
+            .get(room_id)
+            .unwrap()
+            .receipts_by_event;
+        assert!(!receipts.contains_key(stale));
+        assert_eq!(receipts[unrelated].total_count, 1);
+    }
+}
+
 #[test]
 fn live_receipt_summary_compacts_large_reader_input_with_exact_total() {
     let receipts = (0..1_500)
@@ -65,17 +152,18 @@ use super::super::diagnostics::timeline_item_diagnostic_event;
 use super::{
     apply_timeline_item_visibility, composer_document_from_event_json,
     edited_content_for_edit_target, edited_document_content_for_edit_target,
-    eligible_activity_preview, has_user_visible_content, link_ranges_for_message_projection,
-    megolm_message_index_from_original_json, membership_change_projection,
-    mention_marked_message_preview, mentioned_user_ids_from_event_json,
-    mentions_room_from_event_json, message_edit_target_token, message_projection_from_msgtype,
-    msgtype_carries_editable_caption, project_local_megolm_rotation_reason,
-    raw_event_reply_quote_media, reaction_groups_from_sdk, reply_quote_from_message_projection,
-    reply_quote_from_timeline_item, reset_loading_link_previews_to_pending,
-    room_name_notice_projection, spoiler_masked_preview, state_event_notice_body,
-    state_event_notice_projection, timeline_item_can_edit, timeline_item_can_react,
-    timeline_item_can_redact, timeline_item_should_be_hidden, validate_cancel_send,
-    validate_redact_reaction, validate_retry_send, validate_send_reaction,
+    eligible_activity_preview, has_user_visible_content, is_attention_eligible_event,
+    link_ranges_for_message_projection, megolm_message_index_from_original_json,
+    membership_change_projection, mention_marked_message_preview,
+    mentioned_user_ids_from_event_json, mentions_room_from_event_json, message_edit_target_token,
+    message_projection_from_msgtype, msgtype_carries_editable_caption,
+    project_local_megolm_rotation_reason, raw_event_reply_quote_media, reaction_groups_from_sdk,
+    reply_quote_from_message_projection, reply_quote_from_timeline_item,
+    reset_loading_link_previews_to_pending, room_name_notice_projection, spoiler_masked_preview,
+    state_event_notice_body, state_event_notice_projection, take_mention_marked_text_calls,
+    timeline_item_can_edit, timeline_item_can_react, timeline_item_can_redact,
+    timeline_item_should_be_hidden, validate_cancel_send, validate_redact_reaction,
+    validate_retry_send, validate_send_reaction,
 };
 
 use super::super::test_support::{fake_rid, room_key, timeline_item};
@@ -372,6 +460,35 @@ fn activity_preview_spells_element_mention_fallback_with_at_marker() {
         eligible_activity_preview(&item).as_deref(),
         Some("@Bob Example: please take a look")
     );
+}
+
+#[test]
+fn attention_eligibility_avoids_formatted_mention_parsing_for_a_nonempty_body() {
+    let mut item = timeline_item(
+        "$mention:example.test",
+        Some("Bob Example: hello"),
+        "@alice:example.test",
+        false,
+    );
+    item.formatted = Some(koushi_protocol::event::TimelineFormattedBody {
+        html: ELEMENT_MENTION_HTML.to_owned(),
+        plain_text: "Bob Example: hello".to_owned(),
+        code_blocks: Vec::new(),
+    });
+    item.mentioned_user_ids = vec!["@bob:example.test".to_owned()];
+    take_mention_marked_text_calls();
+    assert!(is_attention_eligible_event(&item));
+    assert_eq!(
+        take_mention_marked_text_calls(),
+        0,
+        "eligibility for a nonempty body must not parse formatted mentions"
+    );
+    // The exact preview still parses once when a preview consumer asks for it.
+    assert_eq!(
+        eligible_activity_preview(&item).as_deref(),
+        Some("@Bob Example: hello")
+    );
+    assert_eq!(take_mention_marked_text_calls(), 1);
 }
 
 #[test]

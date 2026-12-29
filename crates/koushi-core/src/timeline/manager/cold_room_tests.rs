@@ -7,7 +7,7 @@ use koushi_protocol::{
 };
 use koushi_sdk::MatrixClientSession;
 use matrix_sdk::{
-    ruma::{OwnedEventId, room_id},
+    ruma::{OwnedEventId, event_id, room_id},
     test_utils::mocks::MatrixMockServer,
 };
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
@@ -310,6 +310,131 @@ async fn committed_room_switch_releases_cold_history_and_reentry_builds_a_fresh_
     select(5, first_key.clone());
     next_initial(&mut events, &first_key).await;
     expect_confirmed_marker(&mut events, &first_key, room_command_boundary.as_str()).await;
+
+    let (acknowledged, finished) = oneshot::channel();
+    control
+        .send(TimelineManagerControl::Shutdown { acknowledged })
+        .await
+        .expect("manager accepts shutdown");
+    finished.await.expect("manager shuts down");
+    actor.await.expect("manager joins");
+    drain.await.expect("action receiver closes on shutdown");
+}
+
+/// #2795: a room the reader left has no viewport and no quote to fill in. What
+/// sync brings it is fetched for when the reader comes back.
+#[tokio::test]
+async fn a_room_left_behind_fetches_a_quote_only_when_it_is_opened_again() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let user = client.user_id().expect("test account").to_owned();
+    let first = room_id!("!left-first:example.invalid");
+    let second = room_id!("!left-second:example.invalid");
+    let factory = EventFactory::new().sender(&user);
+    let original = event_id!("$left-original:example.invalid");
+    for room in [first, second] {
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room).add_timeline_event(
+                    factory
+                        .text_msg("Synthetic message")
+                        .room(room)
+                        .event_id(
+                            OwnedEventId::try_from(format!("$in-{}", &room.as_str()[1..])).unwrap(),
+                        )
+                        .into_raw_sync(),
+                ),
+            )
+            .await;
+    }
+    server
+        .mock_room_event()
+        .match_event_id()
+        .ok(factory
+            .text_msg("Synthetic original")
+            .room(first)
+            .event_id(original)
+            .into())
+        .mount()
+        .await;
+    let lookups = async || {
+        server
+            .received_requests()
+            .await
+            .expect("request recording")
+            .iter()
+            .filter(|request| request.url.path().contains("/event/"))
+            .count()
+    };
+
+    let mut manager = live_tail_test_manager(Default::default());
+    manager.session = Some(Arc::new(MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        koushi_state::SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: user.to_string(),
+            device_id: "SYNTHETIC".into(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    )));
+    let (action_tx, mut actions) = mpsc::channel(128);
+    manager.action_tx = action_tx;
+    let drain = executor::spawn(async move { while actions.recv().await.is_some() {} });
+    let (event_tx, mut events) = broadcast::channel(256);
+    manager.event_tx = event_tx;
+    let (control, control_rx) = mpsc::channel(8);
+    manager.control_rx = Some(control_rx);
+    let (navigation, navigation_rx) = NavigationProjectionIngress::channel();
+    manager.navigation_projection_rx = Some(navigation_rx);
+    let actor = executor::spawn(manager.run());
+    let first_key = TimelineKey::room(AccountKey(user.to_string()), first.to_string());
+    let second_key = TimelineKey::room(AccountKey(user.to_string()), second.to_string());
+    let select = |generation, key| {
+        navigation.admit(
+            NavigationProjectionIntent {
+                generation,
+                key,
+                cause_request_id: fake_rid(generation),
+                replay_existing: true,
+                cleanup: Default::default(),
+            },
+            None,
+        );
+    };
+
+    select(1, first_key.clone());
+    next_initial(&mut events, &first_key).await;
+    select(2, second_key.clone());
+    next_initial(&mut events, &second_key).await;
+    wait_for_released_room(&control).await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(first).add_timeline_event(
+                factory
+                    .text_msg("Synthetic reply")
+                    .room(first)
+                    .event_id(event_id!("$left-reply:example.invalid"))
+                    .reply_to(original)
+                    .into_raw_sync(),
+            ),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(lookups().await, 0, "nobody is reading the first room");
+
+    select(3, first_key.clone());
+    next_initial(&mut events, &first_key).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while lookups().await == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the reopened room looks its quote up");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(lookups().await, 1, "one lookup for one quote");
 
     let (acknowledged, finished) = oneshot::channel();
     control

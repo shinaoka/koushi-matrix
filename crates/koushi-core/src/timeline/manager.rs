@@ -335,6 +335,7 @@ pub(crate) enum TimelineMessage {
     /// retained timeline is a no-op.
     RefreshThreadUnread {
         key: TimelineKey,
+        root_event_id: Option<String>,
     },
     /// #2080: the room timeline reprojected a thread root's reaction groups; ask the
     /// thread pane that shows that root to repaint its root row. A reaction on a root
@@ -1488,14 +1489,18 @@ impl TimelineManagerActor {
                     ))
                     .await;
                 }
-                TimelineMessage::RefreshThreadUnread { key } => {
+                TimelineMessage::RefreshThreadUnread { key, root_event_id } => {
                     if let Some(handle) = self.timelines.get(&key) {
                         let deadline = executor::Instant::now() + LIVE_TAIL_CANCELLATION_DEADLINE;
-                        let _ = Box::pin(executor::timeout_at(
-                            deadline,
-                            handle.send_control(TimelineActorControl::RefreshThreadUnread),
-                        ))
-                        .await;
+                        let control = match root_event_id {
+                            Some(root_event_id) => {
+                                TimelineActorControl::RefreshThreadUnreadRoot { root_event_id }
+                            }
+                            None => TimelineActorControl::RefreshThreadUnread,
+                        };
+                        let _ =
+                            Box::pin(executor::timeout_at(deadline, handle.send_control(control)))
+                                .await;
                     }
                 }
                 TimelineMessage::Command(command) => {

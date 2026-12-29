@@ -61,7 +61,7 @@ mod sync;
 mod thread;
 mod timeline;
 
-#[cfg(feature = "test-hooks")]
+#[cfg(any(test, feature = "test-hooks"))]
 pub use shared::counters as shared_counters;
 pub use shared::{RoomCollection, Shared, SharedMap, SharedVec};
 
