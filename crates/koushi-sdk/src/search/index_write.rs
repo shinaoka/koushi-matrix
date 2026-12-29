@@ -831,7 +831,12 @@ impl BundleCache {
         while self.rooms.len() >= MAX_ROOMS {
             self.rooms.pop_front();
         }
-        self.rooms.push_back(CachedBundleRoom { room_id, fingerprint, watch, roots });
+        self.rooms.push_back(CachedBundleRoom {
+            room_id,
+            fingerprint,
+            watch,
+            roots,
+        });
     }
 }
 
@@ -932,6 +937,29 @@ async fn roots_to_refresh(
                     .iter()
                     .filter_map(|message| message.event_id().map(ToOwned::to_owned))
                     .collect();
+                let mut redacted_targets = HashSet::new();
+                for event in events {
+                    if let Ok(AnySyncTimelineEvent::MessageLike(
+                        AnySyncMessageLikeEvent::RoomRedaction(redaction),
+                    )) = event.raw().deserialize()
+                        && let Some(target) = redaction.redacts(redaction_rules)
+                    {
+                        redacted_targets.insert(target.to_owned());
+                    }
+                }
+                for redaction in store
+                    .get_room_events(room.room_id(), Some("m.room.redaction"), None)
+                    .await
+                    .map_err(|_| MatrixSearchError::Internal)?
+                {
+                    if let Ok(AnySyncTimelineEvent::MessageLike(
+                        AnySyncMessageLikeEvent::RoomRedaction(redaction),
+                    )) = redaction.raw().deserialize()
+                        && let Some(target) = redaction.redacts(redaction_rules)
+                    {
+                        redacted_targets.insert(target.to_owned());
+                    }
+                }
                 let mut map = HashMap::new();
                 let mut repaired = Vec::new();
                 for message in &messages {
@@ -944,8 +972,11 @@ async fn roots_to_refresh(
                     let Some(edit_id) = bundle.event_id().map(ToOwned::to_owned) else {
                         continue;
                     };
-                    map.insert(edit_id.clone(), root);
-                    if !stored_ids.contains(&edit_id) {
+                    map.insert(edit_id.clone(), root.clone());
+                    if !stored_ids.contains(&edit_id)
+                        && !redacted_targets.contains(&edit_id)
+                        && !redacted_targets.contains(&root)
+                    {
                         repaired.push(*bundle);
                     }
                 }
@@ -1568,6 +1599,9 @@ mod membership_tests;
 
 #[cfg(test)]
 mod membership_bench;
+
+#[cfg(test)]
+mod budget_tests;
 
 #[cfg(test)]
 mod tests {
