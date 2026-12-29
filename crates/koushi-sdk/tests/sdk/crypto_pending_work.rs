@@ -58,11 +58,14 @@ async fn store_of_an_earlier_version(path: &Path) {
     let store = SqliteCryptoStore::open_with_key(path, Some(&KEY))
         .await
         .expect("new store");
-    OlmMachineBuilder::new(user_id!("@member:example.invalid"), device_id!("MEMBERDEVICE"))
-        .with_crypto_store(store.clone())
-        .build()
-        .await
-        .expect("account");
+    OlmMachineBuilder::new(
+        user_id!("@member:example.invalid"),
+        device_id!("MEMBERDEVICE"),
+    )
+    .with_crypto_store(store.clone())
+    .build()
+    .await
+    .expect("account");
     CryptoStore::close(&store).await.expect("close");
 
     let database = database(path);
