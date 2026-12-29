@@ -6,6 +6,7 @@ extern crate gpui_kit as gpui;
 use std::sync::Arc;
 
 use futures::channel::mpsc::{UnboundedSender, unbounded};
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, TestAppContext, VisualTestContext, Window, component::Root,
@@ -16,13 +17,15 @@ use koushi_gpui_bridge::{
     protocol::{RequestId, RuntimeConnectionId},
     state::{
         AppState, IdentityResetAuthType, IdentityResetState, KeptRecoveryKeyState,
-        RoomKeyImportState, SecureBackupGateState, SessionAuthenticationMethod, SessionInfo,
-        SessionState, SlidingSyncCapabilityFailureKind, TrustOperationFailureKind,
-        VerificationAccountKind, VerificationGateFailureKind, VerificationGateState,
-        VerificationMethod, VerificationMethodCapability,
+        PendingKeyCountBucket, RoomKeyImportState, SecureBackupFailureDetail,
+        SecureBackupFailureStage, SecureBackupFailureTransport, SecureBackupGateFailureKind,
+        SecureBackupGateState, SessionAuthenticationMethod, SessionInfo, SessionState,
+        SlidingSyncCapabilityFailureKind, TrustOperationFailureKind, VerificationAccountKind,
+        VerificationGateFailureKind, VerificationGateState, VerificationMethod,
+        VerificationMethodCapability,
     },
 };
-use koushi_gpui_client::{session::SessionView, store::Store};
+use koushi_gpui_client::{i18n::t, session::SessionView, store::Store};
 
 const PAGE: &str = "https://account.example.invalid/reset";
 
@@ -62,6 +65,15 @@ impl Play<'_> {
 
     fn has(&mut self, id: &'static str) -> bool {
         self.cx.update(|window, _| window.try_find(id).is_some())
+    }
+
+    fn painted(&mut self) -> Vec<String> {
+        self.cx.update(|window, _| {
+            texts(window)
+                .iter()
+                .map(|line| line.text().to_string())
+                .collect()
+        })
     }
 
     /// Plays Core's answer to the reset just asked for, whose number only the
@@ -346,4 +358,119 @@ fn a_server_that_cannot_be_used_can_be_left_for_another(cx: &mut TestAppContext)
     assert!(play.has("retry"));
     play.click("change-homeserver");
     assert!(play.has("sign-out"));
+}
+
+#[gpui::test]
+fn secure_backup_gate_shows_states_progress_and_structured_failures(cx: &mut TestAppContext) {
+    let with_gate = |secure_backup_gate| AppState {
+        session: SessionState::Ready(info()),
+        secure_backup_gate,
+        ..AppState::default()
+    };
+
+    let mut play = play(
+        cx,
+        "backup-states",
+        with_gate(SecureBackupGateState::BlockedFailed {
+            failure: SecureBackupGateFailureKind::Unauthorized,
+            detail: Some(SecureBackupFailureDetail {
+                stage: SecureBackupFailureStage::InspectServerTrust,
+                transport: SecureBackupFailureTransport::HttpResponse,
+                http_status: Some(401),
+                matrix_error_kind: None,
+                retryable: false,
+            }),
+        }),
+    );
+    assert!(play.has("retry"));
+    assert!(play.has("session-problem"));
+    assert!(play.has("secure-backup-action"));
+    let shown = play.painted();
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupFailureUnauthorized").as_ref()),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupActionSignInAgain").as_ref()),
+        "{shown:?}"
+    );
+
+    play.show(with_gate(
+        SecureBackupGateState::ExistingBackupNeedsRecovery {
+            failure: Some(SecureBackupGateFailureKind::BackupKeyMismatch),
+        },
+    ));
+    let shown = play.painted();
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupFailureBackupKeyMismatch").as_ref()),
+        "{shown:?}"
+    );
+
+    play.show(with_gate(SecureBackupGateState::UploadingExistingKeys {
+        pending: PendingKeyCountBucket::One,
+    }));
+    let shown = play.painted();
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupUploading").as_ref()),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupPendingOne").as_ref()),
+        "{shown:?}"
+    );
+
+    play.show(with_gate(SecureBackupGateState::DegradedRetrying {
+        failure: SecureBackupGateFailureKind::Timeout,
+        detail: Some(SecureBackupFailureDetail {
+            stage: SecureBackupFailureStage::FirstSync,
+            transport: SecureBackupFailureTransport::Timeout,
+            http_status: None,
+            matrix_error_kind: None,
+            retryable: true,
+        }),
+    }));
+    let shown = play.painted();
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupRetrying").as_ref()),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupRuntimeDegraded").as_ref()),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupDetailFirstSync").as_ref()),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupActionRetry").as_ref()),
+        "{shown:?}"
+    );
+
+    play.show(with_gate(SecureBackupGateState::Inactive));
+    let shown = play.painted();
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupInactive").as_ref()),
+        "{shown:?}"
+    );
 }

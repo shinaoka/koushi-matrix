@@ -644,6 +644,36 @@ impl Render for EncryptionPage {
                             ),
                         )
                     })
+                    .when_some(
+                        (matches!(state.session, SessionState::Ready(_)) && reveal.is_none())
+                            .then(|| crate::session::secure_backup::gate_status_copy(gate))
+                            .flatten(),
+                        |this, copy| {
+                            let show_heading = !matches!(
+                                gate,
+                                SecureBackupGateState::Inactive
+                                    | SecureBackupGateState::BlockedFailed { .. }
+                            );
+                            this.child(
+                                v_flex()
+                                    .id("secure-backup-gate-status")
+                                    .test_support()
+                                    .gap_1()
+                                    .when(show_heading, |col| {
+                                        col.child(crate::ui::label(copy.heading))
+                                    })
+                                    .when_some(copy.detail, |col, detail| {
+                                        col.child(crate::ui::muted(detail, cx))
+                                    })
+                                    .when_some(copy.failure, |col, failure| {
+                                        col.child(crate::ui::problem(failure.explanation, cx))
+                                            .when_some(failure.action, |col, action| {
+                                                col.child(crate::ui::muted(action, cx))
+                                            })
+                                    }),
+                            )
+                        },
+                    )
                     .when(
                         matches!(gate, SecureBackupGateState::Ready) && reveal.is_none(),
                         |this| {
