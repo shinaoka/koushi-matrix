@@ -2598,9 +2598,12 @@ fn targeted_thread_activity_work_follows_affected_roots_not_window_size() {
             &mut cache,
         );
         let (visits, hits, computes, parses) = cache.take_stats();
-        assert_eq!(visits, 2, "only the affected root's replies are visited");
+        assert_eq!(
+            visits, 1,
+            "only the winning reply reaches the preview cache"
+        );
         assert_eq!(hits, 0);
-        assert_eq!(computes, 2);
+        assert_eq!(computes, 1);
         assert_eq!(parses, 0);
         assert_eq!(activities.len(), 1);
         let activity = activities.get("$root-a:test").expect("affected root");

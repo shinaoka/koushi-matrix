@@ -1477,27 +1477,19 @@ pub(super) fn targeted_thread_root_activities(
         let Some(replies) = index.replies_for_root(root_event_id) else {
             continue;
         };
-        for event_id in replies {
-            let Some(rank) = ranks.get(event_id) else {
-                continue;
-            };
-            let Some(item) = usize::try_from(*rank)
-                .ok()
-                .and_then(|rank| navigation_items.get(rank))
-            else {
-                continue;
-            };
-            let Some(activity) =
+        let winner = replies
+            .iter()
+            .filter_map(|event_id| {
+                let rank = usize::try_from(*ranks.get(event_id)?).ok()?;
+                let item = navigation_items.get(rank)?;
+                is_attention_eligible_event(item).then_some((item.timestamp_ms, event_id, item))
+            })
+            .max_by_key(|(timestamp, event_id, _)| (*timestamp, *event_id));
+        if let Some((_, _, item)) = winner
+            && let Some(activity) =
                 thread_root_projection_activity_from_item_with_cache(room_id, item, cache)
-            else {
-                continue;
-            };
-            let should_replace = activities_by_root.get(&activity.root_event_id).is_none_or(
-                |existing: &ThreadRootProjectionActivity| activity_is_newer(&activity, existing),
-            );
-            if should_replace {
-                activities_by_root.insert(activity.root_event_id.clone(), activity);
-            }
+        {
+            activities_by_root.insert(activity.root_event_id.clone(), activity);
         }
     }
     activities_by_root
