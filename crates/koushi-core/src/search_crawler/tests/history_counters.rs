@@ -1,9 +1,10 @@
-use super::history_batching::setup_persisted_room;
+use super::history_batching::{count_search_hits, setup_persisted_room};
 use super::*;
 use koushi_diagnostics::{
     HistoryCounterLedger, HistoryMetric, HistoryOrigin, history_metric_value,
 };
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
+use std::path::Path;
 
 fn metric(origin: HistoryOrigin, metric: HistoryMetric) -> u64 {
     history_metric_value(origin, metric)
@@ -190,6 +191,102 @@ async fn late_decryption_reread_attributes_shared_work_to_late_decryption() {
     );
 }
 
+fn segment_term_files(index_dir: &Path, room_id: &matrix_sdk::ruma::RoomId) -> BTreeSet<String> {
+    std::fs::read_dir(index_dir.join(room_id.as_str()))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            (path.extension().and_then(|ext| ext.to_str()) == Some("term")).then(|| {
+                path.file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+        })
+        .collect()
+}
+
+/// #2724 part 4: a repeated crawl of unchanged history performs no index
+/// commit and no merge rewrite (work counts, not timing).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_unchanged_crawl_commits_and_merges_nothing() {
+    let room_id = room_id!("!history-unchanged-replay:example.invalid");
+    let (_server, _client, session, index_dir, _sdk_dir, _cache_dir) =
+        setup_persisted_room(room_id, 400, "unchangedword").await;
+
+    async fn crawl_to_completion(
+        session: &Arc<MatrixClientSession>,
+        room_id: &matrix_sdk::ruma::RoomId,
+    ) {
+        let mut checkpoint = HistoryCrawlCheckpoint::new(
+            room_id.to_string(),
+            SearchCrawlerSettings::default(),
+            1,
+            true,
+        );
+        for _ in 0..20 {
+            let HistoryCrawlPageResult::Success {
+                checkpoint: next,
+                completed,
+                ..
+            } = run_history_crawl_page(
+                session.clone(),
+                AccountWorkScheduler::default(),
+                checkpoint,
+            )
+            .await
+            else {
+                panic!("persisted crawl should succeed");
+            };
+            checkpoint = next;
+            if completed {
+                return;
+            }
+        }
+        panic!("persisted crawl did not finish");
+    }
+
+    crawl_to_completion(&session, room_id).await;
+    let writes_after_first = session
+        .search_membership_diagnostics()
+        .effective_writes_total;
+    assert!(writes_after_first > 0, "first crawl should commit once");
+    let record_path = index_dir.path().join(room_id.as_str()).join("meta.json");
+    let record_after_first = std::fs::read(&record_path).unwrap();
+    let segments_after_first = segment_term_files(index_dir.path(), room_id);
+    assert_eq!(segments_after_first.len(), 1);
+
+    crawl_to_completion(&session, room_id).await;
+    assert_eq!(
+        session
+            .search_membership_diagnostics()
+            .effective_writes_total,
+        writes_after_first,
+        "a replay of unchanged history must not commit"
+    );
+    assert_eq!(
+        std::fs::read(&record_path).unwrap(),
+        record_after_first,
+        "a replay of unchanged history must not rewrite the commit record"
+    );
+    assert_eq!(
+        segment_term_files(index_dir.path(), room_id),
+        segments_after_first,
+        "a replay of unchanged history must not merge or rewrite segments"
+    );
+    assert!(
+        !count_search_hits(&session, room_id, "token00000")
+            .await
+            .is_empty()
+    );
+    assert!(
+        !count_search_hits(&session, room_id, "token00398")
+            .await
+            .is_empty()
+    );
+}
+
 /// Reproducible synthetic history-origin fixture for #2724 part 1 before numbers.
 ///
 /// Run explicitly with `--ignored --nocapture --test-threads=1`.
@@ -357,6 +454,8 @@ async fn synthetic_history_origin_long_crawl_fixture() {
         let index_dir = &index_dir;
         async move {
             koushi_diagnostics::reset_history_metrics();
+            let wall_started = std::time::Instant::now();
+            let cpu_started = koushi_diagnostics::process_cpu_nanos();
             let mut checkpoint = HistoryCrawlCheckpoint::new(
                 room_id.to_string(),
                 SearchCrawlerSettings::default(),
@@ -404,7 +503,9 @@ async fn synthetic_history_origin_long_crawl_fixture() {
                 })
                 .count();
             println!(
-                "HISTORY2724 {label} events={EVENTS} turns={turns} max_segments={max_segments} final_segments={segments} index_dir_bytes={}",
+                "HISTORY2724 {label} events={EVENTS} turns={turns} max_segments={max_segments} final_segments={segments} wall_ms={} cpu_ms={} index_dir_bytes={}",
+                wall_started.elapsed().as_millis(),
+                koushi_diagnostics::process_cpu_nanos().saturating_sub(cpu_started) / 1_000_000,
                 directory_bytes(index_dir.path())
             );
             print_history_origin_summary(label);

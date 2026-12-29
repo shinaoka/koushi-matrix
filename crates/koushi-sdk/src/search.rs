@@ -1460,6 +1460,7 @@ mod index_write;
 pub(crate) use index_write::SearchMembershipRuntime;
 pub use index_write::{
     MatrixSearchMembershipDiagnostics, index_room_events_now, index_room_events_now_for_origin,
+    index_room_events_now_for_origin_committed,
 };
 
 #[cfg(test)]

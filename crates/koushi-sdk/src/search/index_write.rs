@@ -82,6 +82,20 @@ pub async fn index_room_events_now_for_origin(
     events: Vec<TimelineEvent>,
     origin: HistoryOrigin,
 ) -> Result<(), MatrixSearchError> {
+    index_room_events_now_for_origin_committed(session, room_id, events, origin)
+        .await
+        .map(|_| ())
+}
+
+/// Like [`index_room_events_now_for_origin`], reporting whether an effective
+/// write was committed (false when every event was already indexed or no
+/// indexable operation remained).
+pub async fn index_room_events_now_for_origin_committed(
+    session: &MatrixClientSession,
+    room_id: &str,
+    events: Vec<TimelineEvent>,
+    origin: HistoryOrigin,
+) -> Result<bool, MatrixSearchError> {
     index_room_events_fast(session, room_id, events, origin).await
 }
 
@@ -127,9 +141,9 @@ async fn index_room_events_fast(
     room_id: &str,
     events: Vec<TimelineEvent>,
     origin: HistoryOrigin,
-) -> Result<(), MatrixSearchError> {
+) -> Result<bool, MatrixSearchError> {
     if events.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
 
     let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| MatrixSearchError::Query)?;
@@ -196,7 +210,7 @@ async fn index_room_events_fast(
         }
     }
     if events.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let client = session.client();
     let roots_refresh = roots_to_refresh(&room, &room_cache, &redaction_rules, &events).await?;
@@ -387,7 +401,7 @@ async fn index_room_events_fast(
                     .saturating_sub(before.decrypted_bytes_total),
             );
         }
-        return Ok(());
+        return Ok(false);
     }
 
     let meta_before_commit = record
@@ -477,7 +491,7 @@ async fn index_room_events_fast(
         );
     }
 
-    Ok(())
+    Ok(true)
 }
 
 /// Settle a page the local indexing policy refused (#2780).
@@ -925,6 +939,54 @@ enum IndexCheck {
     Redaction(OwnedEventId),
 }
 
+/// An unchanged plain room message whose committed document is already held.
+///
+/// Avoids the per-event cache resolution (edits, bundled replacements and
+/// redaction checks) for a replay of already-indexed history. Falls back to
+/// [`index_check`] for edits, redacted events and bundled replacements, where
+/// the cache can change which document version should be written.
+fn unchanged_plain_message(
+    event: &TimelineEvent,
+    held: &HashSet<OwnedEventId>,
+) -> Option<IndexCheck> {
+    let event_id = event.event_id()?;
+    if !held.contains(event_id) {
+        return None;
+    }
+    let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message)) =
+        event.raw().deserialize().ok()?
+    else {
+        return None;
+    };
+    let original = message.as_original()?;
+    if matches!(original.content.relates_to, Some(Relation::Replacement(_))) {
+        return None;
+    }
+    if event_has_redacted_because(event) || event.bundled_replacement().is_some() {
+        return None;
+    }
+    let id = event_id.to_owned();
+    Some(IndexCheck::UnlessHolds {
+        current: id.clone(),
+        ids: vec![id],
+    })
+}
+
+/// Whether the raw event carries a redaction marker; fail closed on a
+/// malformed `unsigned` block so the caller resolves it through the cache.
+fn event_has_redacted_because(event: &TimelineEvent) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Unsigned {
+        redacted_because: Option<serde_json::Value>,
+    }
+
+    match event.raw().get_field::<Unsigned>("unsigned") {
+        Ok(Some(unsigned)) => unsigned.redacted_because.is_some(),
+        Ok(None) => false,
+        Err(_) => true,
+    }
+}
+
 /// The events of `events` whose effect the committed index, holding `held` for
 /// them, does not show yet.
 async fn unindexed_events(
@@ -936,7 +998,11 @@ async fn unindexed_events(
 ) -> Result<Vec<TimelineEvent>, MatrixSearchError> {
     let mut checks = Vec::with_capacity(events.len());
     for event in events {
-        checks.push(index_check(room, room_cache, redaction_rules, event).await?);
+        if let Some(check) = unchanged_plain_message(event, held) {
+            checks.push(check);
+        } else {
+            checks.push(index_check(room, room_cache, redaction_rules, event).await?);
+        }
     }
 
     // The messages whose documents a redaction would touch: every hit and the
@@ -1164,7 +1230,7 @@ mod tests {
     use matrix_sdk::{deserialized_responses::TimelineEvent, ruma::event_id, ruma::serde::Raw};
     use serde_json::{Value, json};
 
-    use super::{cached_root, lookup_then_lock};
+    use super::{IndexCheck, cached_root, lookup_then_lock, unchanged_plain_message};
 
     /// Whether a lookup is trusted, with or without a commit landing after it.
     async fn trusted(overtaken: bool) -> bool {
@@ -1247,5 +1313,64 @@ mod tests {
             cached_root(hit, &event).as_deref(),
             Some(event_id!("$root:example.invalid"))
         );
+    }
+
+    /// #2724 part 4: unchanged plain messages already held by the committed
+    /// index skip per-event cache resolution; edits, redactions and bundled
+    /// replacements still resolve through the cache.
+    #[test]
+    fn unchanged_plain_message_only_skips_held_plain_messages() {
+        use matrix_sdk::ruma::OwnedEventId;
+        use std::collections::HashSet;
+
+        let hit = event_id!("$hit:example.invalid");
+        let held: HashSet<OwnedEventId> = [hit.to_owned()].into_iter().collect();
+        let plain = cached(
+            "m.room.message",
+            json!({ "msgtype": "m.text", "body": "synthetic" }),
+            json!({}),
+        );
+        assert!(matches!(
+            unchanged_plain_message(&plain, &held),
+            Some(IndexCheck::UnlessHolds { current, .. }) if current == hit
+        ));
+        assert!(unchanged_plain_message(&plain, &HashSet::new()).is_none());
+
+        let edit = cached(
+            "m.room.message",
+            json!({
+                "msgtype": "m.text",
+                "body": "* synthetic",
+                "m.new_content": { "msgtype": "m.text", "body": "synthetic" },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": "$root:example.invalid" },
+            }),
+            json!({}),
+        );
+        assert!(unchanged_plain_message(&edit, &held).is_none());
+
+        let redacted = cached(
+            "m.room.message",
+            json!({ "msgtype": "m.text", "body": "synthetic" }),
+            json!({ "redacted_because": { "type": "m.room.redaction" } }),
+        );
+        assert!(unchanged_plain_message(&redacted, &held).is_none());
+
+        let bundled = cached(
+            "m.room.message",
+            json!({ "msgtype": "m.text", "body": "synthetic" }),
+            json!({ "m.relations": { "m.replace": {
+                "type": "m.room.message",
+                "event_id": "$edit:example.invalid",
+                "sender": "@writer:example.invalid",
+                "origin_server_ts": 2000,
+                "content": {
+                    "msgtype": "m.text",
+                    "body": "* edited",
+                    "m.new_content": { "msgtype": "m.text", "body": "edited" },
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": "$hit:example.invalid" }
+                }
+            } } }),
+        );
+        assert!(unchanged_plain_message(&bundled, &held).is_none());
     }
 }

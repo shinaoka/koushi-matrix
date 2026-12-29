@@ -168,6 +168,9 @@ pub(crate) struct HistoryCrawlCheckpoint {
     pub resume_cursor_needs_validation: bool,
     /// Whether this crawl resumed from a durable mid-crawl checkpoint (#2688).
     pub resumed_from_durable: bool,
+    /// Whether any turn of this crawl committed an effective index write
+    /// (#2724 part 4). A completed crawl with no writes does not need a merge.
+    pub committed_index_writes: bool,
     /// #2614: while the crawl fetches from the network, the room's resident
     /// history holds the back-pagination position between pages, so the
     /// crawl pins it in the SDK until it returns to walking the store.
@@ -242,6 +245,7 @@ impl HistoryCrawlCheckpoint {
             persisted_cursor_anchor_event_id: None,
             resume_cursor_needs_validation: false,
             resumed_from_durable: false,
+            committed_index_writes: false,
             network_pin: None,
             gap_position: None,
             commit_limits: HistoryCommitLimits::default(),
@@ -274,6 +278,7 @@ impl HistoryCrawlCheckpoint {
             persisted_cursor_anchor_event_id: Some(resume.anchor_event_id.clone()),
             resume_cursor_needs_validation: true,
             resumed_from_durable: true,
+            committed_index_writes: true,
             pending_redactions: resume.pending_redactions.iter().cloned().collect(),
             ..Self::new(room_id, settings, settings_generation, false)
         }
@@ -1066,8 +1071,7 @@ async fn run_history_crawl_page(
     // batch. The SDK's own indexing runs in a background subscriber that can
     // lag or drop failures, so advancing without this acknowledgement can lose
     // history for search permanently.
-    let crawl_had_index_events = !index_events.is_empty();
-    if let Err(error) = index_page_events(
+    let committed_this_turn = match index_page_events(
         &session,
         &checkpoint.room_id,
         index_events,
@@ -1076,34 +1080,40 @@ async fn run_history_crawl_page(
     )
     .await
     {
-        if matches!(error, koushi_sdk::MatrixSearchError::IndexingDisabled) {
-            // Disabled after the read: the history is not in the index, so the
-            // checkpoint stays where the last commit left it (#2780).
-            return HistoryCrawlPageResult::Rejected {
+        Ok(committed) => committed,
+        Err(error) => {
+            if matches!(error, koushi_sdk::MatrixSearchError::IndexingDisabled) {
+                // Disabled after the read: the history is not in the index, so the
+                // checkpoint stays where the last commit left it (#2780).
+                return HistoryCrawlPageResult::Rejected {
+                    checkpoint: committed_checkpoint,
+                };
+            }
+            trace_crawler_page(
+                DiagnosticLevel::Warn,
+                "index_failed",
+                batch_source,
+                committed_checkpoint.processed,
+                committed_checkpoint.indexed,
+                total_chunk_len,
+            );
+            return HistoryCrawlPageResult::Failed {
                 checkpoint: committed_checkpoint,
+                kind: map_search_error(error),
             };
         }
-        trace_crawler_page(
-            DiagnosticLevel::Warn,
-            "index_failed",
-            batch_source,
-            committed_checkpoint.processed,
-            committed_checkpoint.indexed,
-            total_chunk_len,
-        );
-        return HistoryCrawlPageResult::Failed {
-            checkpoint: committed_checkpoint,
-            kind: map_search_error(error),
-        };
-    }
-    if crawl_had_index_events {
+    };
+    checkpoint.committed_index_writes |= committed_this_turn;
+    if committed_this_turn {
         increment_history_metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerCommits);
     }
     // The room's history is indexed: leave one segment for searches to open
     // (#2645). A catch-up only added a few events, and rewriting the room for
-    // them would cost more than it saves.
+    // them would cost more than it saves. A crawl that committed no effective
+    // write does not rewrite an already merged room (#2724 part 4).
     if completed
         && catch_up_after.is_none()
+        && checkpoint.committed_index_writes
         && koushi_sdk::merge_room_index_for_origin(
             &session,
             &checkpoint.room_id,
@@ -1184,15 +1194,16 @@ async fn index_page_events(
     events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
     limits: HistoryCommitLimits,
     origin: HistoryOrigin,
-) -> Result<(), koushi_sdk::MatrixSearchError> {
+) -> Result<bool, koushi_sdk::MatrixSearchError> {
     if events.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
 
     let max_events = limits.max_events.max(1);
     let max_bytes = limits.max_bytes.max(1);
     let mut batch = Vec::new();
     let mut batch_bytes = 0usize;
+    let mut committed = false;
 
     for event in events {
         let event_bytes = event.kind.raw().json().get().len();
@@ -1201,17 +1212,21 @@ async fn index_page_events(
         {
             let to_commit = std::mem::take(&mut batch);
             batch_bytes = 0;
-            koushi_sdk::index_room_events_now_for_origin(session, room_id, to_commit, origin)
-                .await?;
+            committed |= koushi_sdk::index_room_events_now_for_origin_committed(
+                session, room_id, to_commit, origin,
+            )
+            .await?;
         }
         batch_bytes = batch_bytes.saturating_add(event_bytes);
         batch.push(event);
     }
 
     if !batch.is_empty() {
-        koushi_sdk::index_room_events_now_for_origin(session, room_id, batch, origin).await?;
+        committed |=
+            koushi_sdk::index_room_events_now_for_origin_committed(session, room_id, batch, origin)
+                .await?;
     }
-    Ok(())
+    Ok(committed)
 }
 
 fn map_search_error(error: koushi_sdk::MatrixSearchError) -> SearchCrawlerFailureKind {
