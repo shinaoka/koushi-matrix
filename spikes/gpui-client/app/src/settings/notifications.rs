@@ -5,6 +5,7 @@
 //! these switches only say how it reaches the user.
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{Sizable as _, button::Button, v_flex},
     prelude::FluentBuilder as _,
     *,
@@ -194,10 +195,8 @@ impl Render for NotificationsPage {
             })
             .children(Self::permission_action(permission).map(|button| button.self_start()))
             .when(!self.os_notifications_supported, |this| {
-                this.child(crate::ui::muted(
-                    t("settings.notificationsOsUnsupported"),
-                    cx,
-                ))
+                let notice = t("settings.notificationsOsUnsupported");
+                this.child(crate::ui::muted(notice.clone(), cx).test_text(notice))
             })
             .child(row(
                 "notify-desktop",
