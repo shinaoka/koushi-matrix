@@ -23,8 +23,8 @@ use koushi_gpui_bridge::{
     state::{
         AppState, OperationFailureKind, RoomAddressAvailability, RoomAddressAvailabilityState,
         RoomJoinRule, RoomListItem, RoomListReadiness, RoomListSource, RoomNotificationMode,
-        RoomNotificationSettings, RoomSummary, SpaceChildLinkOutcome, SpaceChildLinkResult,
-        SpaceSummary, compose_sidebar_for_state,
+        RoomNotificationSettings, RoomSummary, SessionInfo, SessionState, SpaceChildLinkOutcome,
+        SpaceChildLinkResult, SpaceSummary, compose_sidebar_for_state,
     },
 };
 use koushi_gpui_client::{
@@ -745,7 +745,7 @@ fn create_room_waits_for_link_state_after_room_created_and_reports_outcomes_afte
     };
     tx.unbounded_send(BridgeMsg::Failed {
         request_id: create_req_fail,
-        failure: failure.clone(),
+        failure,
     })
     .unwrap();
     settle(vcx);
@@ -846,6 +846,12 @@ fn create_room_dialog_renders_alias_in_use_named_and_unnamed_and_disables_contro
     cx.executor().allow_parking();
 
     let mut public_state = AppState::default();
+    public_state.session = SessionState::Ready(SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@alice:example.invalid".into(),
+        device_id: "TESTDEVICE".into(),
+        authentication_method: Default::default(),
+    });
     let mut public_space = sample_space(None);
     public_space.join_rule = Some(RoomJoinRule::Public);
     public_state.spaces = vec![public_space];
@@ -856,14 +862,15 @@ fn create_room_dialog_renders_alias_in_use_named_and_unnamed_and_disables_contro
     tx.unbounded_send(BridgeMsg::State(Arc::new(public_state.clone())))
         .unwrap();
     let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    cx.run_until_parked();
 
     for (room_name, expect_named) in [("Project Room", true), ("", false)] {
         let (_root, vcx) = cx.add_window_view(|window, cx| {
             let dialog = cx.new(|cx| CreateRoomDialog::new(store.clone(), window, cx));
-            let frame = cx.new(|_| Frame(dialog, 520., 760.));
+            let frame = cx.new(|_| Frame(dialog, 520., 1100.));
             Root::new(frame, window, cx)
         });
-        vcx.simulate_resize(size(px(520.), px(760.)));
+        vcx.simulate_resize(size(px(520.), px(1100.)));
         settle(vcx);
         let _ = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(200));
 
@@ -873,26 +880,27 @@ fn create_room_dialog_renders_alias_in_use_named_and_unnamed_and_disables_contro
             vcx.simulate_input(room_name);
             settle(vcx);
         }
-        vcx.update(|window, cx| window.click("create-address-change", cx));
+        if vcx.update(|window, _| window.try_find("create-address-change").is_some()) {
+            vcx.update(|window, cx| window.click("create-address-change", cx));
+        } else {
+            let center =
+                vcx.update(|window, _| window.find("create-address-input").bounds().center());
+            vcx.simulate_mouse_down(center, gpui_kit::MouseButton::Left, Default::default());
+            vcx.simulate_mouse_up(center, gpui_kit::MouseButton::Left, Default::default());
+        }
         settle(vcx);
         // Clear the default localpart and type a deterministic one.
         let alias = "taken-room";
         vcx.dispatch_action(gpui_kit::component::input::SelectAll);
         vcx.simulate_input(alias);
         settle(vcx);
-        let preview =
-            vcx.update(|_, cx| store.read(cx).bridge().preview_room_address(Some(alias), 0));
-        let full_alias = preview
-            .full_alias
-            .clone()
-            .unwrap_or_else(|| format!("#{alias}:example.invalid"));
-        let server = preview.server_name.clone().unwrap_or_default();
+        let server = "example.invalid".to_owned();
+        let full_alias = format!("#{alias}:{server}");
 
         // Mark the address as Checked/Available so Create can submit.
         let mut ready_state = public_state.clone();
         ready_state.room_address_availability = RoomAddressAvailabilityState::Checked {
             request_id: 99,
-            localpart: alias.into(),
             full_alias: full_alias.clone(),
             availability: RoomAddressAvailability::Available,
             suggestion: None,
@@ -904,10 +912,16 @@ fn create_room_dialog_renders_alias_in_use_named_and_unnamed_and_disables_contro
 
         vcx.update(|window, cx| window.click("create", cx));
         settle(vcx);
+        let create_disabled = vcx.update(|window, _| window.find("create").disabled());
         let create_req = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(500))
             .into_iter()
             .last()
-            .expect("CreateRoom request id");
+            .unwrap_or_else(|| {
+                panic!(
+                    "CreateRoom request id (named={expect_named}, create_disabled={create_disabled:?}, painted={:?})",
+                    painted(vcx)
+                )
+            });
 
         // While Create is pending, typing into the disabled address input must
         // not overwrite the alias or dispatch extra commands.
@@ -1369,14 +1383,14 @@ fn sidebar_renders_unread_pill_and_manual_unread_tooltips(cx: &mut TestAppContex
         "!muted:example.invalid".into(),
         RoomNotificationSettings {
             mode: RoomNotificationMode::Mute,
-            is_default: false,
+            operation: Default::default(),
         },
     );
     state.room_notification_settings.insert(
         "!lowmuted:example.invalid".into(),
         RoomNotificationSettings {
             mode: RoomNotificationMode::Mute,
-            is_default: false,
+            operation: Default::default(),
         },
     );
 
@@ -1430,7 +1444,7 @@ fn sidebar_renders_unread_pill_and_manual_unread_tooltips(cx: &mut TestAppContex
         settle(vcx);
         let at = vcx.update(|window, _| window.find(id).bounds().center());
         vcx.simulate_mouse_move(at, None, Default::default());
-        vcx.executor().advance_clock(Duration::from_millis(600));
+        vcx.executor().advance_clock(Duration::from_secs(1));
         settle(vcx);
         let shown = painted(vcx);
         assert!(

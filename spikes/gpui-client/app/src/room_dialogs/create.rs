@@ -21,6 +21,7 @@ use gpui_kit::{
         dialog::DialogId,
         h_flex,
         input::{Input, InputEvent, InputState},
+        notification::Notification,
         radio::RadioGroup,
         scroll::ScrollableElement as _,
         v_flex,
@@ -38,7 +39,7 @@ use koushi_gpui_bridge::{
         CreateRoomAccessRejection, CreateRoomAccessSeed, OperationFailureKind,
         RoomAccessDraftScope, RoomAccessOutcomeLine, RoomAccessPolicy, RoomAddressAvailability,
         RoomAddressAvailabilityState, RoomAddressError, RoomAddressPreview, RoomHistoryVisibility,
-        RoomJoinRule, SpaceChildLinkOutcome, compose_sidebar_for_state,
+        RoomJoinRule, SessionState, SpaceChildLinkOutcome, compose_sidebar_for_state,
     },
 };
 
@@ -242,6 +243,21 @@ fn unregister_pending_create(request_id: RequestId, cx: &mut App) {
     }
 }
 
+fn push_failure_notification(failure: &CoreFailure, window: &mut Window, cx: &mut App) {
+    let text = crate::failure::failure_text(failure);
+    window.push_notification(
+        Notification::new().content(move |_, _, _| {
+            div()
+                .text_sm()
+                .line_height(rems(1.25))
+                .child(text.clone())
+                .test_text(text.clone())
+                .into_any_element()
+        }),
+        cx,
+    );
+}
+
 fn is_creating_request(state: &AppState, request_id: u64) -> bool {
     matches!(
         state.basic_operation,
@@ -369,10 +385,10 @@ impl PendingCreateTracker {
                         dialog.update(cx, |dialog, cx| {
                             dialog.clear_pending(pending.request_id, cx);
                         });
-                        window.push_notification(crate::failure::failure_text(failure), cx);
+                        push_failure_notification(failure, window, cx);
                     }
                 } else {
-                    window.push_notification(crate::failure::failure_text(failure), cx);
+                    push_failure_notification(failure, window, cx);
                 }
             }
             StoreEvent::Lagged => {
@@ -654,6 +670,7 @@ impl CreateRoomDialog {
                     InputEvent::Change => {
                         if kind == 2 && !this.is_busy(this.store.read(cx).state()) {
                             let text = input.read(cx).value().to_string();
+                            this.editing_address = true;
                             this.manual_alias = Some(text);
                             this.schedule_check(cx);
                         }
@@ -783,10 +800,25 @@ impl CreateRoomDialog {
     }
 
     fn address(&self, cx: &App) -> RoomAddressPreview {
-        self.store
-            .read(cx)
+        let store = self.store.read(cx);
+        let mut preview = store
             .bridge()
-            .preview_room_address(self.manual_alias.as_deref(), self.session)
+            .preview_room_address(self.manual_alias.as_deref(), self.session);
+        if preview.server_name.is_none()
+            && preview.error == Some(RoomAddressError::NotReady)
+            && let SessionState::Ready(session) = &store.state().session
+            && let Some((_, server)) = session.user_id.split_once(':')
+            && !server.is_empty()
+        {
+            preview.server_name = Some(server.to_owned());
+            if preview.localpart.is_empty() {
+                preview.error = Some(RoomAddressError::Empty);
+            } else {
+                preview.error = None;
+                preview.full_alias = Some(format!("#{}:{server}", preview.localpart));
+            }
+        }
+        preview
     }
 
     fn access(&self, cx: &App) -> CreateRoomAccessPreview {
@@ -1068,6 +1100,8 @@ impl CreateRoomDialog {
                             .child("#")
                             .child(
                                 div()
+                                    .id("create-address-input")
+                                    .test_support()
                                     .flex_1()
                                     .min_w_0()
                                     .child(Input::new(&self.alias).disabled(busy)),
