@@ -18,7 +18,7 @@ use koushi_gpui_bridge::protocol::{
     TimelineItem, TimelineItemId, TimelineMedia, TimelineMediaKind,
 };
 
-use super::{Env, RowEvent, file_text};
+use super::{Env, RowEvent, RowUi, file_text};
 use crate::{
     i18n::{t, tf},
     image_viewer,
@@ -36,12 +36,15 @@ pub fn render(
     item: &TimelineItem,
     media: &TimelineMedia,
     id: &str,
+    ui: &Entity<RowUi>,
     env: &Env,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     match media.kind {
-        TimelineMediaKind::Image | TimelineMediaKind::Sticker => picture(item, media, id, env, cx),
+        TimelineMediaKind::Image | TimelineMediaKind::Sticker => {
+            picture(item, media, id, ui, env, window, cx)
+        }
         _ => card(item, media, id, env, cx),
     }
 }
@@ -50,7 +53,9 @@ fn picture(
     item: &TimelineItem,
     media: &TimelineMedia,
     id: &str,
+    ui: &Entity<RowUi>,
     env: &Env,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -71,6 +76,7 @@ fn picture(
 
     let mut frame = div()
         .id(SharedString::from(format!("{id}:picture")))
+        .debug_selector(|| "picture-frame".to_owned())
         .rounded_md()
         .overflow_hidden()
         .when(!sticker, |this| this.bg(theme.muted));
@@ -196,14 +202,44 @@ fn picture(
         }
     }
     if !sticker {
-        frame = frame.child(media_details_overlay(media, id, cx));
+        let focus = ui.update(cx, |ui, cx| {
+            ui.media_focus
+                .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
+                .clone()
+        });
+        let focused = focus.contains_focused(window, cx);
+        let ui_ref = ui.read(cx);
+        let show_details = ui_ref.media_hovered
+            || ui_ref.media_details_hovered
+            || ui_ref.media_details_open
+            || focused;
+        let hover_ui = ui.clone();
+        frame = frame
+            .track_focus(&focus)
+            .on_hover(move |hovered, _, cx| {
+                hover_ui.update(cx, |ui, cx| {
+                    if ui.media_hovered != *hovered {
+                        ui.media_hovered = *hovered;
+                        cx.notify();
+                    }
+                });
+            })
+            .when(show_details, |this| {
+                this.child(media_details_overlay(media, id, ui, cx))
+            });
     }
     crate::ui::picture_frame(frame_w, frame_h, frame.size_full()).into_any_element()
 }
 
 /// Top-right details button and popover on timeline images, matching Tauri's
-/// `TimelineMedia` info trigger and `MediaDetailsPopup`.
-fn media_details_overlay(media: &TimelineMedia, id: &str, cx: &App) -> AnyElement {
+/// `TimelineMedia` info trigger and `MediaDetailsPopup` (shown on hover, focus,
+/// or while the popover is open).
+fn media_details_overlay(
+    media: &TimelineMedia,
+    id: &str,
+    ui: &Entity<RowUi>,
+    cx: &App,
+) -> AnyElement {
     let details_label = tf("timeline.mediaDetails", &[("filename", &media.filename)]);
     let filename = media.filename.clone();
     let encrypted = media.source.encrypted;
@@ -221,14 +257,42 @@ fn media_details_overlay(media: &TimelineMedia, id: &str, cx: &App) -> AnyElemen
     .collect();
     let id_owned = id.to_owned();
     let theme = cx.theme().clone();
+    let open = ui.read(cx).media_details_open;
+    let hover_ui = ui.clone();
+    let change_ui = ui.clone();
+    let close_ui = ui.clone();
     div()
+        .id(SharedString::from(format!("{id}:media-details-overlay")))
         .absolute()
         .top(px(6.))
         .right(px(6.))
         .occlude()
+        .on_hover(move |hovered, _, cx| {
+            hover_ui.update(cx, |ui, cx| {
+                if ui.media_details_hovered != *hovered {
+                    ui.media_details_hovered = *hovered;
+                    cx.notify();
+                }
+            });
+        })
         .child(
             Popover::new(SharedString::from(format!("{id}:media-details")))
                 .anchor(Anchor::TopRight)
+                .open(open)
+                .on_open_change(move |open, _, cx| {
+                    let open = *open;
+                    change_ui.update(cx, |ui, cx| {
+                        let changed =
+                            ui.media_details_open != open || (!open && ui.media_details_hovered);
+                        ui.media_details_open = open;
+                        if !open {
+                            ui.media_details_hovered = false;
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    });
+                })
                 .trigger(
                     Button::new(SharedString::from(format!("{id}:media-details-trigger")))
                         .debug_selector(|| "media-details-trigger".to_owned())
@@ -242,6 +306,7 @@ fn media_details_overlay(media: &TimelineMedia, id: &str, cx: &App) -> AnyElemen
                 .content(
                     move |_: &mut PopoverState, _: &mut Window, cx: &mut Context<PopoverState>| {
                         let popover = cx.entity();
+                        let close_ui = close_ui.clone();
                         let theme = cx.theme().clone();
                         let title = t("timeline.mediaDetailsTitle");
                         let close_label = t("timeline.closeMediaDetails");
@@ -278,6 +343,11 @@ fn media_details_overlay(media: &TimelineMedia, id: &str, cx: &App) -> AnyElemen
                                         .tooltip(close_label)
                                         .on_click(
                                             move |_, window, cx| {
+                                                close_ui.update(cx, |ui, cx| {
+                                                    ui.media_details_open = false;
+                                                    ui.media_details_hovered = false;
+                                                    cx.notify();
+                                                });
                                                 popover.update(cx, |state, cx| {
                                                     state.dismiss(window, cx);
                                                 });

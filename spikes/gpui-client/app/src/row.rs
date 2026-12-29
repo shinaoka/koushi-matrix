@@ -246,6 +246,10 @@ pub(crate) struct RowUi {
     pub toolbar_hovered: bool,
     pub menu_open: bool,
     pub more_open: bool,
+    pub media_hovered: bool,
+    pub media_details_hovered: bool,
+    pub media_details_open: bool,
+    pub media_focus: Option<FocusHandle>,
     /// Bounds of in-row interactive buttons (code-block copy, poll "End") that
     /// a compact hover toolbar should shift clear of.
     pub avoid_actions: Arc<Mutex<Vec<Bounds<Pixels>>>>,
@@ -694,7 +698,7 @@ fn body_view(
     }
     let mut column = v_flex().min_w_0().gap_1();
     if let Some(media) = &item.media {
-        column = column.child(media_view::render(item, media, id, env, window, cx));
+        column = column.child(media_view::render(item, media, id, ui, env, window, cx));
         column = column.children(upload.and_then(|progress| upload_line(progress, id, cx)));
     }
     let avoid_actions = m.compact.then(|| ui.read(cx).avoid_actions.clone());

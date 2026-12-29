@@ -9,29 +9,32 @@
 extern crate gpui_kit as gpui;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    TestAppContext, VisualTestContext, Window, base::test_support::texts, component::Root, div, px,
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Role, SharedString,
+    Styled as _, TestAppContext, VisualTestContext, Window, base::test_support::texts,
+    component::Root, div, point, px, size,
 };
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
     protocol::{
         AccountKey, CoreFailure, RequestId, RuntimeConnectionId, TimelineEvent, TimelineGeneration,
-        TimelineItem, TimelineItemId, TimelineKey, TimelineNavigationSnapshot,
-        TimelineReadStateSync, TimelineSendState, TimelineUnreadPosition,
+        TimelineItem, TimelineItemId, TimelineKey, TimelineKind, TimelineNavigationSnapshot,
+        TimelineReadStateSync, TimelineSendFailureReason, TimelineSendState,
+        TimelineUnreadPosition,
     },
     state::{
         AppError, AppState, AttachmentFilter, AttachmentKind, AttachmentResult, AttachmentScope,
         AttachmentSort, DirectoryQuery, DirectoryQueryState, FilesViewState, LocaleSettings,
-        OperationFailureKind, PresenceKind, SearchMatchField, SearchMatchKind, SearchResult,
-        SearchScope, SearchState, SecureBackupGateState, SessionInfo, SessionState,
+        OperationFailureKind, PresenceKind, RoomSummary, SearchMatchField, SearchMatchKind,
+        SearchResult, SearchScope, SearchState, SecureBackupGateState, SessionInfo, SessionState,
         ThreadOpenIntent, ThreadPaneState, TimelineMediaGalleryItem,
     },
 };
 use koushi_gpui_client::{
-    app::{KoushiApp, pinned_messages_banner, thread_failure_text},
+    app::{KoushiApp, thread_failure_text},
     composer::{Composer, SCHEDULED_SEND_PERSISTENCE_FAILED_CODE},
     explore::{Explore, failure_text as directory_failure_text},
     i18n::{self, t, tf, tf_in},
@@ -61,18 +64,19 @@ impl<V: Render + 'static> Render for Frame<V> {
     }
 }
 
-struct BannerHost {
-    room_id: String,
-    count: usize,
-}
-
-impl Render for BannerHost {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .w(px(640.))
-            .h(px(120.))
-            .children(pinned_messages_banner(self.room_id.clone(), self.count, cx))
-    }
+fn room_summary(room_id: &str, name: &str) -> RoomSummary {
+    serde_json::from_value(serde_json::json!({
+        "room_id": room_id,
+        "display_name": name,
+        "display_label": name,
+        "is_dm": false,
+        "unread_count": 0,
+        "notification_count": 0,
+        "highlight_count": 0,
+        "parent_space_ids": [],
+        "recency_stamp": 1_700_000_000_000u64,
+    }))
+    .unwrap()
 }
 
 fn set_lang(lang: &str) {
@@ -424,6 +428,17 @@ fn timeline_replacement_room_presence_read_marker_locked_send_and_key_toast(
         "send_state": TimelineSendState::Sending,
     }))
     .unwrap();
+    let failed_msg: TimelineItem = serde_json::from_value(serde_json::json!({
+        "id": TimelineItemId::Transaction { transaction_id: "txn-fail".into() },
+        "sender": ME,
+        "sender_label": "Me",
+        "body": "Failed while locked",
+        "timestamp_ms": 1_700_000_660_000u64,
+        "send_state": TimelineSendState::NotSent {
+            reason: TimelineSendFailureReason::Recoverable,
+        },
+    }))
+    .unwrap();
 
     tx.unbounded_send(BridgeMsg::State(Arc::new(locked_state.clone())))
         .unwrap();
@@ -437,6 +452,7 @@ fn timeline_replacement_room_presence_read_marker_locked_send_and_key_toast(
             no_presence_msg,
             utd_msg,
             waiting_msg,
+            failed_msg.clone(),
         ],
     ))
     .unwrap();
@@ -488,6 +504,10 @@ fn timeline_replacement_room_presence_read_marker_locked_send_and_key_toast(
             "{lang}: timeline.sending must not appear while locked"
         );
         assert!(
+            vcx.update(|window, _| window.try_find("txn-fail:retry").is_none()),
+            "{lang}: Resend button must stay hidden while sending is locked"
+        );
+        assert!(
             contains_text(&shown, &t("timeline.keyRequestToast")),
             "{lang}: missing timeline.keyRequestToast in {shown:?}"
         );
@@ -529,6 +549,24 @@ fn timeline_replacement_room_presence_read_marker_locked_send_and_key_toast(
         );
     }
     set_lang("en");
+    settle(vcx);
+    assert!(
+        vcx.debug_bounds("send-retry").is_none(),
+        "Resend button must be hidden while sending is locked"
+    );
+    assert!(
+        vcx.debug_bounds("send-remove").is_some(),
+        "Delete action stays available for failed sends while locked"
+    );
+
+    // Key-request toast expires automatically after 4 seconds.
+    assert!(contains_text(&painted(vcx), &t("timeline.keyRequestToast")));
+    vcx.executor().advance_clock(Duration::from_secs(4));
+    settle(vcx);
+    assert!(
+        !contains_text(&painted(vcx), &t("timeline.keyRequestToast")),
+        "keyRequestToast must expire after 4 seconds"
+    );
 
     // Failed RequestRoomKey clears the key-request toast immediately.
     let failed_req = RequestId {
@@ -586,8 +624,11 @@ fn timeline_replacement_room_presence_read_marker_locked_send_and_key_toast(
         "send_state": TimelineSendState::Sending,
     }))
     .unwrap();
-    tx.unbounded_send(initial_items_event(&key, vec![plain_notice, sending_again]))
-        .unwrap();
+    tx.unbounded_send(initial_items_event(
+        &key,
+        vec![plain_notice, sending_again, failed_msg],
+    ))
+    .unwrap();
     tx.unbounded_send(nav_event(&key, None, None)).unwrap();
     settle(vcx);
 
@@ -596,8 +637,132 @@ fn timeline_replacement_room_presence_read_marker_locked_send_and_key_toast(
     assert!(!contains_text(&after, &t("timeline.readMarker")));
     assert!(!contains_text(&after, &t("timeline.sendWaiting")));
     assert!(contains_text(&after, &t("timeline.sending")));
+    assert!(vcx.debug_bounds("send-retry").is_some());
+    assert_eq!(
+        vcx.update(|window, _| window.find("txn-fail:retry").label().map(str::to_owned))
+            .as_deref(),
+        Some(t("timeline.resendSend").as_ref())
+    );
     assert!(vcx.debug_bounds("open-replacement-room").is_none());
     assert!(vcx.debug_bounds("read-marker").is_none());
+}
+
+#[gpui::test]
+fn read_marker_fully_read_fallback_thread_exclusion_and_compact_grouping_break(
+    cx: &mut TestAppContext,
+) {
+    let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_lang("en");
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+
+    let (bridge, rx) = start_bridge("read-marker-fallback-grouping");
+    drop(rx);
+    let (tx, msgs) = futures::channel::mpsc::unbounded();
+    let key = room_key();
+
+    let compact_state = |fully_read: Option<&str>| {
+        let mut state = ready_session_state(false);
+        state.settings.values.appearance.density =
+            serde_json::from_value(serde_json::json!("compact")).unwrap();
+        if let Some(id) = fully_read {
+            state
+                .live_signals
+                .rooms
+                .entry(ROOM_ID.into())
+                .or_default()
+                .fully_read_event_id = Some(id.to_owned());
+        }
+        state
+    };
+
+    let m1 = sample_message(
+        "$g1:example.invalid",
+        "@alice:example.invalid",
+        "First message",
+        serde_json::json!({
+            "sender_label": "Alice",
+            "timestamp_ms": 1_700_000_000_000u64,
+        }),
+    );
+    let m2 = sample_message(
+        "$g2:example.invalid",
+        "@alice:example.invalid",
+        "Second message",
+        serde_json::json!({
+            "sender_label": "Alice",
+            "timestamp_ms": 1_700_000_010_000u64,
+        }),
+    );
+
+    tx.unbounded_send(BridgeMsg::State(Arc::new(compact_state(None))))
+        .unwrap();
+    tx.unbounded_send(initial_items_event(&key, vec![m1.clone(), m2.clone()]))
+        .unwrap();
+    tx.unbounded_send(nav_event(&key, None, None)).unwrap();
+
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let media = cx.new(|_| MediaCache::new(store.clone()));
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| TimelineView::new(store.clone(), media.clone(), key.clone(), cx));
+        let frame = cx.new(|_| Frame(view, 800., 600.));
+        Root::new(frame, window, cx)
+    });
+    settle(vcx);
+
+    // Without a read marker, consecutive same-sender compact messages are grouped.
+    let has_sender_header = |vcx: &mut VisualTestContext, event_id: &str| {
+        let id = SharedString::from(format!("{event_id}:name"));
+        vcx.update(|window, _| window.try_find(id).is_some())
+    };
+    assert!(vcx.debug_bounds("read-marker").is_none());
+    assert!(has_sender_header(vcx, "$g1:example.invalid"));
+    assert!(
+        !has_sender_header(vcx, "$g2:example.invalid"),
+        "second consecutive message should be grouped when no read marker sits between them"
+    );
+
+    // Placing the read marker via room fully_read_event_id fallback shows the divider
+    // and breaks sender grouping so the following message renders its sender header again.
+    tx.unbounded_send(BridgeMsg::State(Arc::new(compact_state(Some(
+        "$g1:example.invalid",
+    )))))
+    .unwrap();
+    settle(vcx);
+    assert!(contains_text(&painted(vcx), &t("timeline.readMarker")));
+    assert!(vcx.debug_bounds("read-marker").is_some());
+    assert!(has_sender_header(vcx, "$g1:example.invalid"));
+    assert!(
+        has_sender_header(vcx, "$g2:example.invalid"),
+        "read marker must break compact sender grouping for the row immediately after it"
+    );
+
+    // A thread timeline must NOT fall back to the room's fully_read_event_id.
+    let thread_key = TimelineKey {
+        account_key: AccountKey(ME.into()),
+        kind: TimelineKind::Thread {
+            room_id: ROOM_ID.into(),
+            root_event_id: "$root:example.invalid".into(),
+        },
+    };
+    tx.unbounded_send(initial_items_event(&thread_key, vec![m1, m2]))
+        .unwrap();
+    tx.unbounded_send(nav_event(&thread_key, None, None))
+        .unwrap();
+    let (_thread_root, thread_vcx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| TimelineView::new(store.clone(), media.clone(), thread_key, cx));
+        let frame = cx.new(|_| Frame(view, 800., 600.));
+        Root::new(frame, window, cx)
+    });
+    settle(thread_vcx);
+    assert!(
+        thread_vcx.debug_bounds("read-marker").is_none(),
+        "thread timelines must not fall back to the room's fully_read_event_id"
+    );
+    assert!(!contains_text(
+        &painted(thread_vcx),
+        &t("timeline.readMarker")
+    ));
 }
 
 #[gpui::test]
@@ -642,18 +807,31 @@ fn timeline_media_details_popover_opens_closes_and_is_hidden_on_stickers(cx: &mu
     });
     settle(vcx);
 
-    // Closed by default: title and close button are hidden; trigger has localized label.
+    // Hidden until hovered or focused; popover is closed by default.
+    assert!(
+        vcx.debug_bounds("media-details-trigger").is_none(),
+        "media-details trigger must stay hidden before hover or focus"
+    );
     assert!(vcx.debug_bounds("media-details-popover").is_none());
     assert!(!contains_text(
         &painted(vcx),
         &t("timeline.mediaDetailsTitle")
     ));
 
-    // Open popover by clicking trigger.
+    // Hovering the picture reveals the trigger.
+    let picture_bounds = vcx
+        .debug_bounds("picture-frame")
+        .expect("image should render picture frame");
+    vcx.simulate_mouse_move(picture_bounds.center(), None, Default::default());
+    settle(vcx);
     let trigger_bounds = vcx
         .debug_bounds("media-details-trigger")
-        .expect("image should render media-details trigger");
+        .expect("hovered image should render media-details trigger");
+
+    // Open popover by clicking trigger; moving the pointer away keeps it visible while open.
     vcx.simulate_click(trigger_bounds.center(), Default::default());
+    settle(vcx);
+    vcx.simulate_mouse_move(point(px(2.), px(2.)), None, Default::default());
     settle(vcx);
     assert!(vcx.debug_bounds("media-details-popover").is_some());
 
@@ -688,15 +866,29 @@ fn timeline_media_details_popover_opens_closes_and_is_hidden_on_stickers(cx: &mu
     }
     set_lang("en");
 
-    // Clicking Close hides the popover.
+    // Clicking Close hides the popover, and moving away hides the trigger again.
     let close_bounds = vcx
         .debug_bounds("media-details-close")
         .expect("close button should be visible when popover is open");
     vcx.simulate_click(close_bounds.center(), Default::default());
     settle(vcx);
+    vcx.simulate_mouse_move(point(px(2.), px(2.)), None, Default::default());
+    settle(vcx);
     assert!(vcx.debug_bounds("media-details-popover").is_none());
+    assert!(
+        vcx.debug_bounds("media-details-trigger").is_none(),
+        "media-details trigger should hide again after closing and unhovering"
+    );
 
-    // Replacing with a sticker hides the trigger completely.
+    // Keyboard focus on the picture frame also reveals the trigger (Tauri :focus-within parity).
+    vcx.simulate_keystrokes("tab");
+    settle(vcx);
+    assert!(
+        vcx.debug_bounds("media-details-trigger").is_some(),
+        "focusing the picture frame via keyboard should reveal media-details trigger"
+    );
+
+    // Replacing with a sticker hides the trigger even when hovered.
     let sticker_msg = sample_message(
         "$stk1:example.invalid",
         "@alice:example.invalid",
@@ -716,6 +908,10 @@ fn timeline_media_details_popover_opens_closes_and_is_hidden_on_stickers(cx: &mu
     tx.unbounded_send(initial_items_event(&key, vec![sticker_msg]))
         .unwrap();
     settle(vcx);
+    if let Some(sticker_bounds) = vcx.debug_bounds("picture-frame") {
+        vcx.simulate_mouse_move(sticker_bounds.center(), None, Default::default());
+        settle(vcx);
+    }
     assert!(vcx.debug_bounds("media-details-trigger").is_none());
 }
 
@@ -951,18 +1147,50 @@ fn pinned_banner_thread_root_not_visible_and_viewer_remove_action(cx: &mut TestA
     cx.update(gpui_kit::init);
     cx.executor().allow_parking();
 
-    // 1. Pinned messages banner: shown when count > 0, hidden when count == 0.
+    // 1. Pinned messages banner inside KoushiApp: shown when count > 0, clicking opens
+    // Panel::Pinned, hidden when count == 0.
     {
-        let mut host_entity = None;
+        let (bridge, rx) = start_bridge("pinned-banner-app");
+        drop(rx);
+        let (tx, msgs) = futures::channel::mpsc::unbounded();
+        let make_room_state = |pinned: &[&str]| {
+            let mut state = ready_session_state(false);
+            state.rooms = vec![room_summary(ROOM_ID, "General")].into();
+            state.navigation.active_room_id = Some(ROOM_ID.into());
+            if !pinned.is_empty() {
+                let entry = state.room_interactions.entry(ROOM_ID.into()).or_default();
+                for &id in pinned {
+                    entry.pinned_events.push(
+                        serde_json::from_value(serde_json::json!({
+                            "event_id": id,
+                            "sender": "@alice:example.invalid",
+                            "sender_label": "Alice",
+                            "body_preview": "Pinned note",
+                            "redacted": false,
+                            "timestamp_ms": 1_700_000_000_000u64,
+                        }))
+                        .unwrap(),
+                    );
+                }
+            }
+            state
+        };
+
+        tx.unbounded_send(BridgeMsg::State(Arc::new(make_room_state(&[
+            "$p1:example.invalid",
+            "$p2:example.invalid",
+            "$p3:example.invalid",
+        ]))))
+        .unwrap();
+        let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+        let mut app_entity = None;
         let (_root, vcx) = cx.add_window_view(|window, cx| {
-            let host = cx.new(|_| BannerHost {
-                room_id: ROOM_ID.into(),
-                count: 3,
-            });
-            host_entity = Some(host.clone());
-            Root::new(host, window, cx)
+            let app = cx.new(|cx| KoushiApp::new(store.clone(), Default::default(), window, cx));
+            app_entity = Some(app.clone());
+            Root::new(app, window, cx)
         });
-        let host = host_entity.unwrap();
+        let app = app_entity.unwrap();
+        vcx.simulate_resize(size(px(1200.), px(760.)));
         settle(vcx);
 
         for lang in LOCALES {
@@ -972,15 +1200,31 @@ fn pinned_banner_thread_root_not_visible_and_viewer_remove_action(cx: &mut TestA
             let shown = painted(vcx);
             assert!(
                 contains_text(&shown, &expected),
-                "{lang}: missing {expected:?} in {shown:?}"
+                "{lang}: missing {expected:?} in KoushiApp {shown:?}"
             );
         }
         set_lang("en");
+        settle(vcx);
 
-        host.update(vcx, |host, cx| {
-            host.count = 0;
-            cx.notify();
-        });
+        // Clicking the banner opens the Pinned messages panel.
+        assert!(!app.read_with(vcx, |app, _| app.panel_open()));
+        let banner_bounds = vcx
+            .debug_bounds("pinned-messages-banner")
+            .expect("KoushiApp should render pinned-messages-banner");
+        vcx.simulate_click(banner_bounds.center(), Default::default());
+        settle(vcx);
+        assert!(
+            app.read_with(vcx, |app, _| app.panel_open()),
+            "clicking pinned-messages-banner should open a panel"
+        );
+        assert!(
+            vcx.update(|window, _| window.try_find("unpin-$p1:example.invalid").is_some()),
+            "clicking pinned-messages-banner should open Panel::Pinned showing pinned items"
+        );
+
+        // Clearing pinned_events hides the banner.
+        tx.unbounded_send(BridgeMsg::State(Arc::new(make_room_state(&[]))))
+            .unwrap();
         settle(vcx);
         assert!(vcx.debug_bounds("pinned-messages-banner").is_none());
     }
@@ -1135,5 +1379,44 @@ fn pinned_banner_thread_root_not_visible_and_viewer_remove_action(cx: &mut TestA
             .unwrap();
         settle(vcx);
         assert!(vcx.debug_bounds("viewer-actions").is_none());
+
+        // Unlocking restores the menu; clicking Remove opens the delete confirmation dialog.
+        tx.unbounded_send(BridgeMsg::State(Arc::new(make_state(false))))
+            .unwrap();
+        settle(vcx);
+        let menu_btn = vcx
+            .debug_bounds("viewer-actions")
+            .expect("viewer actions menu should reappear after unlock");
+        vcx.simulate_click(menu_btn.center(), Default::default());
+        settle(vcx);
+        let remove_btn = vcx
+            .debug_bounds("viewer-action-remove")
+            .expect("Remove action should be visible in open viewer menu");
+        vcx.simulate_click(remove_btn.center(), Default::default());
+        settle(vcx);
+        assert!(
+            vcx.debug_bounds("dialog-0").is_some(),
+            "clicking Remove in viewer should open the delete confirmation dialog"
+        );
+        let alerts: Vec<_> = vcx.update(|window, _| {
+            window
+                .elements()
+                .into_iter()
+                .filter(|node| node.role() == Some(Role::AlertDialog))
+                .collect()
+        });
+        assert_eq!(
+            alerts.len(),
+            1,
+            "expected one delete confirmation AlertDialog: {alerts:?}"
+        );
+        assert_eq!(
+            alerts[0].label(),
+            Some(t("timeline.redactMessage").as_ref())
+        );
+        assert_eq!(
+            alerts[0].description(),
+            Some(t("timeline.redactMessageConfirm").as_ref())
+        );
     }
 }
