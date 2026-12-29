@@ -316,6 +316,13 @@ async fn repeated_unchanged_crawl_commits_and_merges_nothing() {
         body_rows_replayed > 0 && body_rows_replayed <= 400 * 8,
         "replay body decodes must stay bounded by the history read: {body_rows_replayed}"
     );
+    let chunk_body_opens_replayed = reads_after_replay
+        .chunk_body_opens
+        .saturating_sub(reads_before_replay.chunk_body_opens);
+    assert!(
+        chunk_body_opens_replayed > 0 && chunk_body_opens_replayed <= 400 * 8,
+        "replay event-cache body lookups must stay bounded by the history read: {chunk_body_opens_replayed}"
+    );
     assert_eq!(
         std::fs::read(&record_path).unwrap(),
         record_after_first,
