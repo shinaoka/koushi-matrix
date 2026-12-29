@@ -775,16 +775,12 @@ async fn crawler_stops_decoding_at_the_first_persisted_gap() {
             };
             assert_eq!(retry.gap_at, Some(0));
             assert!(retry.gap_position == full.gap_position);
-            println!(
-                "older={older} rows={} bytes={}",
-                retry.diagnostics.decoded_bodies, retry.diagnostics.sqlite_bytes
-            );
             assert_eq!(retry.diagnostics.decoded_bodies, 0);
             assert_eq!(retry.diagnostics.sqlite_bytes, 0);
             assert!(retry.events.is_empty() && retry.event_cursors.is_empty());
         }
         assert_eq!(first.events.len(), 1);
-        assert_eq!(first.events[0].event_id().as_deref(), Some(anchor));
+        assert_eq!(first.events[0].event_id(), Some(anchor));
         assert_eq!(first.event_cursors.len(), 1);
         assert_eq!(first.gap_at, Some(1));
         assert!(first.gap_position == full.gap_position);

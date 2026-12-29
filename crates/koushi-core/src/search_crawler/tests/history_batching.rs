@@ -4774,7 +4774,6 @@ async fn retry_read_budget_is_independent_of_committed_history() {
         let after = persisted_reads(&session).await;
         let bytes = after.body_bytes_decoded - before.body_bytes_decoded;
         let rows = after.body_rows_decoded - before.body_rows_decoded;
-        println!("prefix={prefix} retry rows={rows} bytes={bytes}");
         // 49 missing messages plus the previous completion boundary.
         assert_eq!(rows, 50);
         assert!((1..=32 * 1024).contains(&bytes));
