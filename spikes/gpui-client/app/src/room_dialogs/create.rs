@@ -13,7 +13,7 @@ use std::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         h_flex,
@@ -26,21 +26,23 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     protocol::{
-        CoreCommand, CreateRoomOptions, CreateRoomParentSpace, CreateRoomVisibility,
-        RoomAccessDraftCommand, RoomCommand,
+        CoreCommand, CoreEvent, CoreFailure, CreateRoomOptions, CreateRoomParentSpace,
+        CreateRoomVisibility, RequestId, RoomAccessDraftCommand, RoomCommand, RoomEvent,
+        RoomFailureKind,
     },
     state::{
         AppState, CreateRoomAccessPreview, CreateRoomAccessPreviewInput, CreateRoomAccessRejection,
-        CreateRoomAccessSeed, RoomAccessDraftScope, RoomAccessOutcomeLine, RoomAccessPolicy,
-        RoomAddressAvailability, RoomAddressAvailabilityState, RoomAddressError,
-        RoomAddressPreview, RoomHistoryVisibility, RoomJoinRule, compose_sidebar_for_state,
+        CreateRoomAccessSeed, OperationFailureKind, RoomAccessDraftScope, RoomAccessOutcomeLine,
+        RoomAccessPolicy, RoomAddressAvailability, RoomAddressAvailabilityState, RoomAddressError,
+        RoomAddressPreview, RoomHistoryVisibility, RoomJoinRule, SpaceChildLinkOutcome,
+        compose_sidebar_for_state,
     },
 };
 
 use crate::{
     i18n::{t, tf},
     sidebar::dispatch,
-    store::Store,
+    store::{Store, StoreEvent},
     ui,
 };
 
@@ -49,6 +51,154 @@ static SESSIONS: AtomicU64 = AtomicU64::new(1);
 
 /// How long the address rests before Core is asked whether it is free.
 const CHECK_DELAY: Duration = Duration::from_millis(400);
+
+const ROOM_ADDRESS_ABOUT_URL: &str = "https://matrix.org/docs/chat_basics/public-rooms/";
+
+/// Details of a submit-time room-address collision (`RoomFailureKind::AliasInUse`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddressConflict {
+    pub localpart: String,
+    pub full_address: String,
+    pub server: String,
+    pub room_name: String,
+}
+
+/// The inline conflict explanation shown when creating a room fails with `AliasInUse`.
+pub fn address_conflict_text(conflict: &AddressConflict) -> SharedString {
+    let room_name = conflict.room_name.trim();
+    if room_name.is_empty() {
+        tf(
+            "dialog.roomAddressInUseUnnamed",
+            &[
+                ("fullAddress", &conflict.full_address),
+                ("server", &conflict.server),
+            ],
+        )
+    } else {
+        tf(
+            "dialog.roomAddressInUse",
+            &[
+                ("fullAddress", &conflict.full_address),
+                ("server", &conflict.server),
+                ("roomName", room_name),
+            ],
+        )
+    }
+}
+
+/// The modal body shown when a room was created inside a Space, but linking it
+/// to the parent Space failed.
+pub fn created_link_failed_text(
+    room_name: &str,
+    space_name: &str,
+    reason: OperationFailureKind,
+) -> SharedString {
+    let trimmed = room_name.trim();
+    match (trimmed.is_empty(), reason) {
+        (true, OperationFailureKind::Forbidden) => tf(
+            "spaceAddRooms.createdLinkFailedForbiddenUnnamed",
+            &[("spaceName", space_name)],
+        ),
+        (true, other) => tf(
+            "spaceAddRooms.createdLinkFailedUnnamed",
+            &[
+                ("spaceName", space_name),
+                ("reason", &crate::explore::failure_text(other)),
+            ],
+        ),
+        (false, OperationFailureKind::Forbidden) => tf(
+            "spaceAddRooms.createdLinkFailedForbidden",
+            &[("roomName", trimmed), ("spaceName", space_name)],
+        ),
+        (false, other) => tf(
+            "spaceAddRooms.createdLinkFailed",
+            &[
+                ("roomName", trimmed),
+                ("spaceName", space_name),
+                ("reason", &crate::explore::failure_text(other)),
+            ],
+        ),
+    }
+}
+
+/// Opens the post-create Space-link failure modal.
+pub fn open_created_link_failed(
+    store: Entity<Store>,
+    space_id: String,
+    space_name: String,
+    room_name: String,
+    reason: OperationFailureKind,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let view = cx.new(|_| CreatedLinkFailedDialog {
+        store,
+        space_id,
+        space_name,
+        room_name,
+        reason,
+    });
+    open(
+        t("spaceAddRooms.createdLinkFailedTitle"),
+        view,
+        440.,
+        window,
+        cx,
+    );
+}
+
+struct CreatedLinkFailedDialog {
+    store: Entity<Store>,
+    space_id: String,
+    space_name: String,
+    room_name: String,
+    reason: OperationFailureKind,
+}
+
+impl Render for CreatedLinkFailedDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let store = self.store.clone();
+        let space_id = self.space_id.clone();
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_4()
+            .child(div().text_sm().text_color(cx.theme().foreground).child(
+                created_link_failed_text(&self.room_name, &self.space_name, self.reason),
+            ))
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("created-link-failed-done")
+                            .label(t("action.done"))
+                            .on_click(|_, window, cx| crate::ui::close_dialog(window, cx)),
+                    )
+                    .child(
+                        Button::new("created-link-failed-add-existing")
+                            .primary()
+                            .label(t("spaceAddRooms.action"))
+                            .on_click(move |_, window, cx| {
+                                let (store, space_id) = (store.clone(), space_id.clone());
+                                crate::ui::close_dialog(window, cx);
+                                cx.defer_in(window, move |_, window, cx| {
+                                    crate::spaces::open_add_existing(store, space_id, window, cx)
+                                });
+                            }),
+                    ),
+            )
+    }
+}
+
+struct PendingCreate {
+    request_id: RequestId,
+    room_name: String,
+    parent: Option<(String, String)>,
+    alias_localpart: Option<String>,
+    full_alias: Option<String>,
+    server: String,
+}
 
 pub fn open_create_room(store: Entity<Store>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| CreateRoomDialog::new(store, window, cx));
@@ -176,6 +326,8 @@ pub struct CreateRoomDialog {
     /// The address last handed to Core's availability check.
     checked: Option<String>,
     check_generation: u64,
+    pending_create: Option<PendingCreate>,
+    address_conflict: Option<AddressConflict>,
     focus_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -196,10 +348,15 @@ impl CreateRoomDialog {
         let name = crate::ui::text_input("dialog.roomNameOptional", window, cx);
         let topic = crate::ui::text_input("dialog.roomTopic", window, cx);
         let alias = crate::ui::text_input("dialog.roomAddress", window, cx);
-        let mut subscriptions = vec![cx.observe_in(&store, window, |this, _, _, cx| {
-            this.schedule_check(cx);
-            cx.notify();
-        })];
+        let mut subscriptions = vec![
+            cx.observe_in(&store, window, |this, _, _, cx| {
+                this.schedule_check(cx);
+                cx.notify();
+            }),
+            cx.subscribe_in(&store, window, |this, _, event, window, cx| {
+                this.on_store_event(event, window, cx)
+            }),
+        ];
         for (input, kind) in [(&name, 0), (&topic, 1), (&alias, 2)] {
             subscriptions.push(cx.subscribe_in(
                 input,
@@ -253,8 +410,96 @@ impl CreateRoomDialog {
             manual_alias: None,
             checked: None,
             check_generation: 0,
+            pending_create: None,
+            address_conflict: None,
             focus_pending: true,
             _subscriptions: subscriptions,
+        }
+    }
+
+    fn active_conflict(&self, address: &RoomAddressPreview) -> Option<&AddressConflict> {
+        self.address_conflict
+            .as_ref()
+            .filter(|conflict| conflict.localpart == address.localpart)
+    }
+
+    fn on_store_event(&mut self, event: &StoreEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            StoreEvent::Core(CoreEvent::Room(RoomEvent::RoomCreated {
+                request_id,
+                room_id,
+            })) if self
+                .pending_create
+                .as_ref()
+                .is_some_and(|pending| pending.request_id == *request_id) =>
+            {
+                let Some(pending) = self.pending_create.take() else {
+                    return;
+                };
+                let link_failure = pending.parent.as_ref().and_then(|(space_id, _)| {
+                    space_link_failure(&self.store, space_id, room_id, cx)
+                });
+                crate::ui::close_dialog(window, cx);
+                if let (Some((space_id, space_name)), Some(reason)) = (pending.parent, link_failure)
+                {
+                    let store = self.store.clone();
+                    let room_name = pending.room_name;
+                    cx.defer_in(window, move |_, window, cx| {
+                        open_created_link_failed(
+                            store, space_id, space_name, room_name, reason, window, cx,
+                        )
+                    });
+                }
+            }
+            StoreEvent::Failed {
+                request_id,
+                failure,
+            } if self
+                .pending_create
+                .as_ref()
+                .is_some_and(|pending| pending.request_id == *request_id) =>
+            {
+                let Some(pending) = self.pending_create.take() else {
+                    return;
+                };
+                if matches!(
+                    failure,
+                    CoreFailure::RoomOperationFailed {
+                        kind: RoomFailureKind::AliasInUse
+                    }
+                ) {
+                    let localpart = pending.alias_localpart.unwrap_or_default();
+                    let full_address = pending
+                        .full_alias
+                        .unwrap_or_else(|| format!("#{localpart}:{}", pending.server));
+                    self.address_conflict = Some(AddressConflict {
+                        localpart: localpart.clone(),
+                        full_address,
+                        server: pending.server,
+                        room_name: pending.room_name,
+                    });
+                    self.editing_address = true;
+                    self.manual_alias = Some(localpart.clone());
+                    self.checked = Some(localpart.clone());
+                    self.check_generation += 1;
+                    self.alias.update(cx, |input, cx| {
+                        if input.value().as_ref() != localpart {
+                            input.set_value(localpart.clone(), window, cx);
+                        }
+                        input.focus(window, cx);
+                    });
+                    dispatch(&self.store, cx, "check the address", |request_id| {
+                        CoreCommand::Room(RoomCommand::CheckRoomAddressAvailability {
+                            request_id,
+                            alias_localpart: localpart,
+                        })
+                    });
+                } else {
+                    window.push_notification(crate::failure::failure_text(failure), cx);
+                }
+                cx.notify();
+            }
+            _ => {}
         }
     }
 
@@ -360,6 +605,7 @@ impl CreateRoomDialog {
         self.visibility = if rule == RoomJoinRule::Public {
             CreateRoomVisibility::Public
         } else {
+            self.address_conflict = None;
             CreateRoomVisibility::Private
         };
         self.schedule_check(cx);
@@ -382,11 +628,15 @@ impl CreateRoomDialog {
         access: &CreateRoomAccessPreview,
         cx: &App,
     ) -> bool {
+        if self.pending_create.is_some() {
+            return false;
+        }
         let state = self.store.read(cx).state();
         let access_ok = access.rejection.is_none();
         let address_ok = self.visibility != CreateRoomVisibility::Public
             || (address.error.is_none()
                 && address.full_alias.is_some()
+                && self.active_conflict(address).is_none()
                 && matches!(
                     &state.room_address_availability,
                     RoomAddressAvailabilityState::Checked { full_alias, availability, .. }
@@ -396,7 +646,7 @@ impl CreateRoomDialog {
         access_ok && address_ok
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let address = self.address(cx);
         let access = self.access(cx);
         if !self.can_submit(&address, &access, cx) {
@@ -404,14 +654,26 @@ impl CreateRoomDialog {
         }
         let state = self.store.read(cx).state().clone();
         let public = self.visibility == CreateRoomVisibility::Public;
+        let room_name = self.name.read(cx).value().trim().to_owned();
         let topic = self.topic.read(cx).value().trim().to_owned();
         let d = draft(&state, self.session);
         // An untouched draft keeps Core's legacy preset path.
         let rule = d.filter(|d| d.touched).and_then(|d| d.rule);
+        let alias_localpart = public.then(|| address.localpart.trim().to_owned());
+        let parent = self.parent.clone().map(|space_id| {
+            let space_name = state
+                .spaces
+                .iter()
+                .find(|s| s.space_id == space_id)
+                .map(|s| s.display_name.clone())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| space_id.clone());
+            (space_id, space_name)
+        });
         let options = CreateRoomOptions {
-            name: self.name.read(cx).value().trim().to_owned(),
+            name: room_name.clone(),
             topic: (!topic.is_empty()).then_some(topic),
-            alias_localpart: public.then(|| address.localpart.trim().to_owned()),
+            alias_localpart: alias_localpart.clone(),
             encrypted: !public && self.encrypted,
             invited_only: false,
             visibility: self.visibility,
@@ -432,13 +694,21 @@ impl CreateRoomDialog {
             }),
             history: d.and_then(|d| d.history),
         };
-        dispatch(&self.store, cx, "create the room", |request_id| {
+        let request_id = self.store.read(cx).bridge().send(|request_id| {
             CoreCommand::Room(RoomCommand::CreateRoom {
                 request_id,
                 options,
             })
         });
-        crate::ui::close_dialog(window, cx);
+        self.pending_create = Some(PendingCreate {
+            request_id,
+            room_name,
+            parent,
+            alias_localpart,
+            full_alias: address.full_alias.clone(),
+            server: address.server_name.clone().unwrap_or_default(),
+        });
+        cx.notify();
     }
 
     fn address_section(
@@ -453,8 +723,10 @@ impl CreateRoomDialog {
             RoomAddressAvailabilityState::Checked { full_alias, availability: RoomAddressAvailability::InUse, .. }
                 if Some(full_alias) == address.full_alias.as_ref()
         );
+        let active_conflict = self.active_conflict(address).cloned();
         let editing = self.editing_address
             || in_use
+            || active_conflict.is_some()
             || matches!(
                 address.error,
                 Some(RoomAddressError::Invalid | RoomAddressError::Empty)
@@ -471,7 +743,7 @@ impl CreateRoomDialog {
                 if Some(full_alias) == address.full_alias.as_ref() =>
             {
                 Some((
-                    tf("dialog.roomAddressChecking", &[("address", full_alias)]),
+                    Some(tf("dialog.roomAddressChecking", &[("address", full_alias)])),
                     None,
                 ))
             }
@@ -482,14 +754,16 @@ impl CreateRoomDialog {
                 ..
             } if Some(full_alias) == address.full_alias.as_ref() => Some((
                 match availability {
-                    RoomAddressAvailability::Available => {
-                        tf("dialog.roomAddressAvailable", &[("address", full_alias)])
-                    }
-                    RoomAddressAvailability::InUse => tf(
+                    RoomAddressAvailability::Available => Some(tf(
+                        "dialog.roomAddressAvailable",
+                        &[("address", full_alias)],
+                    )),
+                    RoomAddressAvailability::InUse if active_conflict.is_some() => None,
+                    RoomAddressAvailability::InUse => Some(tf(
                         "dialog.roomAddressTaken",
                         &[("address", full_alias), ("server", &server)],
-                    ),
-                    RoomAddressAvailability::Unknown => t("dialog.roomAddressCheckUnknown"),
+                    )),
+                    RoomAddressAvailability::Unknown => Some(t("dialog.roomAddressCheckUnknown")),
                 },
                 suggestion.clone(),
             )),
@@ -522,18 +796,31 @@ impl CreateRoomDialog {
                                 )
                             }),
                     )
-                    .child(ui::muted(
-                        if server.is_empty() {
-                            t("dialog.roomAddressHelp")
-                        } else {
-                            SharedString::from(format!(
-                                "{} {}",
-                                t("dialog.roomAddressHelp"),
-                                tf("dialog.roomAddressScope", &[("server", &server)])
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .child(ui::muted(
+                                if server.is_empty() {
+                                    t("dialog.roomAddressHelp")
+                                } else {
+                                    SharedString::from(format!(
+                                        "{} {}",
+                                        t("dialog.roomAddressHelp"),
+                                        tf("dialog.roomAddressScope", &[("server", &server)])
+                                    ))
+                                },
+                                cx,
                             ))
-                        },
-                        cx,
-                    ))
+                            .child(
+                                div().flex().child(
+                                    Button::new("create-address-about")
+                                        .link()
+                                        .xsmall()
+                                        .label(t("dialog.roomAddressAbout"))
+                                        .on_click(|_, _, cx| cx.open_url(ROOM_ADDRESS_ABOUT_URL)),
+                                ),
+                            ),
+                    )
                     .child(ui::muted(
                         match (&address.full_alias, address.error) {
                             (Some(alias), _) => {
@@ -577,8 +864,11 @@ impl CreateRoomDialog {
                     )
                     .into_any_element()
             })
+            .when_some(active_conflict, |this, conflict| {
+                this.child(ui::problem(address_conflict_text(&conflict), cx))
+            })
             .when_some(availability, |this, (message, suggestion)| {
-                this.child(ui::muted(message, cx))
+                this.when_some(message, |this, message| this.child(ui::muted(message, cx)))
                     .when_some(suggestion, |this, suggestion| {
                         let localpart = suggestion.localpart.clone();
                         this.child(
@@ -605,6 +895,32 @@ impl CreateRoomDialog {
                         )
                     })
             })
+    }
+}
+
+fn space_link_failure(
+    store: &Entity<Store>,
+    space_id: &str,
+    room_id: &str,
+    cx: &App,
+) -> Option<OperationFailureKind> {
+    let store = store.read(cx);
+    let outcome = store
+        .state()
+        .space_child_links
+        .latest(space_id, room_id)
+        .map(|entry| entry.outcome)
+        .or_else(|| {
+            store
+                .bridge()
+                .snapshot()
+                .space_child_links
+                .latest(space_id, room_id)
+                .map(|entry| entry.outcome)
+        })?;
+    match outcome {
+        SpaceChildLinkOutcome::Failed { reason } => Some(reason),
+        SpaceChildLinkOutcome::Linked => None,
     }
 }
 

@@ -74,7 +74,10 @@ pub fn open_start_dm(store: Entity<Store>, window: &mut Window, cx: &mut App) {
     open_dialog(t("dialog.newDmTitle"), view, window, cx);
 }
 
-pub use create::{CreateRoomDialog, open_create_room, open_create_space};
+pub use create::{
+    AddressConflict, CreateRoomDialog, address_conflict_text, created_link_failed_text,
+    open_create_room, open_create_space, open_created_link_failed,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TargetKind {

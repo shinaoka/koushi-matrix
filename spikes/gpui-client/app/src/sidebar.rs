@@ -27,8 +27,8 @@ use koushi_gpui_bridge::{
         RoomCommand, SyncCommand,
     },
     state::{
-        AppState, DisplayDensity, EventNavigationSource, RoomListItem, RoomListSort,
-        SIDEBAR_HOME_SCOPE_KEY, SettingsPatch, SidebarModel, SidebarSectionBound,
+        AppState, DisplayDensity, EventNavigationSource, RoomListItem, RoomListReadiness,
+        RoomListSort, SIDEBAR_HOME_SCOPE_KEY, SettingsPatch, SidebarModel, SidebarSectionBound,
         SidebarSectionKind, SidebarSectionPatch, SpaceChildMembership, SyncState,
         compose_sidebar_for_state,
     },
@@ -80,6 +80,59 @@ pub(crate) fn sync_text(plain: &str, with_reason: &str, reason: &str) -> SharedS
         _ => return t(plain),
     };
     tf(with_reason, &[("reason", &t(id))])
+}
+
+/// The unread breakdown tooltip text of a sidebar room count badge.
+pub fn unread_breakdown_text(room: &RoomListItem) -> SharedString {
+    let id = match (room.tags.low_priority.is_some(), room.is_muted) {
+        (true, true) => "room.lowPriorityMutedUnreadBreakdown",
+        (true, false) => "room.lowPriorityUnreadBreakdown",
+        (false, true) => "room.mutedUnreadBreakdown",
+        (false, false) => "room.unreadBreakdown",
+    };
+    tf(
+        id,
+        &[
+            ("main", &room.main_unread_count.to_string()),
+            ("threads", &room.thread_unread_count.to_string()),
+        ],
+    )
+}
+
+/// Core's room-list status banner while the room list is not yet authoritative.
+pub fn list_status_text(state: &AppState, model: &SidebarModel) -> Option<SharedString> {
+    if state.conversation_access().list_authoritative {
+        return None;
+    }
+    let failed = matches!(state.room_list.readiness, RoomListReadiness::Failed { .. });
+    let has_provisional = !model.space_rooms.is_empty()
+        || !model.global_dms.is_empty()
+        || !model.sections.not_joined.is_empty();
+    Some(match (has_provisional, failed) {
+        (true, true) => SharedString::from(format!(
+            "{} {}",
+            t("roomList.provisionalCached"),
+            t("roomList.failed")
+        )),
+        (true, false) => t("roomList.provisionalCached"),
+        (false, true) => t("roomList.failed"),
+        (false, false) => t("roomList.loading"),
+    })
+}
+
+/// Whether a Space's description is long enough to clamp to 3 lines in the
+/// sidebar and offer Show more / Show less.
+pub fn description_needs_toggle(text: &str) -> bool {
+    const COLS_PER_LINE: usize = 36;
+    const CLAMP_LINES: usize = 3;
+    let lines: usize = text
+        .lines()
+        .map(|line| {
+            let cols: usize = line.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+            cols.div_ceil(COLS_PER_LINE).max(1)
+        })
+        .sum();
+    lines > CLAMP_LINES
 }
 
 /// Submits a command and reports its failure as "Could not {action}".
@@ -184,6 +237,10 @@ pub struct Sidebar {
     search_subscription: Option<Subscription>,
     /// Whether the window's main pane shows the activity list.
     activity_open: bool,
+    /// Whether the active Space's sidebar description is expanded past its clamp.
+    description_expanded: bool,
+    /// `(space_id, topic)` of the Space description currently displayed.
+    last_description_key: Option<(String, String)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -245,6 +302,8 @@ impl Sidebar {
             }),
             search_subscription: None,
             activity_open: false,
+            description_expanded: false,
+            last_description_key: None,
             _subscriptions: vec![observe, typing],
         }
     }
@@ -845,6 +904,8 @@ impl Sidebar {
         let muted_fg = cx.theme().muted_foreground;
         let cursor = self.cursor_on(&Key::Room(room.room_id.clone()), cx);
         let summary = state.rooms.iter().find(|r| r.room_id == room.room_id);
+        let marked_unread = summary.is_some_and(|summary| summary.marked_unread);
+        let manual_unread_dot = room.display_count == 0 && marked_unread && !not_joined;
         let info = RoomMenu {
             room_id: room.room_id.clone(),
             name: room.display_name.clone(),
@@ -900,7 +961,15 @@ impl Sidebar {
         )
         .test_support()
         .role(Role::Button)
-        .aria_label(room.display_name.clone())
+        .aria_label(if manual_unread_dot {
+            SharedString::from(format!(
+                "{}, {}",
+                room.display_name,
+                t("room.manuallyMarkedUnread")
+            ))
+        } else {
+            room.display_name.clone().into()
+        })
         .aria_selected(selected)
         .relative()
         .h(if suggested {
@@ -993,21 +1062,43 @@ impl Sidebar {
                 }),
         )
         .when(room.display_count > 0 && !not_joined, |this| {
-            this.child(count_pill(room.display_count, tokens, low_priority, cx))
-        })
-        .when(room.display_count == 0 && unread && !not_joined, |this| {
+            let breakdown = unread_breakdown_text(room);
             this.child(
                 div()
+                    .id(SharedString::from(format!(
+                        "unread-{}-{}",
+                        section.id(),
+                        room.room_id
+                    )))
                     .flex_none()
-                    .size(rems(0.5))
-                    .rounded_full()
-                    .bg(if mention {
-                        cx.theme().danger
-                    } else {
-                        cx.theme().primary
-                    }),
+                    .tooltip(header::tip(breakdown))
+                    .child(count_pill(room.display_count, tokens, low_priority, cx)),
             )
         })
+        .when(
+            room.display_count == 0 && (unread || marked_unread) && !not_joined,
+            |this| {
+                this.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "unread-dot-{}-{}",
+                            section.id(),
+                            room.room_id
+                        )))
+                        .flex_none()
+                        .size(rems(0.5))
+                        .rounded_full()
+                        .bg(if mention {
+                            cx.theme().danger
+                        } else {
+                            cx.theme().primary
+                        })
+                        .when(marked_unread, |this| {
+                            this.tooltip(header::tip(t("room.manuallyMarkedUnread")))
+                        }),
+                )
+            },
+        )
         .when_some(status, |this, status| {
             this.child(div().flex_none().text_xs().child(status))
         })
@@ -1116,10 +1207,8 @@ impl Sidebar {
     }
 
     /// Core's status of the list as a line above it, if it is not settled.
-    fn list_status(&self, state: &AppState, cx: &App) -> Option<SharedString> {
-        let _ = cx;
-        let authoritative = state.conversation_access().list_authoritative;
-        (!authoritative && state.rooms.is_empty()).then(|| t("roomList.loading"))
+    fn list_status(&self, state: &AppState, model: &SidebarModel) -> Option<SharedString> {
+        list_status_text(state, model)
     }
 }
 
@@ -1287,7 +1376,20 @@ impl Render for Sidebar {
             keys,
             density,
         });
-        let status = self.list_status(&state, cx);
+        let active_space_description = model.active_space_id.as_ref().and_then(|space_id| {
+            state
+                .spaces
+                .iter()
+                .find(|space| &space.space_id == space_id)
+                .and_then(|space| space.topic.as_ref())
+                .filter(|topic| !topic.trim().is_empty())
+                .map(|topic| (space_id.clone(), topic.clone()))
+        });
+        if self.last_description_key != active_space_description {
+            self.last_description_key = active_space_description.clone();
+            self.description_expanded = false;
+        }
+        let status = self.list_status(&state, &model);
         let muted = cx.theme().muted_foreground;
 
         v_flex()
@@ -1295,6 +1397,44 @@ impl Render for Sidebar {
             .min_w_0()
             .overflow_hidden()
             .child(self.header(&state, &model, cx))
+            .when_some(active_space_description, |this, (_, topic)| {
+                let expandable = description_needs_toggle(&topic);
+                let expanded = self.description_expanded;
+                this.child(
+                    v_flex()
+                        .id("sidebar-space-description")
+                        .flex_none()
+                        .w_full()
+                        .px(r(14.))
+                        .pt(r(8.))
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .when(!expanded, |this| this.line_clamp(3))
+                                .child(topic),
+                        )
+                        .when(expandable || expanded, |this| {
+                            this.child(
+                                div().flex().child(
+                                    Button::new("space-description-toggle")
+                                        .link()
+                                        .xsmall()
+                                        .label(t(if expanded {
+                                            "space.descriptionShowLess"
+                                        } else {
+                                            "space.descriptionShowMore"
+                                        }))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.description_expanded = !this.description_expanded;
+                                            cx.notify();
+                                        })),
+                                ),
+                            )
+                        }),
+                )
+            })
             .child(
                 div()
                     .flex_none()
@@ -1312,6 +1452,7 @@ impl Render for Sidebar {
             .when_some(status, |this, text| {
                 this.child(
                     div()
+                        .id("room-list-status")
                         .px(r(14.))
                         .pb_1()
                         .text_xs()

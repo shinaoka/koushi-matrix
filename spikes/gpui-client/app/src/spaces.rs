@@ -22,8 +22,9 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     protocol::{CoreCommand, RoomCommand},
     state::{
-        RoomNamePlaceholder, SpaceAddRoomCandidate, SpaceAddRoomStatus, SpaceLeaveCandidate,
-        SpaceRailItem, SuggestedRoomsOffer, compose_sidebar_for_state, normalize_cjk_search_text,
+        OperationFailureKind, RoomNamePlaceholder, SpaceAddRoomCandidate, SpaceAddRoomStatus,
+        SpaceLeaveCandidate, SpaceRailItem, SuggestedRoomsOffer, compose_sidebar_for_state,
+        normalize_cjk_search_text,
     },
 };
 
@@ -33,7 +34,19 @@ use crate::{
     panels::{self, Panel},
     sidebar::dispatch,
     store::Store,
+    ui,
 };
+
+/// The inline error shown on a row of Add existing room when linking failed.
+pub fn add_room_failure_text(reason: OperationFailureKind) -> SharedString {
+    match reason {
+        OperationFailureKind::Forbidden => t("spaceAddRooms.failedForbidden"),
+        other => tf(
+            "spaceAddRooms.failed",
+            &[("reason", &crate::explore::failure_text(other))],
+        ),
+    }
+}
 
 /// The rail order after moving `id` by `step`, or `None` at the ends.
 pub fn moved_order(order: &[String], id: &str, step: isize) -> Option<Vec<String>> {
@@ -97,7 +110,7 @@ pub fn open_add_existing(
     });
 }
 
-struct AddExisting {
+pub struct AddExisting {
     store: Entity<Store>,
     space_id: String,
     search: Entity<InputState>,
@@ -106,7 +119,7 @@ struct AddExisting {
 }
 
 impl AddExisting {
-    fn new(
+    pub fn new(
         store: Entity<Store>,
         space_id: String,
         window: &mut Window,
@@ -169,7 +182,14 @@ impl Render for AddExisting {
         let rem = window.rem_size();
         let sizes = Rc::new(
             rows.iter()
-                .map(|_| size(px(1.), rems(2.5).to_pixels(rem)))
+                .map(|room| {
+                    let h = if matches!(room.status, SpaceAddRoomStatus::Failed { .. }) {
+                        rems(3.75)
+                    } else {
+                        rems(2.5)
+                    };
+                    size(px(1.), h.to_pixels(rem))
+                })
                 .collect::<Vec<_>>(),
         );
         let muted = cx.theme().muted_foreground;
@@ -223,8 +243,19 @@ impl Render for AddExisting {
                                             status,
                                             SpaceAddRoomStatus::Adding | SpaceAddRoomStatus::Added
                                         );
+                                        let failure = match status {
+                                            SpaceAddRoomStatus::Failed { reason } => {
+                                                Some(add_room_failure_text(reason))
+                                            }
+                                            _ => None,
+                                        };
+                                        let row_height = if failure.is_some() {
+                                            rems(3.75)
+                                        } else {
+                                            rems(2.5)
+                                        };
                                         h_flex()
-                                            .h(rems(2.5))
+                                            .h(row_height)
                                             .w_full()
                                             .px_2()
                                             .gap_2()
@@ -238,11 +269,17 @@ impl Render for AddExisting {
                                                 cx,
                                             ))
                                             .child(
-                                                div()
+                                                v_flex()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .truncate()
-                                                    .child(room.display_name.clone()),
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .child(room.display_name.clone()),
+                                                    )
+                                                    .when_some(failure, |this, text| {
+                                                        this.child(ui::problem(text, cx))
+                                                    }),
                                             )
                                             .child(
                                                 Button::new(SharedString::from(format!(
