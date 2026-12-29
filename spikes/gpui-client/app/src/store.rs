@@ -131,6 +131,13 @@ impl Store {
             .any(|watched| watched.as_ref() == action)
     }
 
+    pub fn watched_action_count(&self, action: &str) -> usize {
+        self.watched
+            .values()
+            .filter(|watched| watched.as_ref() == action)
+            .count()
+    }
+
     #[cfg(feature = "local-qa")]
     pub fn record_command(&mut self, command: DispatchedCommand) {
         self.dispatched.push(command);
