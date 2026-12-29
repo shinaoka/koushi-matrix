@@ -188,12 +188,21 @@ impl MigrationSection {
         });
     }
 
-    /// The setup form is on the Encryption page: go there.
+    /// The setup form is on the Encryption page when already inside the
+    /// workspace; from the sign-in gate, closing returns straight to it.
     fn create_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on_gate = !self.store.read(cx).state().conversation_access().readable;
         if !self.titled {
             crate::ui::close_dialog(window, cx);
         }
-        super::SettingsDialog::open_page(self.store.clone(), super::Page::Encryption, window, cx);
+        if !on_gate {
+            super::SettingsDialog::open_page(
+                self.store.clone(),
+                super::Page::Encryption,
+                window,
+                cx,
+            );
+        }
     }
 
     fn verify_route(&self, cx: &mut Context<Self>) -> Div {

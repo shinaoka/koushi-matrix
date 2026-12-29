@@ -3,7 +3,7 @@
 
 extern crate gpui_kit as gpui;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::base::test_support::texts;
@@ -16,13 +16,13 @@ use koushi_gpui_bridge::{
     migration::Staged,
     protocol::{RequestId, RuntimeConnectionId},
     state::{
-        AppState, IdentityResetAuthType, IdentityResetState, KeptRecoveryKeyState,
+        AppState, IdentityResetAuthType, IdentityResetState, KeptRecoveryKeyState, KeyUploadHealth,
         PendingKeyCountBucket, RoomKeyImportState, SecureBackupFailureDetail,
         SecureBackupFailureStage, SecureBackupFailureTransport, SecureBackupGateFailureKind,
-        SecureBackupGateState, SessionAuthenticationMethod, SessionInfo, SessionState,
-        SlidingSyncCapabilityFailureKind, TrustOperationFailureKind, VerificationAccountKind,
-        VerificationGateFailureKind, VerificationGateState, VerificationMethod,
-        VerificationMethodCapability,
+        SecureBackupGateState, SessionAuthenticationMethod, SessionInfo, SessionLockReason,
+        SessionState, SlidingSyncCapabilityFailureKind, TrustOperationFailureKind,
+        VerificationAccountKind, VerificationGateFailureKind, VerificationGateState,
+        VerificationMethod, VerificationMethodCapability,
     },
 };
 use koushi_gpui_client::{i18n::t, session::SessionView, store::Store};
@@ -30,6 +30,7 @@ use koushi_gpui_client::{i18n::t, session::SessionView, store::Store};
 const PAGE: &str = "https://account.example.invalid/reset";
 
 struct Play<'a> {
+    store: Entity<Store>,
     view: Entity<SessionView>,
     states: UnboundedSender<BridgeMsg>,
     cx: &'a mut VisualTestContext,
@@ -70,12 +71,44 @@ impl Play<'_> {
     fn painted(&mut self) -> Vec<String> {
         self.cx.update(|window, _| {
             texts(window)
-                .iter()
-                .map(|line| line.text().to_string())
+                .into_iter()
+                .map(|line| line.text().to_owned())
                 .collect()
         })
     }
 
+    fn label(&mut self, id: &'static str) -> Option<String> {
+        self.cx.update(|window, _| {
+            window
+                .try_find(id)
+                .and_then(|node| node.label().map(str::to_owned))
+        })
+    }
+
+    fn finish_dialog_close(&mut self) {
+        self.cx.executor().advance_clock(Duration::from_secs(1));
+        self.draw();
+        self.draw();
+    }
+
+    fn scroll_down(&mut self, id: &'static str, by: f32) {
+        self.cx.update(|window, cx| {
+            window.scroll(
+                id,
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-by))),
+                cx,
+            );
+        });
+        self.draw();
+        self.draw();
+    }
+
+    fn start_device_verification(&mut self) {
+        self.click("verify-other-device");
+        assert!(self.has("device-verification-confirm"));
+        self.click("try-device-verification-anyway");
+        self.finish_dialog_close();
+    }
     /// Plays Core's answer to the reset just asked for, whose number only the
     /// screen knows.
     fn answer(&mut self, state: &AppState, answer: impl Fn(u64) -> IdentityResetState) {
@@ -96,13 +129,15 @@ fn play<'a>(cx: &'a mut TestAppContext, tag: &str, first: AppState) -> Play<'a> 
     drop(rx);
     let (states, msgs) = unbounded();
     let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let view_store = store.clone();
     let mut shown = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| SessionView::new(store, None, window, cx));
+        let view = cx.new(|cx| SessionView::new(view_store, None, window, cx));
         shown = Some(view.clone());
         Root::new(view, window, cx)
     });
     let mut play = Play {
+        store,
         view: shown.unwrap(),
         states,
         cx,
@@ -232,7 +267,7 @@ fn a_silent_device_leads_back_to_the_key(cx: &mut TestAppContext) {
         at_gate(gate)
     };
     let mut play = play(cx, "device", at_gate(gate(None)));
-    play.click("verify-other-device");
+    play.start_device_verification();
     play.show(verifying(gate(None)));
     assert!(play.has("use-key"));
     play.show(failed(VerificationGateFailureKind::Timeout));
@@ -240,19 +275,216 @@ fn a_silent_device_leads_back_to_the_key(cx: &mut TestAppContext) {
     assert!(!play.has("start-over"), "a failure never offers the reset");
 
     // The user changed their mind: nothing went wrong.
-    play.click("verify-other-device");
+    play.start_device_verification();
     play.show(verifying(gate(None)));
     play.click("use-key");
     play.show(failed(VerificationGateFailureKind::Cancelled));
     assert!(play.has("recover") && !play.has("session-problem"));
 
     // Other emoji are a warning of their own.
-    play.click("verify-other-device");
+    play.start_device_verification();
     play.show(verifying(gate(None)));
     play.show(failed(VerificationGateFailureKind::Mismatch));
     assert!(!play.has("recover") && play.has("use-key"));
     play.click("use-key");
     assert!(play.has("recover") && !play.has("session-problem"));
+}
+
+#[gpui::test]
+fn device_verification_asks_before_starting_and_warns_on_duplicate_otk(cx: &mut TestAppContext) {
+    let mut state = at_gate(gate(None));
+    let mut play = play(cx, "device-confirm-otk", state.clone());
+    assert!(!play.has("duplicate-one-time-key"));
+    assert!(!play.has("device-verification-confirm"));
+
+    // Opening device verification first shows the pre-flight guidance dialog.
+    play.click("verify-other-device");
+    assert!(play.has("device-verification-confirm"));
+    let shown = play.painted();
+    assert!(
+        shown.contains(&t("gate.deviceVerificationDialogTitle").to_string()),
+        "{shown:?}"
+    );
+    assert!(
+        shown.contains(&t("gate.deviceVerificationDialogPrepare").to_string()),
+        "{shown:?}"
+    );
+    assert!(
+        shown.contains(&t("gate.deviceVerificationDialogCopy").to_string()),
+        "{shown:?}"
+    );
+    assert!(play.has("device-verification-use-key"));
+    assert_eq!(
+        play.label("try-device-verification-anyway").as_deref(),
+        Some(t("gate.tryDeviceVerificationAnyway").as_ref())
+    );
+
+    // Choosing the recovery key closes the dialog without starting device verification.
+    play.click("device-verification-use-key");
+    play.finish_dialog_close();
+    assert!(!play.has("device-verification-confirm"));
+    let mut mismatch = gate(None);
+    mismatch.failure = Some(VerificationGateFailureKind::Mismatch);
+    play.show(at_gate(mismatch.clone()));
+    assert!(play.has("recover") && !play.has("use-key") && !play.has("session-problem"));
+
+    // Cancelling the dialog also closes it without starting device verification.
+    play.show(state.clone());
+    play.click("verify-other-device");
+    assert!(play.has("device-verification-confirm"));
+    play.click("device-verification-cancel");
+    play.finish_dialog_close();
+    assert!(!play.has("device-verification-confirm"));
+    play.show(at_gate(mismatch));
+    assert!(play.has("recover") && !play.has("use-key") && !play.has("session-problem"));
+
+    // "Use recovery key" is only offered when Core offers a recovery key or security phrase.
+    let mut device_only = gate(None);
+    device_only.methods = vec![VerificationMethodCapability::ExistingDeviceSas];
+    play.show(at_gate(device_only));
+    play.click("verify-other-device");
+    assert!(play.has("device-verification-confirm"));
+    assert!(!play.has("device-verification-use-key"));
+
+    // Leaving Screen::Verify closes the confirmation dialog rather than leaving it behind.
+    play.show(AppState {
+        session: SessionState::Locked(info()),
+        session_lock_reason: Some(SessionLockReason::UnknownToken { soft_logout: true }),
+        ..AppState::default()
+    });
+    play.finish_dialog_close();
+    assert!(!play.has("device-verification-confirm"));
+
+    let mut phrase_gate = gate(None);
+    phrase_gate.methods = vec![
+        VerificationMethodCapability::ExistingDeviceSas,
+        VerificationMethodCapability::SecurityPhrase,
+    ];
+    play.show(at_gate(phrase_gate));
+    play.click("verify-other-device");
+    assert!(play.has("device-verification-confirm"));
+    assert!(play.has("device-verification-use-key"));
+    play.click("device-verification-cancel");
+    play.finish_dialog_close();
+    assert!(!play.has("device-verification-confirm"));
+
+    // A duplicate one-time key upload surfaces the warning on the verification gate.
+    state.e2ee_trust.key_upload = KeyUploadHealth::DuplicateOneTimeKey;
+    play.show(state.clone());
+    assert!(play.has("duplicate-one-time-key"));
+    let shown = play.painted();
+    assert!(
+        shown.contains(&t("gate.duplicateOneTimeKeyTitle").to_string()),
+        "{shown:?}"
+    );
+    assert!(
+        shown.contains(&t("gate.duplicateOneTimeKeyCopy").to_string()),
+        "{shown:?}"
+    );
+
+    // The warning stays visible while waiting for another device's verification.
+    let mut verifying = AppState {
+        session: SessionState::Verifying {
+            info: info(),
+            gate: gate(None),
+            method: VerificationMethod::ExistingDeviceSas,
+            flow_id: 9,
+            sas_emojis: Vec::new(),
+        },
+        ..AppState::default()
+    };
+    verifying.e2ee_trust.key_upload = KeyUploadHealth::DuplicateOneTimeKey;
+    play.show(verifying);
+    assert!(play.has("use-key") && play.has("duplicate-one-time-key"));
+
+    // The warning also stays visible across the lost-key and identity-reset sub-screens.
+    play.show(state.clone());
+    play.click("no-key");
+    assert!(play.has("nothing-to-keep") && play.has("duplicate-one-time-key"));
+    play.click("nothing-to-keep");
+    assert!(play.has("start-over") && play.has("duplicate-one-time-key"));
+    play.click("start-over");
+    assert!(!play.has("start-over") && play.has("duplicate-one-time-key"));
+    play.answer(&state, |request_id| IdentityResetState::AwaitingAuth {
+        request_id,
+        auth_type: IdentityResetAuthType::OAuth,
+        approval_url: Some(PAGE.into()),
+    });
+    assert!(play.has("approve") && play.has("duplicate-one-time-key"));
+}
+
+#[gpui::test]
+fn setup_gate_offers_element_migration_and_locked_screen_names_account(cx: &mut TestAppContext) {
+    let setup = AppState {
+        session: SessionState::Ready(info()),
+        secure_backup_gate: SecureBackupGateState::SetupRequired,
+        ..AppState::default()
+    };
+    let mut play = play(cx, "setup-migrate-locked", setup);
+    assert!(play.has("migrate-offer"));
+    let shown = play.painted();
+    assert!(
+        shown.contains(&t("gate.migrateOfferCopy").to_string()),
+        "{shown:?}"
+    );
+    assert_eq!(
+        play.label("migrate-from-element").as_deref(),
+        Some(t("gate.migrateOffer").as_ref())
+    );
+    play.click("migrate-from-element");
+    assert!(play.cx.debug_bounds("migration").is_some());
+
+    // Closing back to setup leaves the gate intact without opening Settings.
+    play.scroll_down("import-room-keys", 600.);
+    play.click("migrate-create-backup");
+    play.finish_dialog_close();
+    assert!(play.cx.debug_bounds("migration").is_none());
+    assert!(!play.has("settings-scope"));
+    assert!(play.has("bootstrap"));
+
+    // Both soft-locked and expired sessions identify the locked Matrix account.
+    for soft_logout in [true, false] {
+        let locked = AppState {
+            session: SessionState::Locked(info()),
+            session_lock_reason: Some(SessionLockReason::UnknownToken { soft_logout }),
+            ..AppState::default()
+        };
+        play.show(locked);
+        assert!(play.has("locked-account"));
+        let shown = play.painted();
+        assert!(
+            shown.contains(&t("settings.matrixAccount").to_string()),
+            "{shown:?}"
+        );
+        assert!(
+            shown.contains(&"@member:example.invalid".to_string()),
+            "{shown:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn migration_create_backup_opens_encryption_settings_outside_the_gate(cx: &mut TestAppContext) {
+    let readable = AppState {
+        session: SessionState::Ready(info()),
+        secure_backup_gate: SecureBackupGateState::Inactive,
+        ..AppState::default()
+    };
+    let mut play = play(cx, "migrate-to-encryption", readable);
+    let store = play.store.clone();
+    play.cx.update(|window, cx| {
+        koushi_gpui_client::settings::migration::open(store, window, cx);
+    });
+    play.draw();
+    assert!(play.cx.debug_bounds("migration").is_some());
+
+    // Outside the gate, "Create a backup" closes Migration and opens Settings on Encryption.
+    play.scroll_down("import-room-keys", 600.);
+    play.click("migrate-create-backup");
+    play.finish_dialog_close();
+    assert!(play.cx.debug_bounds("migration").is_none());
+    assert!(play.has("settings-scope"));
+    assert!(play.has("secure-backup-gate-status"));
 }
 
 #[gpui::test]
