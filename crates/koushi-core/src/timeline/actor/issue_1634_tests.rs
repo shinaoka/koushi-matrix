@@ -141,6 +141,18 @@ async fn a_thread_receipt_learned_after_the_first_read_still_raises_the_chip_dot
     actor.send(TimelineActorMessage::RefreshThreadUnread).await;
     let first = next_thread_unread(&mut action_rx, Duration::from_secs(10)).await;
     assert_eq!(first, Some((0, 0)), "the raced first read stores 0");
+    for _ in 0..3 {
+        actor
+            .send(TimelineActorMessage::RefreshThreadUnreadRoot {
+                root_event_id: root.to_string(),
+            })
+            .await;
+    }
+    assert_eq!(
+        next_thread_unread(&mut action_rx, Duration::from_millis(500)).await,
+        None,
+        "identical reads must not publish another action"
+    );
 
     // The thread cache then learns the reply; the room summary signature is unchanged.
     server

@@ -10,7 +10,7 @@ use koushi_sdk::{
     MatrixLiveTailRefreshCancellation, MatrixLiveTailRefreshResult, MatrixTimelineGapError,
     MatrixTimelineGapInspection, MatrixTimelineGapRepairResult,
 };
-use koushi_state::{AppAction, TimelineMediaGalleryItem};
+use koushi_state::{AppAction, ThreadRootAttention, TimelineMediaGalleryItem};
 
 use matrix_sdk::send_queue::{RoomSendQueueUpdate, SendHandle};
 use matrix_sdk_ui::timeline::Timeline;
@@ -1218,6 +1218,8 @@ pub(super) struct TimelineActor {
     pub(super) media_browser: Option<super::media_browser::MediaBrowser>,
     pub(super) next_media_browser_serial: u64,
     thread_unread_recheck: Option<(u32, executor::Instant)>,
+    // The actor is scoped to one room and retired on leave or session reset.
+    published_thread_attention: HashMap<String, ThreadRootAttention>,
     pub(super) fully_read_event_id: Option<String>,
     pub(super) server_confirmed_read_event_id: Option<String>,
     pub(super) local_viewed_boundary: Option<LocalViewedBoundary>,
@@ -1678,12 +1680,15 @@ impl TimelineActor {
             }
         }
         for (root_event_id, _, _, attention) in refreshed {
+            if self.published_thread_attention.get(&root_event_id) == Some(&attention) {
+                continue;
+            }
             // #1259/#1238: the Threads list is state-rendered, so mirror the value
             // there; the reducer also sums it into the room's thread badge fields.
             if !self
                 .emit_action_reliable(koushi_state::AppAction::ThreadUnreadObserved {
                     room_id: room_id.clone(),
-                    root_event_id,
+                    root_event_id: root_event_id.clone(),
                     unread: attention.unread,
                     highlight: attention.highlight,
                 })
@@ -1691,6 +1696,8 @@ impl TimelineActor {
             {
                 return Vec::new();
             }
+            self.published_thread_attention
+                .insert(root_event_id, attention);
         }
         let repainted = self.repaint_thread_unread();
         // #1634/#1636: a read that raced the receipt stored 0; arm the bounded
@@ -2841,6 +2848,7 @@ impl TimelineActor {
             media_browser: None,
             next_media_browser_serial: 0,
             thread_unread_recheck: None,
+            published_thread_attention: HashMap::new(),
             fully_read_event_id: initial_fully_read_event_id,
             server_confirmed_read_event_id: initial_server_confirmed_read_event_id,
             local_viewed_boundary,

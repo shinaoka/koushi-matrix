@@ -2960,7 +2960,11 @@ stateDiagram-v2
   tracked unread roots outside the room's current timeline window, so reading
   an older thread can clear its room and native badges.
 - The reducer derives both thread fields from the per-root SDK thread-cache
-  values its room timeline actors observed (`ThreadUnreadObserved`), so the values
+  values its room timeline actors observed (`ThreadUnreadObserved`). The room
+  actor publishes only changed attention, or the first observation for a root
+  in its lifetime. Room leave and session reset retire the actor, so the next
+  actor can replay the first observation even if the SDK value is unchanged.
+  The values
   are session-scoped mirrors and are never persisted or computed in React. They
   survive a room-list snapshot (which does not carry them) and are cleared with
   the session. `RoomAttentionProjection.has_unread_content` and
