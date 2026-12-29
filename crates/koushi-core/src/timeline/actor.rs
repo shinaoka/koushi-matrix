@@ -18,7 +18,9 @@ use matrix_sdk_ui::timeline::Timeline;
 use matrix_sdk_ui::timeline::TimelineItem as SdkTimelineItem;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-use crate::account_work::{AccountWorkKind, AccountWorkScheduler, RoomRepairWaitOutcome};
+use crate::account_work::{
+    AccountVisibility, AccountWorkKind, AccountWorkScheduler, RoomRepairWaitOutcome,
+};
 #[cfg(test)]
 use crate::causal_projection::CausalProjectionId;
 use crate::executor;
@@ -1282,6 +1284,8 @@ pub(super) struct TimelineActor {
     /// Application data directory for cached preview images.
     pub(super) data_dir: Option<std::path::PathBuf>,
     pub(super) account_work: AccountWorkScheduler,
+    /// #2795: automatic fetches wait while another account's tab is shown.
+    pub(super) account_visibility: AccountVisibility,
     /// Monotonically increasing counter, incremented at the start of every
     /// `handle_diff_batch` call (restore or not).
     pub(super) diff_batch_seq: u64,
@@ -2863,6 +2867,7 @@ impl TimelineActor {
             history_cap: Default::default(),
             next_pagination_serial: 0,
             data_dir,
+            account_visibility: account_work.account_visibility(),
             account_work,
             diff_batch_seq: 0,
             gap_repair,
@@ -2999,6 +3004,11 @@ impl TimelineActor {
                     let Some(control) = control else { break };
                     self.handle_msg(control.into()).await;
                 }
+                // Below control: a held refresh the manager already cancelled must
+                // not start because the tab returned.
+                _ = self.account_visibility.changed() => {
+                    Box::pin(self.handle_account_visibility_changed()).await;
+                }
                 control = self.relay_control_rx.recv() => {
                     let Some(control) = control else { break };
                     self.handle_relay_control(control).await;
@@ -3097,7 +3107,7 @@ impl TimelineActor {
         if cleanup.end_gap_demand_serial != self.last_end_gap_demand_cleanup_serial {
             self.last_end_gap_demand_cleanup_serial = cleanup.end_gap_demand_serial;
             self.foreground_gap_demand_active = false;
-            self.gap_repair.pending_trigger = None;
+            self.gap_repair.clear_pending();
         }
         if cleanup.cancel_network_serial != self.last_cancel_network_cleanup_serial {
             self.last_cancel_network_cleanup_serial = cleanup.cancel_network_serial;
@@ -3618,7 +3628,7 @@ impl TimelineActor {
                 // permit, and clearing demand + `pending_trigger` ensures its
                 // continuation inspection starts no further repair.
                 self.foreground_gap_demand_active = false;
-                self.gap_repair.pending_trigger = None;
+                self.gap_repair.clear_pending();
             }
             TimelineActorMessage::LoadMessageSource {
                 request_id,

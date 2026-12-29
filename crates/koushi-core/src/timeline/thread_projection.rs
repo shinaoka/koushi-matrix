@@ -12,6 +12,7 @@ use matrix_sdk_ui::timeline::{
 };
 use tokio::sync::mpsc;
 
+use crate::account_work::AccountVisibility;
 use crate::causal_projection::CausalProjectionId;
 use crate::event_projection::message_actions_for_timeline_item;
 use crate::executor;
@@ -269,6 +270,7 @@ impl TimelineManagerActor {
                     continue;
                 }
                 let task = spawn_thread_root_projection_fetch(
+                    self.account_work.account_visibility(),
                     session.clone(),
                     key.clone(),
                     actor_generation,
@@ -426,6 +428,7 @@ impl TimelineManagerActor {
             return;
         };
         let task = spawn_aggregate_refresh(
+            self.account_work.account_visibility(),
             session,
             key.clone(),
             actor_generation,
@@ -548,7 +551,12 @@ impl TimelineManagerActor {
 /// back to the owning manager. It intentionally has no access to the SDK
 /// `Timeline`, so backward pagination and anchor materialization are not
 /// possible from this path.
+///
+/// Like an aggregate refresh, it waits while the account's tab is hidden
+/// (#2795). The registry owns the waiting task, so a newer refresh, an
+/// unsubscribe and a replacement drop it as they drop a running one.
 fn spawn_thread_root_projection_fetch(
+    visibility: AccountVisibility,
     session: Arc<MatrixClientSession>,
     key: TimelineKey,
     actor_generation: u64,
@@ -557,6 +565,7 @@ fn spawn_thread_root_projection_fetch(
     activity: ThreadRootProjectionActivity,
 ) -> executor::JoinHandle<()> {
     executor::spawn(async move {
+        visibility.shown().await;
         let result =
             load_thread_root_projection_item(&session, &key, own_user_id.as_deref(), &activity)
                 .await
@@ -573,6 +582,7 @@ fn spawn_thread_root_projection_fetch(
 }
 
 fn spawn_aggregate_refresh(
+    visibility: AccountVisibility,
     session: Arc<MatrixClientSession>,
     key: TimelineKey,
     actor_generation: u64,
@@ -581,6 +591,7 @@ fn spawn_aggregate_refresh(
     refresh: AggregateRefresh,
 ) -> executor::JoinHandle<()> {
     executor::spawn(async move {
+        visibility.shown().await;
         let result =
             resolve_aggregate_refresh(&session, &key, own_user_id.as_deref(), &refresh).await;
         let _ = manager_tx

@@ -1431,6 +1431,7 @@ async fn oldest_observable_event_id(timeline: &Timeline) -> Option<String> {
 impl TimelineActor {
     pub(super) async fn maybe_refill_reset_room_cache(&mut self) {
         if !self.cache_reset_refill_pending
+            || !self.account_visibility.is_shown()
             || self.pagination_task.is_some()
             || self.gap_repair.active_serial.is_some()
             || self.gap_projection_correlation.is_pending()

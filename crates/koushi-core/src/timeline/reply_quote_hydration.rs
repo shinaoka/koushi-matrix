@@ -1337,7 +1337,11 @@ impl TimelineActor {
                     let session = Arc::clone(&self.session);
                     let key = self.key.clone();
                     let lookup_event_id = event_id.clone();
+                    // #2795: nobody reads the quote while the account's tab is
+                    // hidden. The attempt's timeout starts when it is shown.
+                    let visibility = self.account_visibility.clone();
                     let task = executor::spawn(async move {
+                        visibility.shown().await;
                         let outcome = match Box::pin(executor::timeout(
                             REPLY_QUOTE_ATTEMPT_TIMEOUT,
                             super::thread_projection::load_exact_timeline_event_projection_with_media(

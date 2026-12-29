@@ -1178,7 +1178,9 @@ impl TimelineActor {
         // stop being delivered, instead of inferring it from a room badge. Runs once
         // per room actor, for the first root the room window exposes.
         let thread_delivery_diagnostic = match &self.key.kind {
-            TimelineKind::Room { room_id } if !self.thread_delivery_diagnosed => {
+            TimelineKind::Room { room_id }
+                if !self.thread_delivery_diagnosed && self.account_visibility.is_shown() =>
+            {
                 match room_thread_diagnostic_candidate(&self.navigation_items) {
                     Some((root_event_id, latest_reply_id)) => {
                         self.thread_delivery_diagnosed = true;
@@ -2174,6 +2176,8 @@ pub(super) async fn run_diff_relay(
     }
 }
 
+#[cfg(test)]
+mod account_demand_tests;
 #[cfg(test)]
 mod batch_copy_tests;
 #[cfg(test)]
