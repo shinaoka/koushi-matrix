@@ -460,6 +460,13 @@ if (process.argv[2] === 'info') {
 if (process.argv[2] === 'build') {
   process.exit(0);
 }
+if (process.argv[2] === 'container' && process.argv[3] === 'inspect') {
+  process.stderr.write('Error response from daemon: No such container\\n');
+  process.exit(1);
+}
+if (process.argv[2] === 'image' && process.argv[3] === 'rm') {
+  process.exit(0);
+}
 if (process.argv[2] === 'run') {
 ${emitLogs}
 }
@@ -513,9 +520,12 @@ while (!existsSync(${JSON.stringify(donePath)})) {
       assert.ok(logged.includes("S".repeat(64)), "expected stdout output in homeserver log");
       assert.ok(logged.includes("E".repeat(64)), "expected stderr output in homeserver log");
     } finally {
-      if (child && child.exitCode === null) {
-        child.kill("SIGKILL");
-        await once(child, "exit");
+      if (child) {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill("SIGKILL");
+          await once(child, "exit");
+        }
+        await cleanupDockerHomeserver(child);
       }
       process.env.PATH = previousPath;
       rmSync(directory, { recursive: true, force: true });
@@ -574,15 +584,24 @@ if (args[0] === "image" && args[1] === "inspect") {
   const id = args[args.length - 1];
   const image = state.images[id];
   if (!image) fail("Error response from daemon: No such image: " + id);
-  process.stdout.write(image.created + "\n");
+  const format = args[args.indexOf("--format") + 1] ?? "";
+  if (format.includes("RepoTags")) {
+    process.stdout.write(image.created + "\t" + JSON.stringify(image.tags ?? []) + "\n");
+  } else {
+    process.stdout.write(image.created + "\n");
+  }
   process.exit(0);
 }
 if (args[0] === "image" && args[1] === "rm") {
   if (state.imageRmFailure) fail(state.imageRmFailure);
   const ref = args[args.length - 1];
+  const force = args.includes("-f") || args.includes("--force");
   const entry = Object.entries(state.images).find(([id, image]) => id === ref || image.tags.includes(ref));
   if (!entry) fail("Error response from daemon: No such image: " + ref);
   const [id, image] = entry;
+  if (id === ref && !force && image.tags.length > 1) {
+    fail("Error response from daemon: conflict: unable to delete " + id + " (must be forced) - image is referenced in multiple repositories");
+  }
   image.tags = image.tags.filter((tag) => tag !== ref);
   if (id === ref || image.tags.length === 0) delete state.images[id];
   save();
@@ -699,6 +718,8 @@ test("docker cleanup failures map to allow-listed kinds without echoing output",
     ["Error response from daemon: No such container: synthetic", "not_found"],
     ["Error response from daemon: No such image: synthetic", "not_found"],
     ["Error response from daemon: conflict: unable to delete abc (must be forced) - image is being used by running container def", "image_in_use"],
+    ["Error response from daemon: conflict: unable to delete abc (must be forced) - image is referenced in multiple repositories", "referenced_multiple_repositories"],
+    ["Error response from daemon: conflict: unable to delete abc (must be forced) - image has dependent child images", "dependent_child_images"],
     ["Cannot connect to the Docker daemon at unix:///var/run/docker.sock.", "daemon_unavailable"],
     ["permission denied while trying to connect to the Docker daemon socket", "daemon_unavailable"],
     ["mkdir /var/lib/docker: permission denied", "permission_denied"],
@@ -896,12 +917,154 @@ test("stale cleanup removes only labelled images older than a day and unused", (
     const list = log.find((args) => args[0] === "image" && args[1] === "ls");
     assert.ok(list.includes(`label=${SYNAPSE_QA_IMAGE_LABEL}`));
     const removals = log.filter((args) => args[0] === "image" && args[1] === "rm");
-    assert.deepEqual(removals, [["image", "rm", "sha256:old-unused"]]);
+    assert.deepEqual(removals, [["image", "rm", `${SYNAPSE_QA_IMAGE_REPOSITORY}:old-unused`]]);
     assert.ok(!log.some((args) => args.includes("prune")));
   } finally {
     process.env.PATH = previousPath;
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("stale cleanup untags multi-tag labelled images one tag at a time without forcing", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-synapse-stale-multi-tag-"));
+  const previousPath = process.env.PATH;
+  try {
+    const now = Date.parse("2026-12-30T00:00:00Z");
+    const oldMs = now - 48 * 60 * 60 * 1000;
+    const old = new Date(oldMs).toISOString();
+    const tagA = `${SYNAPSE_QA_IMAGE_REPOSITORY}:111-${oldMs}`;
+    const tagB = `${SYNAPSE_QA_IMAGE_REPOSITORY}:222-${oldMs}`;
+    const tagC = `${SYNAPSE_QA_IMAGE_REPOSITORY}:333-${oldMs}`;
+    const foreignTag = "other-repository:keep";
+    const fake = writeFakeDocker(directory, {
+      images: {
+        "sha256:two-qa-tags": {
+          created: old,
+          labels: [SYNAPSE_QA_IMAGE_LABEL],
+          tags: [tagA, tagB]
+        },
+        "sha256:mixed-tags": {
+          created: old,
+          labels: [SYNAPSE_QA_IMAGE_LABEL],
+          tags: [tagC, foreignTag]
+        }
+      }
+    });
+    process.env.PATH = `${directory}:${previousPath}`;
+    cleanupStaleDockerImages({ now, maxAgeMs: 24 * 60 * 60 * 1000 });
+
+    const images = fake.readState().images;
+    assert.equal("sha256:two-qa-tags" in images, false);
+    assert.deepEqual(images["sha256:mixed-tags"].tags, [foreignTag]);
+    const log = fake.readLog();
+    const removals = log.filter((args) => args[0] === "image" && args[1] === "rm");
+    assert.deepEqual(removals, [
+      ["image", "rm", tagA],
+      ["image", "rm", tagB],
+      ["image", "rm", tagC]
+    ]);
+    assert.ok(removals.every((args) => !args.includes("-f")), "stale cleanup must never force");
+    assert.ok(removals.every((args) => !String(args[2]).startsWith("sha256:")));
+    assert.ok(!log.some((args) => args.includes("prune")));
+  } finally {
+    process.env.PATH = previousPath;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("stale cleanup preserves a cached image with an old Created time and a recent per-run tag", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-synapse-stale-cached-"));
+  const previousPath = process.env.PATH;
+  try {
+    const now = Date.parse("2026-12-30T00:00:00Z");
+    const old = new Date(now - 48 * 60 * 60 * 1000).toISOString();
+    const recentTag = `${SYNAPSE_QA_IMAGE_REPOSITORY}:4321-${now - 60 * 60 * 1000}`;
+    const fake = writeFakeDocker(directory, {
+      images: {
+        "sha256:cached": {
+          created: old,
+          labels: [SYNAPSE_QA_IMAGE_LABEL],
+          tags: [recentTag]
+        }
+      }
+    });
+    process.env.PATH = `${directory}:${previousPath}`;
+    cleanupStaleDockerImages({ now, maxAgeMs: 24 * 60 * 60 * 1000 });
+
+    const images = fake.readState().images;
+    assert.equal("sha256:cached" in images, true);
+    assert.deepEqual(images["sha256:cached"].tags, [recentTag]);
+    const log = fake.readLog();
+    assert.ok(!log.some((args) => args[0] === "image" && args[1] === "rm"));
+  } finally {
+    process.env.PATH = previousPath;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("stale cleanup removes unnamed labelled images by ID only when old", () => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-synapse-stale-unnamed-"));
+  const previousPath = process.env.PATH;
+  try {
+    const now = Date.parse("2026-12-30T00:00:00Z");
+    const old = new Date(now - 48 * 60 * 60 * 1000).toISOString();
+    const fake = writeFakeDocker(directory, {
+      images: {
+        "sha256:unnamed-old": {
+          created: old,
+          labels: [SYNAPSE_QA_IMAGE_LABEL],
+          tags: ["<none>:<none>"]
+        }
+      }
+    });
+    process.env.PATH = `${directory}:${previousPath}`;
+    cleanupStaleDockerImages({ now, maxAgeMs: 24 * 60 * 60 * 1000 });
+
+    assert.equal("sha256:unnamed-old" in fake.readState().images, false);
+    const log = fake.readLog();
+    const removals = log.filter((args) => args[0] === "image" && args[1] === "rm");
+    assert.deepEqual(removals, [["image", "rm", "sha256:unnamed-old"]]);
+  } finally {
+    process.env.PATH = previousPath;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Synapse startup failure after build removes its image tag and unregisters the owner", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "koushi-synapse-startup-failure-"));
+  const previousPath = process.env.PATH;
+  const beforeSigint = process.listenerCount("SIGINT");
+  const beforeSigterm = process.listenerCount("SIGTERM");
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    process.env.PATH = previousPath;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const fake = writeFakeDocker(directory);
+  process.env.PATH = `${directory}:${previousPath}`;
+  const realSpawn = childProcess.spawn;
+  t.mock.method(childProcess, "spawn", function (command, args, options) {
+    if (command === "docker" && args?.[0] === "run") {
+      throw new Error("synthetic spawn failure");
+    }
+    return realSpawn.call(this, command, args, options);
+  });
+  syncBuiltinESMExports();
+
+  assert.throws(
+    () =>
+      startHomeserver(
+        "synapse",
+        join(directory, "config"),
+        join(directory, "log"),
+        synapseOptions(directory)
+      ),
+    /synthetic spawn failure/
+  );
+  assert.deepEqual(fake.readState().images, {});
+  assert.equal(process.listenerCount("SIGINT"), beforeSigint);
+  assert.equal(process.listenerCount("SIGTERM"), beforeSigterm);
 });
 
 test("stale cleanup reports failed removals by kind without Docker output", () => {

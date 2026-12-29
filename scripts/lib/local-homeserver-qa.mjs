@@ -268,41 +268,50 @@ function startSynapseHomeserver(
     throw new Error(`local Synapse Docker image build failed (kind=${kind}, ${exit})`);
   }
 
-  const containerName = `koushi-synapse-local-qa-${process.pid}-${Date.now()}`;
-  const child = spawn(
-    "docker",
-    [
-      "run",
-      "--rm",
-      ...synapseRuntimeIdentity({ rootless: dockerIsRootless() }),
-      "--name",
-      containerName,
-      "-p",
-      `127.0.0.1:${port}:8008`,
-      "-v",
-      `${dataDir}:/data`,
-      "-e",
-      `SYNAPSE_SERVER_NAME=${serverName}`,
-      "-e",
-      "SYNAPSE_REPORT_STATS=no",
-      "-e",
-      "SYNAPSE_HTTP_PORT=8008",
-      "-e",
-      "SYNAPSE_NO_TLS=1",
-      imageTag
-    ],
-    {
-      cwd: repoRoot,
-      env: minimalEnvironment(),
-      stdio: ["ignore", logFd, logFd]
+  try {
+    const containerName = `koushi-synapse-local-qa-${process.pid}-${Date.now()}`;
+    const child = spawn(
+      "docker",
+      [
+        "run",
+        "--rm",
+        ...synapseRuntimeIdentity({ rootless: dockerIsRootless() }),
+        "--name",
+        containerName,
+        "-p",
+        `127.0.0.1:${port}:8008`,
+        "-v",
+        `${dataDir}:/data`,
+        "-e",
+        `SYNAPSE_SERVER_NAME=${serverName}`,
+        "-e",
+        "SYNAPSE_REPORT_STATS=no",
+        "-e",
+        "SYNAPSE_HTTP_PORT=8008",
+        "-e",
+        "SYNAPSE_NO_TLS=1",
+        imageTag
+      ],
+      {
+        cwd: repoRoot,
+        env: minimalEnvironment(),
+        stdio: ["ignore", logFd, logFd]
+      }
+    );
+    owner.koushiDockerContainerName = containerName;
+    owner.child = child;
+    child.koushiDockerContainerName = containerName;
+    child.koushiDockerImageTag = imageTag;
+    child.koushiDockerOwner = owner;
+    return child;
+  } catch (error) {
+    try {
+      removeDockerImage(imageTag);
+    } finally {
+      unregisterActiveDockerRun(owner);
     }
-  );
-  owner.koushiDockerContainerName = containerName;
-  owner.child = child;
-  child.koushiDockerContainerName = containerName;
-  child.koushiDockerImageTag = imageTag;
-  child.koushiDockerOwner = owner;
-  return child;
+    throw error;
+  }
 }
 
 /**
@@ -393,7 +402,9 @@ export function dockerBuildFailureKind(output, spawnError) {
 const DOCKER_CLEANUP_FAILURE_KINDS = [
   ["daemon_unavailable", /cannot connect to the docker daemon|permission denied while trying to connect|is the docker daemon running/i],
   ["permission_denied", /permission denied/i],
-  ["image_in_use", /image is being used by (?:a )?(?:running )?container|container .* is using its referenced image|conflict: unable to delete .*\(must be forced\)/i],
+  ["image_in_use", /image is being used by (?:a )?(?:running |stopped )?container|container .* is using its referenced image/i],
+  ["referenced_multiple_repositories", /image is referenced in multiple repositories/i],
+  ["dependent_child_images", /image has dependent child images/i],
   ["not_found", /no such (?:image|container|object)/i]
 ];
 
@@ -584,6 +595,32 @@ export async function cleanupDockerHomeserver(childOrOwner, options = {}) {
  * Removes only images carrying this QA label, older than a day, and not used
  * by any container. Never runs a general Docker prune.
  */
+function parseDockerImageInspect(output) {
+  const [createdLine, repoTagsLine = ""] = String(output ?? "").split("\t");
+  const createdAt = Date.parse(createdLine.trim());
+  let repoTags = [];
+  try {
+    const parsed = JSON.parse(repoTagsLine.trim() || "[]");
+    if (Array.isArray(parsed)) {
+      repoTags = parsed.filter(
+        (tag) => typeof tag === "string" && tag !== "" && tag !== "<none>:<none>"
+      );
+    }
+  } catch {
+    repoTags = [];
+  }
+  return { createdAt, repoTags };
+}
+
+function synapseQaTagTimestampMs(tag) {
+  const prefix = `${SYNAPSE_QA_IMAGE_REPOSITORY}:`;
+  if (!tag.startsWith(prefix)) return null;
+  const match = /^\d+-(\d+)$/.exec(tag.slice(prefix.length));
+  if (!match) return null;
+  const timestamp = Number(match[1]);
+  return Number.isFinite(timestamp) ? timestamp : null;
+}
+
 export function cleanupStaleDockerImages({
   now = Date.now(),
   maxAgeMs = STALE_DOCKER_IMAGE_AGE_MS
@@ -602,7 +639,7 @@ export function cleanupStaleDockerImages({
   const imageIds = [...new Set(String(list.stdout ?? "").split(/\s+/).filter(Boolean))];
   for (const imageId of imageIds) {
     const inspect = runDockerCleanup(
-      ["image", "inspect", "--format", "{{.Created}}", imageId],
+      ["image", "inspect", "--format", "{{.Created}}\t{{json .RepoTags}}", imageId],
       { timeout: 10_000 }
     );
     if (inspect.status !== 0) {
@@ -610,8 +647,21 @@ export function cleanupStaleDockerImages({
       if (kind === "not_found") continue;
       throw new Error(`local Synapse Docker stale image cleanup failed (kind=${kind})`);
     }
-    const createdAt = Date.parse(String(inspect.stdout ?? "").trim());
-    if (!Number.isFinite(createdAt) || now - createdAt <= maxAgeMs) continue;
+    const { createdAt, repoTags } = parseDockerImageInspect(inspect.stdout);
+    if (!Number.isFinite(createdAt)) continue;
+    const qaTagPrefix = `${SYNAPSE_QA_IMAGE_REPOSITORY}:`;
+    const staleQaTags = repoTags
+      .filter((tag) => tag.startsWith(qaTagPrefix))
+      .filter((tag) => {
+        const tagMs = synapseQaTagTimestampMs(tag);
+        const referenceMs = tagMs === null ? createdAt : Math.max(createdAt, tagMs);
+        return now - referenceMs > maxAgeMs;
+      });
+    if (repoTags.length === 0) {
+      if (now - createdAt <= maxAgeMs) continue;
+    } else if (staleQaTags.length === 0) {
+      continue;
+    }
     const containers = runDockerCleanup(
       [
         "container", "ls", "-a",
@@ -626,6 +676,17 @@ export function cleanupStaleDockerImages({
       throw new Error(`local Synapse Docker stale image cleanup failed (kind=${kind})`);
     }
     if (String(containers.stdout ?? "").trim() !== "") continue;
+    if (repoTags.length > 0) {
+      for (const tag of staleQaTags) {
+        const remove = runDockerCleanup(["image", "rm", tag], { timeout: 30_000 });
+        if (remove.status !== 0) {
+          const kind = dockerCleanupFailure(remove);
+          if (kind === "not_found") continue;
+          throw new Error(`local Synapse Docker stale image cleanup failed (kind=${kind})`);
+        }
+      }
+      continue;
+    }
     const remove = runDockerCleanup(["image", "rm", imageId], { timeout: 30_000 });
     if (remove.status !== 0) {
       const kind = dockerCleanupFailure(remove);
