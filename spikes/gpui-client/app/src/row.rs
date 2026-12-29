@@ -980,12 +980,26 @@ fn message_row(
             ))
     };
 
+    let (inline_status, bottom_status) = match m.status {
+        metrics::StatusPlacement::InlineHeader => (status::inline(item, id, env, cx), None),
+        metrics::StatusPlacement::ReservedStrip => (None, Some(status::row(item, id, env, cx))),
+    };
+
     let mut column = v_flex().flex_1().min_w_0();
     if thread_reply {
         column = column.child(thread_origin(props, cx));
     }
     column = column
-        .child(header::render(item, id, 16., !grouped, env, cx))
+        .child(header::render(
+            item,
+            id,
+            16.,
+            !grouped,
+            m.compact,
+            inline_status,
+            env,
+            cx,
+        ))
         .children(quote::view(
             item,
             id,
@@ -1016,7 +1030,7 @@ fn message_row(
         } else {
             status::thread_summary(item, id, env, cx)
         })
-        .children(status::row(item, id, m.strip, env, cx));
+        .children(bottom_status);
 
     let show_toolbar = (hovered || popup_open) && matches!(item.id, TimelineItemId::Event { .. });
     let hover_ui = ui.clone();

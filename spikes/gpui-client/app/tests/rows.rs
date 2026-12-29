@@ -5,14 +5,15 @@ extern crate gpui_kit as gpui;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    AppContext as _, Bounds, Context, Entity, IntoElement, MouseButton, ParentElement as _, Pixels,
-    Point, Render, Styled as _, TestAppContext, VisualTestContext, Window, base::TextSelection,
-    component::Root, div, point, px,
+    AppContext as _, Bounds, Context, Entity, IntoElement, ListOffset, MouseButton,
+    ParentElement as _, Pixels, Point, Render, Styled as _, TestAppContext, VisualTestContext,
+    Window, base::{TextSelection, test_support::texts}, component::Root, div, point, px,
 };
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
     protocol::{
-        AccountKey, TimelineEvent, TimelineGeneration, TimelineItem, TimelineItemId, TimelineKey,
+        AccountKey, TimelineBatchId, TimelineDiff, TimelineEvent, TimelineGeneration,
+        TimelineItem, TimelineItemId, TimelineKey,
     },
     state::AppState,
 };
@@ -656,17 +657,382 @@ fn a_message_keeps_its_height_when_it_is_sent_read_or_reacted_to(cx: &mut TestAp
               "sender_preview": [] },
         ] }),
     );
-    assert_eq!(height(cx, "h-reacted", false, reacted, true), plain);
+    assert_eq!(height(cx, "h-reacted", false, reacted.clone(), true), plain);
 
-    // Compact keeps no room under a message, but sending does not move it.
-    let plain = height(
+    // Compact keeps its tighter spacing (no reserved bottom strip) while still
+    // holding its height when sent, read or reacted to.
+    let compact_plain = height(
         cx,
         "h-compact",
         true,
         message(1, serde_json::json!({})),
         false,
     );
-    assert_eq!(height(cx, "h-compact-sending", true, going(), false), plain);
+    assert!(
+        compact_plain + 12. <= plain,
+        "compact row ({compact_plain}px) must stay clearly shorter than default ({plain}px)"
+    );
+    assert_eq!(
+        height(cx, "h-compact-sending", true, going(), false),
+        compact_plain
+    );
+    assert_eq!(
+        height(cx, "h-compact-sent", true, own(event(), "sent"), false),
+        compact_plain
+    );
+    assert_eq!(
+        height(
+            cx,
+            "h-compact-read",
+            true,
+            message(1, serde_json::json!({})),
+            true,
+        ),
+        compact_plain
+    );
+    assert_eq!(
+        height(cx, "h-compact-reacted", true, reacted.clone(), false),
+        compact_plain
+    );
+    assert_eq!(
+        height(cx, "h-compact-reacted-read", true, reacted, true),
+        compact_plain
+    );
+}
+
+fn density_state(compact: bool, receipts: &[(&str, u64)]) -> AppState {
+    let mut state = AppState::default();
+    state.settings.values.appearance.density =
+        serde_json::from_value(serde_json::json!(if compact {
+            "compact"
+        } else {
+            "default"
+        }))
+        .unwrap();
+    if !receipts.is_empty() {
+        let room = state
+            .live_signals
+            .rooms
+            .entry("!room:example.invalid".into())
+            .or_default();
+        for &(id, overflow) in receipts {
+            room.receipts_by_event.insert(
+                id.to_owned(),
+                serde_json::from_value(serde_json::json!({
+                    "readers": [{
+                        "user_id": "@reader:example.invalid",
+                        "display_name": "Reader",
+                        "avatar": null,
+                        "timestamp_ms": null,
+                    }],
+                    "total_count": 1 + overflow,
+                    "overflow_count": overflow,
+                }))
+                .unwrap(),
+            );
+        }
+    }
+    state
+}
+
+fn open_live_timeline<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+    initial: AppState,
+    items: Vec<TimelineItem>,
+) -> (
+    Entity<Store>,
+    Entity<TimelineView>,
+    futures::channel::mpsc::UnboundedSender<BridgeMsg>,
+    TimelineKey,
+    &'a mut VisualTestContext,
+) {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let dir = std::env::temp_dir().join(format!("koushi-gpui-rows-{tag}-{}", std::process::id()));
+    let (bridge, rx) = Bridge::start(dir).unwrap();
+    drop(rx);
+    let (tx, msgs) = futures::channel::mpsc::unbounded();
+    tx.unbounded_send(BridgeMsg::State(Arc::new(initial)))
+        .unwrap();
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    cx.run_until_parked();
+    let media = cx.new(|_| MediaCache::new(store.clone()));
+    let key = TimelineKey::room(
+        AccountKey("@me:example.invalid".into()),
+        "!room:example.invalid",
+    );
+    let mut timeline_entity = None;
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let timeline = cx.new(|cx| TimelineView::new(store.clone(), media.clone(), key.clone(), cx));
+        timeline_entity = Some(timeline.clone());
+        let frame = cx.new(|_| Frame(timeline));
+        Root::new(frame, window, cx)
+    });
+    let timeline = timeline_entity.unwrap();
+    vcx.update(|window, cx| {
+        store.update(cx, |_, cx| {
+            cx.emit(StoreEvent::Timeline(TimelineEvent::InitialItems {
+                request_id: None,
+                cause_request_id: None,
+                key: key.clone(),
+                actor_generation: 1,
+                generation: TimelineGeneration(1),
+                items,
+            }))
+        });
+        timeline.read(cx).list().scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+    (store, timeline, tx, key, vcx)
+}
+
+fn item_rects(
+    vcx: &mut VisualTestContext,
+    timeline: &Entity<TimelineView>,
+    count: usize,
+) -> Vec<(f32, f32)> {
+    vcx.read(|cx| {
+        let list = timeline.read(cx).list();
+        (0..count)
+            .map(|ix| {
+                let b = list
+                    .bounds_for_item(ix)
+                    .unwrap_or_else(|| panic!("row {ix} is not laid out"));
+                (f32::from(b.origin.y), f32::from(b.size.height))
+            })
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn compact_rows_stay_put_when_reactions_and_readers_come_and_go(cx: &mut TestAppContext) {
+    let sample_items = || {
+        vec![
+            message(
+                1,
+                serde_json::json!({
+                    "sender": "@alice:example.invalid",
+                    "sender_label": "Alice",
+                    "body": "First compact message",
+                }),
+            ),
+            // Same sender: grouped continuation row in compact density.
+            message(
+                2,
+                serde_json::json!({
+                    "sender": "@alice:example.invalid",
+                    "sender_label": "Alice",
+                    "body": "Grouped continuation message",
+                }),
+            ),
+            // Different sender below: must never move.
+            message(
+                3,
+                serde_json::json!({
+                    "sender": "@bob:example.invalid",
+                    "sender_label": "Bob",
+                    "body": "Reply from Bob",
+                }),
+            ),
+            // Grouped continuation without a timestamp: edge case for header floor.
+            message(
+                4,
+                serde_json::json!({
+                    "sender": "@bob:example.invalid",
+                    "sender_label": "Bob",
+                    "body": "Timeless continuation",
+                    "timestamp_ms": null,
+                }),
+            ),
+        ]
+    };
+
+    // Measure default density for spacing comparison.
+    let default_rects = {
+        let (_store, timeline, _tx, _key, vcx) = open_live_timeline(
+            cx,
+            "compact-vs-default",
+            density_state(false, &[]),
+            sample_items(),
+        );
+        item_rects(vcx, &timeline, 4)
+    };
+
+    // Open compact density timeline and capture initial row positions & heights.
+    let (store, timeline, tx, key, vcx) = open_live_timeline(
+        cx,
+        "compact-live-stability",
+        density_state(true, &[]),
+        sample_items(),
+    );
+    let baseline = item_rects(vcx, &timeline, 4);
+    assert!(
+        baseline[1].1 < baseline[0].1,
+        "grouped continuation row ({}) should stay shorter than header row ({})",
+        baseline[1].1,
+        baseline[0].1
+    );
+    let compact_span = baseline[3].0 + baseline[3].1 - baseline[0].0;
+    let default_span = default_rects[3].0 + default_rects[3].1 - default_rects[0].0;
+    assert!(
+        compact_span + 50. <= default_span,
+        "compact 4-row span ({compact_span}px) must stay much tighter than default ({default_span}px)"
+    );
+
+    let mut batch = 0u64;
+    let mut set_items = |vcx: &mut VisualTestContext, updates: Vec<(usize, TimelineItem)>| {
+        batch += 1;
+        let diffs = updates
+            .into_iter()
+            .map(|(index, item)| TimelineDiff::Set { index, item })
+            .collect();
+        vcx.update(|window, cx| {
+            store.update(cx, |_, cx| {
+                cx.emit(StoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+                    key: key.clone(),
+                    generation: TimelineGeneration(1),
+                    batch_id: TimelineBatchId(batch),
+                    diffs,
+                }))
+            });
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+    };
+
+    let apply_state = |vcx: &mut VisualTestContext, state: AppState| {
+        tx.unbounded_send(BridgeMsg::State(Arc::new(state)))
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            // Force a fresh measurement of every row so cached heights cannot mask a shift.
+            timeline.read(cx).list().remeasure_items(0..4);
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+    };
+
+    // 1. Add a reaction to row 0 (non-grouped) and many reactions to row 1 (grouped)
+    //    and a reaction to row 3 (timeless grouped continuation).
+    let row0_reacted = message(
+        1,
+        serde_json::json!({
+            "sender": "@alice:example.invalid",
+            "sender_label": "Alice",
+            "body": "First compact message",
+            "reactions": [{
+                "key": "👍", "count": 2, "reacted_by_me": true,
+                "my_reaction_event_id": "$r1", "sender_preview": [],
+            }],
+        }),
+    );
+    let many_emojis = ["🎉", "❤️", "🚀", "🔥", "👀", "👏", "😄", "💯", "✨", "🙌", "🥳", "💡"];
+    let many_reactions: Vec<_> = many_emojis
+        .iter()
+        .map(|emoji| {
+            serde_json::json!({
+                "key": emoji, "count": 1, "reacted_by_me": false,
+                "my_reaction_event_id": null, "sender_preview": [],
+            })
+        })
+        .collect();
+    let row1_reacted = message(
+        2,
+        serde_json::json!({
+            "sender": "@alice:example.invalid",
+            "sender_label": "Alice",
+            "body": "Grouped continuation message",
+            "reactions": many_reactions,
+        }),
+    );
+    let row3_reacted = message(
+        4,
+        serde_json::json!({
+            "sender": "@bob:example.invalid",
+            "sender_label": "Bob",
+            "body": "Timeless continuation",
+            "timestamp_ms": null,
+            "reactions": [{
+                "key": "⭐", "count": 1, "reacted_by_me": false,
+                "my_reaction_event_id": null, "sender_preview": [],
+            }],
+        }),
+    );
+    set_items(
+        vcx,
+        vec![(0, row0_reacted), (1, row1_reacted), (3, row3_reacted)],
+    );
+    let pill0 = bounds(vcx, "reaction-own-👍");
+    assert!(
+        f32::from(pill0.top()) >= baseline[0].0
+            && f32::from(pill0.bottom()) <= baseline[0].0 + baseline[0].1,
+        "compact reaction pill {pill0:?} must stay within row 0 vertical bounds {:?}",
+        baseline[0]
+    );
+    assert!(vcx.debug_bounds("reaction-other-🎉").is_some());
+    assert!(vcx.debug_bounds("reaction-other-⭐").is_some());
+    assert_eq!(
+        item_rects(vcx, &timeline, 4),
+        baseline,
+        "adding reactions in compact density must not change row heights or move rows below"
+    );
+
+    // 2. Add read receipts (including overflow badge) to rows 0, 1, and 3.
+    let e1 = event_id(1);
+    let e2 = event_id(2);
+    let e4 = event_id(4);
+    apply_state(
+        vcx,
+        density_state(true, &[(&e1, 2), (&e2, 0), (&e4, 0)]),
+    );
+    let has_overflow = vcx.update(|window, _| {
+        texts(window)
+            .iter()
+            .any(|line| line.visible() && line.text() == "+2")
+    });
+    assert!(has_overflow, "reader overflow badge should render in compact density");
+    assert_eq!(
+        item_rects(vcx, &timeline, 4),
+        baseline,
+        "adding readers in compact density must not change row heights or move rows below"
+    );
+
+    // 3. Remove reactions while keeping readers.
+    let plain = sample_items();
+    set_items(
+        vcx,
+        vec![
+            (0, plain[0].clone()),
+            (1, plain[1].clone()),
+            (3, plain[3].clone()),
+        ],
+    );
+    assert!(vcx.debug_bounds("reaction-own-👍").is_none());
+    assert!(vcx.debug_bounds("reaction-other-🎉").is_none());
+    assert_eq!(
+        item_rects(vcx, &timeline, 4),
+        baseline,
+        "removing reactions in compact density must not change row heights or move rows below"
+    );
+
+    // 4. Remove readers too: every row stays at its exact original position and height.
+    apply_state(vcx, density_state(true, &[]));
+    let still_overflow = vcx.update(|window, _| {
+        texts(window)
+            .iter()
+            .any(|line| line.visible() && line.text() == "+2")
+    });
+    assert!(!still_overflow);
+    assert_eq!(
+        item_rects(vcx, &timeline, 4),
+        baseline,
+        "removing readers in compact density must not change row heights or move rows below"
+    );
 }
 
 const BARE_URL: &str = "https://example.invalid/docs/123";

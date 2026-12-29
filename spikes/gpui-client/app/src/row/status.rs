@@ -49,21 +49,27 @@ fn reaction_pill(
     group: &ReactionGroup,
     item: &TimelineItem,
     id: &str,
+    compact: bool,
     env: &Env,
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let tokens = crate::theme::tokens(cx);
     let (env, item, emoji) = (env.clone(), item.clone(), group.key.clone());
+    let (height, emoji_size, pad_x, gap, text) = if compact {
+        (COMPACT_STRIP, 14., 6., 4., 11.)
+    } else {
+        (STRIP, 16., 8., 5., 12.)
+    };
     // A custom emoji reacts with its content URI.
     let glyph = if group.key.starts_with("mxc://") {
         match avatar::emoji_image(&env.store, &group.key, cx) {
             Some(picture) => img(ImageSource::Render(picture))
-                .size(px(16.))
+                .size(px(emoji_size))
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
             None => div()
-                .size(px(16.))
+                .size(px(emoji_size))
                 .rounded_sm()
                 .bg(theme.muted)
                 .into_any_element(),
@@ -85,14 +91,15 @@ fn reaction_pill(
         .test_support()
         .role(Role::Button)
         .aria_label(SharedString::from(format!("{} {}", group.key, group.count)))
-        .h(px(STRIP))
-        .px(px(8.))
-        .gap(px(5.))
+        .flex_none()
+        .h(px(height))
+        .px(px(pad_x))
+        .gap(px(gap))
         .items_center()
         .rounded_full()
         .border_1()
-        .text_size(px(12.))
-        .line_height(px(12.))
+        .text_size(px(text))
+        .line_height(px(text))
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
         .border_color(if own {
@@ -158,29 +165,50 @@ fn reaction_pill(
         .into_any_element()
 }
 
-fn reactions(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<AnyElement> {
+fn reactions(
+    item: &TimelineItem,
+    id: &str,
+    compact: bool,
+    env: &Env,
+    cx: &mut App,
+) -> Option<AnyElement> {
     if item.reactions.is_empty() || item.is_redacted {
         return None;
     }
     let chips: Vec<AnyElement> = item
         .reactions
         .iter()
-        .map(|group| reaction_pill(group, item, id, env, cx))
+        .map(|group| reaction_pill(group, item, id, compact, env, cx))
         .collect();
-    Some(
+    let row = if compact {
+        // Inline in the compact header: stay on one line so reactions never wrap
+        // and grow the row, and clip cleanly if many accumulate.
+        h_flex()
+            .min_w_0()
+            .overflow_hidden()
+            .gap(px(4.))
+            .items_center()
+            .children(chips)
+    } else {
         h_flex()
             .flex_1()
             .min_w_0()
             .flex_wrap()
             .gap(px(6.))
             .children(chips)
-            .into_any_element(),
-    )
+    };
+    Some(row.into_any_element())
 }
 
 /// Who has read up to this message, as Core's live signals list them: the
 /// readers Core names, then how many more there are.
-fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<AnyElement> {
+fn receipts(
+    item: &TimelineItem,
+    id: &str,
+    compact: bool,
+    env: &Env,
+    cx: &mut App,
+) -> Option<AnyElement> {
     use koushi_gpui_bridge::protocol::TimelineKind;
     let TimelineItemId::Event { event_id } = &item.id else {
         return None;
@@ -238,7 +266,7 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
         .role(Role::Button)
         .aria_label(tip)
         .flex_none()
-        .h(px(22.))
+        .h(px(if compact { COMPACT_STRIP } else { STRIP }))
         .items_center()
         .cursor_pointer()
         .on_click({
@@ -287,10 +315,14 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
     Some(
         div()
             .flex_none()
-            .ml_auto()
+            .when(!compact, |this| this.ml_auto())
             .child(
                 HoverCard::new(SharedString::from(format!("{id}:readers")))
-                    .anchor(Anchor::BottomRight)
+                    .anchor(if compact {
+                        Anchor::BottomLeft
+                    } else {
+                        Anchor::BottomRight
+                    })
                     .open_delay(Duration::from_millis(150))
                     .close_delay(Duration::from_millis(100))
                     .trigger(stack)
@@ -322,38 +354,62 @@ fn pinned(item: &TimelineItem, env: &Env, cx: &App) -> bool {
 
 /// Height of the strip under the text, which holds one line of what it shows.
 const STRIP: f32 = 22.;
+/// Height of inline compact status items on the header line (matching header pills).
+const COMPACT_STRIP: f32 = 18.;
 
-/// The strip under the text: pin badge, reactions, then the readers at the
-/// end. With `reserve` it is there when empty too.
-pub(crate) fn row(
-    item: &TimelineItem,
-    id: &str,
-    reserve: bool,
-    env: &Env,
-    cx: &mut App,
-) -> Option<AnyElement> {
-    let pin = pinned(item, env, cx).then(|| {
+fn pin_badge(item: &TimelineItem, compact: bool, env: &Env, cx: &App) -> Option<Div> {
+    pinned(item, env, cx).then(|| {
         h_flex()
             .flex_none()
-            .gap(px(4.))
+            .when(compact, |this| this.h(px(COMPACT_STRIP)))
+            .gap(px(if compact { 3. } else { 4. }))
             .items_center()
-            .text_size(px(12.))
+            .text_size(px(if compact { 11. } else { 12. }))
             .font_weight(FontWeight::BOLD)
             .text_color(cx.theme().muted_foreground)
-            .child(actions::icon("pin").size(px(12.)))
+            .child(actions::icon("pin").size(px(if compact { 11. } else { 12. })))
             .child(t("timeline.pinnedMessage"))
-    });
-    let reactions = reactions(item, id, env, cx);
-    let receipts = receipts(item, id, env, cx);
-    if !reserve && pin.is_none() && reactions.is_none() && receipts.is_none() {
+    })
+}
+
+/// The reserved strip under the text (default and comfortable densities): pin
+/// badge, reactions, then the readers at the end. Kept even when empty so rows
+/// never shift when reactions or readers appear.
+pub(crate) fn row(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> AnyElement {
+    let pin = pin_badge(item, false, env, cx);
+    let reactions = reactions(item, id, false, env, cx);
+    let receipts = receipts(item, id, false, env, cx);
+    h_flex()
+        .debug_selector(|| "row-strip".to_owned())
+        .mt(px(2.))
+        .min_h(px(STRIP))
+        .gap(px(10.))
+        .items_center()
+        .children(pin)
+        .children(reactions)
+        .children(receipts)
+        .into_any_element()
+}
+
+/// Inline status on the header line (compact density): pin badge, reactions
+/// and readers sit after the timestamp without changing the header's height or
+/// adding a reserved row underneath.
+pub(crate) fn inline(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<AnyElement> {
+    let pin = pin_badge(item, true, env, cx);
+    let reactions = reactions(item, id, true, env, cx);
+    let receipts = receipts(item, id, true, env, cx);
+    if pin.is_none() && reactions.is_none() && receipts.is_none() {
         return None;
     }
     Some(
         h_flex()
             .debug_selector(|| "row-strip".to_owned())
-            .mt(px(if reserve { 2. } else { 6. }))
-            .min_h(px(STRIP))
-            .gap(px(10.))
+            .min_w_0()
+            .h(px(COMPACT_STRIP))
+            // Never makes the header line higher: status comes and goes.
+            .my(px(-4.))
+            .self_center()
+            .gap(px(6.))
             .items_center()
             .children(pin)
             .children(reactions)

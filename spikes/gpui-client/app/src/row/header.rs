@@ -149,6 +149,8 @@ pub(crate) fn render(
     id: &str,
     size: f32,
     show_name: bool,
+    compact: bool,
+    inline_status: Option<AnyElement>,
     env: &Env,
     cx: &App,
 ) -> AnyElement {
@@ -174,6 +176,9 @@ pub(crate) fn render(
         .gap(px(8.))
         .items_baseline()
         .min_w_0()
+        // Keep a single-line floor in compact density even for a grouped row
+        // without a timestamp, so inline reactions or readers never grow it.
+        .when(compact, |this| this.min_h(px(16.)))
         .when(show_name, |this| {
             this.child(profile_button(
                 item,
@@ -202,5 +207,6 @@ pub(crate) fn render(
                     .child(actions::icon("check").size(px(12.))),
             )
         })
+        .children(inline_status)
         .into_any_element()
 }
