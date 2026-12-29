@@ -34,10 +34,11 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     event_cache::RoomEventCache,
     ruma::{
-        EventId, OwnedEventId, RoomId,
+        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent,
-            room::message::{Relation, SyncRoomMessageEvent},
+            relation::RelationType,
+            room::message::{MessageType, Relation, SyncRoomMessageEvent},
         },
         room_version_rules::RedactionRules,
     },
@@ -46,8 +47,11 @@ use matrix_sdk::{
 use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
 use matrix_sdk_search::error::IndexError;
 
+mod bundle_index;
 mod membership;
 mod segment_sync;
+pub(super) use bundle_index::BundleCache;
+use bundle_index::BundleContext;
 pub use membership::MatrixSearchMembershipDiagnostics;
 pub(crate) use membership::SearchMembershipRuntime;
 
@@ -260,18 +264,31 @@ async fn index_room_events_fast(
         return Ok(false);
     }
     let client = session.client();
-    let roots_refresh = roots_to_refresh(&room, &room_cache, &redaction_rules, &events)
-        .await
-        .inspect_err(|_| {
-            increment_history_metric(origin, HistoryMetric::CrawlerFailureUnindexedRefresh);
-        })?;
-    // After the redactions, so each root is rewritten in the same commit.
-    events.extend(roots_refresh);
-
     let room_dir: Option<PathBuf> = session
         .search_index_directory()
         .map(|directory| directory.join(room_id.as_str()));
     let record: Option<PathBuf> = room_dir.as_ref().map(|dir| dir.join("meta.json"));
+    let has_index = record.as_ref().is_none_or(|path| path.exists());
+    let bundle_ctx = BundleContext::new(
+        session.search_membership(),
+        room_dir.as_deref(),
+        session.search_index_key(),
+    );
+    let roots_refresh = roots_to_refresh(
+        &room,
+        &room_cache,
+        &bundle_ctx,
+        &redaction_rules,
+        &events,
+        has_index,
+    )
+    .await
+    .inspect_err(|_| {
+        increment_history_metric(origin, HistoryMetric::CrawlerFailureUnindexedRefresh);
+    })?;
+    // After the redactions, so each root is rewritten in the same commit.
+    events.extend(roots_refresh);
+
     let roots = document_roots(&redaction_rules, &events);
     let query = document_query_for_roots(&roots);
     let index = client.search_index();
@@ -290,6 +307,7 @@ async fn index_room_events_fast(
                 let computed = unindexed_events(
                     &room,
                     &room_cache,
+                    &bundle_ctx,
                     &redaction_rules,
                     &events,
                     &HashSet::new(),
@@ -336,15 +354,21 @@ async fn index_room_events_fast(
                 })?;
                 match optimistic {
                     membership::OptimisticLookupResult::Hit(held) => {
-                        let computed =
-                            unindexed_events(&room, &room_cache, &redaction_rules, &events, &held)
-                                .await
-                                .inspect_err(|_| {
-                                    increment_history_metric(
-                                        origin,
-                                        HistoryMetric::CrawlerFailureUnindexedRefresh,
-                                    );
-                                })?;
+                        let computed = unindexed_events(
+                            &room,
+                            &room_cache,
+                            &bundle_ctx,
+                            &redaction_rules,
+                            &events,
+                            &held,
+                        )
+                        .await
+                        .inspect_err(|_| {
+                            increment_history_metric(
+                                origin,
+                                HistoryMetric::CrawlerFailureUnindexedRefresh,
+                            );
+                        })?;
                         let guard =
                             lock_index(index, origin, HistoryMetric::WriterCommitWaitMicros).await;
                         let unchanged =
@@ -466,11 +490,18 @@ async fn index_room_events_fast(
                     held
                 }
             };
-            unindexed_events(&room, &room_cache, &redaction_rules, &events, &held)
-                .await
-                .inspect_err(|_| {
-                    increment_history_metric(origin, HistoryMetric::CrawlerFailureUnindexedRefresh);
-                })?
+            unindexed_events(
+                &room,
+                &room_cache,
+                &bundle_ctx,
+                &redaction_rules,
+                &events,
+                &held,
+            )
+            .await
+            .inspect_err(|_| {
+                increment_history_metric(origin, HistoryMetric::CrawlerFailureUnindexedRefresh);
+            })?
         }
     };
 
@@ -532,6 +563,7 @@ async fn index_room_events_fast(
         record_commit_index_failure(origin, &error);
         matrix_search_error_from_index(&error)
     })?;
+    bundle_ctx.persist_cached(room.room_id())?;
     record_history_metric(origin, HistoryMetric::WriterCommitBatches, 1);
     record_history_metric(origin, HistoryMetric::WriterCommitEvents, written_count);
     record_history_metric(origin, HistoryMetric::WriterCommitBytes, commit_bytes);
@@ -683,13 +715,30 @@ async fn index_events_with(
     }
     let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
     let client = session.client();
-    let roots = roots_to_refresh(&room, &room_cache, &redaction_rules, &events).await?;
+    let room_dir: Option<PathBuf> = session
+        .search_index_directory()
+        .map(|directory| directory.join(room_id.as_str()));
+    let record: Option<PathBuf> = room_dir
+        .as_ref()
+        .map(|directory| directory.join("meta.json"));
+    let has_index = record.as_ref().is_none_or(|path| path.exists());
+    let bundle_ctx = BundleContext::new(
+        session.search_membership(),
+        room_dir.as_deref(),
+        session.search_index_key(),
+    );
+    let roots = roots_to_refresh(
+        &room,
+        &room_cache,
+        &bundle_ctx,
+        &redaction_rules,
+        &events,
+        has_index,
+    )
+    .await?;
     // After the redactions, so each root is rewritten in the same commit.
     events.extend(roots);
 
-    let record: Option<PathBuf> = session
-        .search_index_directory()
-        .map(|directory| directory.join(room_id.as_str()).join("meta.json"));
     let query = document_query(&redaction_rules, &events);
     let optimistic = async || {
         let held = match &query {
@@ -712,7 +761,15 @@ async fn index_events_with(
             }
             None => HashSet::new(),
         };
-        unindexed_events(&room, &room_cache, &redaction_rules, &events, &held).await
+        unindexed_events(
+            &room,
+            &room_cache,
+            &bundle_ctx,
+            &redaction_rules,
+            &events,
+            &held,
+        )
+        .await
     };
     let index = client.search_index();
     let (mut guard, missing) =
@@ -727,7 +784,15 @@ async fn index_events_with(
                 held_documents(&room, query)
             })
             .await?;
-            unindexed_events(&room, &room_cache, &redaction_rules, &events, &held).await?
+            unindexed_events(
+                &room,
+                &room_cache,
+                &bundle_ctx,
+                &redaction_rules,
+                &events,
+                &held,
+            )
+            .await?
         }
     };
     if events.is_empty() {
@@ -750,6 +815,7 @@ async fn index_events_with(
         .bulk_handle_timeline_event(events.into_iter(), &room_cache, &room_id, &redaction_rules)
         .await
         .map_err(|error| matrix_search_error_from_index(&error))?;
+    bundle_ctx.persist_cached(room.room_id())?;
     session
         .search_membership()
         .record_effective_write(session.diagnostic_counters(), written_count);
@@ -765,9 +831,32 @@ async fn index_events_with(
 async fn roots_to_refresh(
     room: &matrix_sdk::Room,
     room_cache: &RoomEventCache,
+    bundle_ctx: &BundleContext<'_>,
     redaction_rules: &RedactionRules,
     events: &[TimelineEvent],
+    has_index: bool,
 ) -> Result<Vec<TimelineEvent>, MatrixSearchError> {
+    bundle_ctx.record_events(room, events, has_index).await?;
+    // Capture a dirty cross-process lock before any room-cache read can
+    // reload the cache and clear the flag.
+    let mut dirty_seen = false;
+    if events.iter().any(|event| {
+        matches!(
+            event.raw().deserialize(),
+            Ok(AnySyncTimelineEvent::MessageLike(
+                AnySyncMessageLikeEvent::RoomRedaction(_)
+            ))
+        )
+    }) {
+        let state = room
+            .client()
+            .event_cache_store()
+            .lock()
+            .await
+            .map_err(|_| MatrixSearchError::Internal)?;
+        dirty_seen = matches!(state, EventCacheStoreLockState::Dirty(_));
+        drop(state);
+    }
     let mut roots = HashSet::new();
     let mut unresolved = HashSet::new();
     for event in events {
@@ -802,30 +891,29 @@ async fn roots_to_refresh(
         }
     }
 
-    if !unresolved.is_empty() {
-        // The store has no index over bundles. One pass over the room's
-        // messages per batch, and only for targets that may have been edits.
+    if !unresolved.is_empty() && has_index {
         let client = room.client();
         let state = client
             .event_cache_store()
             .lock()
             .await
             .map_err(|_| MatrixSearchError::Internal)?;
-        let store = match state {
-            EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => {
-                store
-            }
+        let (store, dirty) = match state {
+            EventCacheStoreLockState::Clean(store) => (store, false),
+            EventCacheStoreLockState::Dirty(store) => (store, true),
         };
-        let messages = store
-            .get_room_events(room.room_id(), Some("m.room.message"), None)
-            .await
-            .map_err(|_| MatrixSearchError::Internal)?;
-        roots.extend(messages.iter().filter_map(|message| {
-            let bundled = message.bundled_replacement()?;
-            unresolved
-                .contains(bundled.event_id()?)
-                .then(|| message.event_id().map(ToOwned::to_owned))?
-        }));
+        let found = bundle_ctx
+            .lookup(
+                room,
+                room_cache,
+                &store,
+                dirty || dirty_seen,
+                &unresolved,
+                events,
+                redaction_rules,
+            )
+            .await?;
+        roots.extend(found);
     }
 
     for event in events {
@@ -1046,25 +1134,204 @@ enum RootEvidence {
     Current(OwnedEventId),
 }
 
+/// Whether a cached event carries a redaction envelope.
+fn timeline_event_is_redacted(event: &TimelineEvent) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Unsigned {
+        redacted_because: Option<serde_json::Value>,
+    }
+
+    match event.raw().get_field::<Unsigned>("unsigned") {
+        Ok(Some(unsigned)) => unsigned.redacted_because.is_some(),
+        Ok(None) => false,
+        Err(_) => true,
+    }
+}
+
+/// Whether a room message carries searchable text or an attachment filename.
+fn message_has_visible_content(event: &TimelineEvent) -> bool {
+    let Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message))) =
+        event.raw().deserialize()
+    else {
+        return false;
+    };
+    let Some(original) = message.as_original() else {
+        return false;
+    };
+    let msgtype = match &original.content.relates_to {
+        Some(Relation::Replacement(replacement)) => &replacement.new_content.msgtype,
+        _ => &original.content.msgtype,
+    };
+    matches!(
+        msgtype,
+        MessageType::Text(_)
+            | MessageType::Emote(_)
+            | MessageType::Notice(_)
+            | MessageType::ServerNotice(_)
+            | MessageType::Location(_)
+            | MessageType::Image(_)
+            | MessageType::Video(_)
+            | MessageType::Audio(_)
+            | MessageType::File(_)
+    )
+}
+
 /// Resolve a message root's visible version and edit/redaction evidence once
-/// per batch snapshot.
+/// per batch snapshot, reading the root event at most once.
 async fn resolve_root_evidence(
     room: &matrix_sdk::Room,
     room_cache: &RoomEventCache,
+    bundle_ctx: &BundleContext<'_>,
     root: &OwnedEventId,
 ) -> Result<RootEvidence, MatrixSearchError> {
-    let Some(resolved) = room
-        .resolve_cached_message(root)
+    let Some(root_event) = room_cache
+        .find_event(root)
         .await
         .map_err(|_| MatrixSearchError::Internal)?
     else {
         return Ok(RootEvidence::Missing);
     };
-    let current = resolved.current_event_id;
-    if current.as_str() != root.as_str() {
-        persist_bundled_replacement(room, room_cache, root, &current).await?;
+    bundle_ctx.record_root_event(room.room_id(), &root_event)?;
+    if timeline_event_is_redacted(&root_event) {
+        return Ok(RootEvidence::Missing);
+    }
+    let Ok(AnySyncTimelineEvent::MessageLike(parsed)) = root_event.raw().deserialize() else {
+        return Ok(RootEvidence::Missing);
+    };
+    if let AnySyncMessageLikeEvent::Sticker(sticker) = parsed {
+        return Ok(if sticker.as_original().is_some() {
+            RootEvidence::Current(root.clone())
+        } else {
+            RootEvidence::Missing
+        });
+    }
+    let AnySyncMessageLikeEvent::RoomMessage(message) = parsed else {
+        return Ok(RootEvidence::Missing);
+    };
+    if message.as_original().is_none() {
+        return Ok(RootEvidence::Missing);
+    }
+
+    let related = {
+        let state = room
+            .client()
+            .event_cache_store()
+            .lock()
+            .await
+            .map_err(|_| MatrixSearchError::Internal)?;
+        let store = match state {
+            EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => {
+                store
+            }
+        };
+        store
+            .find_event_relations(room.room_id(), root, Some(&[RelationType::Replacement]))
+            .await
+            .map_err(|_| MatrixSearchError::Internal)?
+            .into_iter()
+            .map(|(event, _)| event)
+            .collect::<Vec<_>>()
+    };
+    for edit in &related {
+        bundle_ctx.record_root_event(room.room_id(), edit)?;
+    }
+    let stored_ids: HashSet<OwnedEventId> = related
+        .iter()
+        .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+        .collect();
+    let mut candidates = related;
+    let mut bundle_for_current = None;
+    let mut bundle_redacted = false;
+    if let Some(bundle) = root_event.bundled_replacement() {
+        let bundle = *bundle;
+        bundle_ctx.record_root_event(room.room_id(), &bundle)?;
+        if let Some(id) = bundle.event_id().map(ToOwned::to_owned) {
+            let redacted = room_cache
+                .redacted_event_ids(std::slice::from_ref(&id))
+                .await
+                .map_err(|_| MatrixSearchError::Internal)?;
+            if redacted.contains(&id) {
+                bundle_redacted = true;
+            } else if !bundle.kind.is_utd() {
+                if !stored_ids.contains(&id) {
+                    bundle_for_current = Some(bundle.clone());
+                }
+                candidates.push(bundle);
+            }
+        }
+    }
+
+    let mut latest: Option<(MilliSecondsSinceUnixEpoch, OwnedEventId, TimelineEvent)> = None;
+    for edit in candidates {
+        if edit.kind.is_utd() {
+            continue;
+        }
+        if matrix_sdk_base::check_validity_of_replacement_events(
+            root_event.raw(),
+            root_event.encryption_info().map(AsRef::as_ref),
+            edit.raw(),
+            edit.encryption_info().map(AsRef::as_ref),
+        )
+        .is_err()
+        {
+            continue;
+        }
+        let Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+            latest_event,
+        ))) = edit.raw().deserialize()
+        else {
+            continue;
+        };
+        let Some(original) = latest_event.as_original() else {
+            continue;
+        };
+        let key = (original.origin_server_ts, original.event_id.clone());
+        if latest
+            .as_ref()
+            .is_none_or(|(ts, id, _)| key > (*ts, id.clone()))
+        {
+            latest = Some((key.0, key.1, edit));
+        }
+    }
+
+    let current = match latest {
+        Some((_, id, event)) => {
+            if !message_has_visible_content(&event) {
+                return Ok(RootEvidence::Missing);
+            }
+            id
+        }
+        None => {
+            if !message_has_visible_content(&root_event) {
+                return Ok(RootEvidence::Missing);
+            }
+            root.clone()
+        }
+    };
+
+    if current != *root {
+        if !stored_ids.contains(&current)
+            && let Some(bundle) = bundle_for_current
+            && bundle.event_id() == Some(current.as_ref())
+        {
+            let client = room.client();
+            let state = client
+                .event_cache_store()
+                .lock()
+                .await
+                .map_err(|_| MatrixSearchError::Internal)?;
+            let store = match state {
+                EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => {
+                    store
+                }
+            };
+            store
+                .save_event(room.room_id(), bundle)
+                .await
+                .map_err(|_| MatrixSearchError::Internal)?;
+        }
         Ok(RootEvidence::Current(current))
-    } else if bundled_replacement_is_redacted(room_cache, root).await? {
+    } else if bundle_redacted {
         // A root-keyed document may still hold the redacted content.
         Ok(RootEvidence::RedactedBundle)
     } else {
@@ -1085,6 +1352,7 @@ fn message_check(event_id: OwnedEventId, root: OwnedEventId, evidence: RootEvide
 async fn unindexed_events(
     room: &matrix_sdk::Room,
     room_cache: &RoomEventCache,
+    bundle_ctx: &BundleContext<'_>,
     redaction_rules: &RedactionRules,
     events: &[TimelineEvent],
     held: &HashSet<OwnedEventId>,
@@ -1096,6 +1364,7 @@ async fn unindexed_events(
             index_check(
                 room,
                 room_cache,
+                bundle_ctx,
                 redaction_rules,
                 event,
                 &mut resolved_roots,
@@ -1112,8 +1381,32 @@ async fn unindexed_events(
         .iter()
         .any(|check| matches!(check, IndexCheck::Redaction(_)))
     {
+        let mut replaced_cache: HashMap<OwnedEventId, Option<OwnedEventId>> = HashMap::new();
+        for event in events {
+            let Some(id) = event.event_id() else {
+                continue;
+            };
+            if matches!(
+                event.raw().deserialize(),
+                Ok(AnySyncTimelineEvent::MessageLike(
+                    AnySyncMessageLikeEvent::RoomRedaction(_)
+                ))
+            ) {
+                continue;
+            }
+            replaced_cache
+                .entry(id.to_owned())
+                .or_insert_with(|| cached_root(id, event));
+        }
         for hit in held {
-            match replaced_message(room_cache, hit).await? {
+            let root = if let Some(cached) = replaced_cache.get(hit) {
+                cached.clone()
+            } else {
+                let root = replaced_message(room_cache, hit).await?;
+                replaced_cache.insert(hit.clone(), root.clone());
+                root
+            };
+            match root {
                 Some(root) => {
                     touched.insert(root);
                 }
@@ -1200,6 +1493,7 @@ fn message_root(message: &SyncRoomMessageEvent) -> Option<OwnedEventId> {
 async fn index_check(
     room: &matrix_sdk::Room,
     room_cache: &RoomEventCache,
+    bundle_ctx: &BundleContext<'_>,
     redaction_rules: &RedactionRules,
     event: &TimelineEvent,
     resolved_roots: &mut HashMap<OwnedEventId, RootEvidence>,
@@ -1235,7 +1529,7 @@ async fn index_check(
             let evidence = if let Some(evidence) = resolved_roots.get(&root) {
                 evidence.clone()
             } else {
-                let evidence = resolve_root_evidence(room, room_cache, &root).await?;
+                let evidence = resolve_root_evidence(room, room_cache, bundle_ctx, &root).await?;
                 resolved_roots.insert(root.clone(), evidence.clone());
                 evidence
             };
@@ -1243,69 +1537,6 @@ async fn index_check(
         }
         _ => write(),
     })
-}
-
-/// Save a replacement the cache only knows as part of its root's bundle.
-///
-/// The index stores no readable content, only ids. A bundle-only replacement is
-/// written under the root's id, the same key as the original text, so nothing
-/// durable says which of the two the index holds. Once the replacement is a
-/// cached event of its own, the SDK keys its document by its id.
-async fn persist_bundled_replacement(
-    room: &matrix_sdk::Room,
-    room_cache: &RoomEventCache,
-    root: &EventId,
-    current: &EventId,
-) -> Result<(), MatrixSearchError> {
-    let find = |id| async move {
-        room_cache
-            .find_event(id)
-            .await
-            .map_err(|_| MatrixSearchError::Internal)
-    };
-    if find(current).await?.is_some() {
-        return Ok(());
-    }
-    let Some(replacement) = find(root)
-        .await?
-        .and_then(|root| root.bundled_replacement())
-        .filter(|replacement| replacement.event_id() == Some(current))
-    else {
-        return Ok(());
-    };
-    let client = room.client();
-    let state = client
-        .event_cache_store()
-        .lock()
-        .await
-        .map_err(|_| MatrixSearchError::Internal)?;
-    let store = match state {
-        EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => store,
-    };
-    store
-        .save_event(room.room_id(), *replacement)
-        .await
-        .map_err(|_| MatrixSearchError::Internal)
-}
-
-async fn bundled_replacement_is_redacted(
-    room_cache: &RoomEventCache,
-    root: &EventId,
-) -> Result<bool, MatrixSearchError> {
-    let Some(id) = room_cache
-        .find_event(root)
-        .await
-        .map_err(|_| MatrixSearchError::Internal)?
-        .and_then(|root| root.bundled_replacement())
-        .and_then(|replacement| replacement.event_id().map(ToOwned::to_owned))
-    else {
-        return Ok(false);
-    };
-    let redacted = room_cache
-        .redacted_event_ids(std::slice::from_ref(&id))
-        .await
-        .map_err(|_| MatrixSearchError::Internal)?;
-    Ok(redacted.contains(&id))
 }
 
 #[cfg(test)]
@@ -1316,6 +1547,9 @@ mod membership_tests;
 
 #[cfg(test)]
 mod membership_bench;
+
+#[cfg(test)]
+mod budget_tests;
 
 #[cfg(test)]
 mod tests {
