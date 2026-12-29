@@ -328,7 +328,7 @@ impl KoushiApp {
             None => false,
         };
         if stale {
-            self.panel = None;
+            self.clear_panel(cx);
         } else if self.panel.is_some() {
             self.panel_beside = (
                 state.navigation.active_room_id.clone(),
@@ -533,7 +533,7 @@ impl KoushiApp {
         if matches!(self.main_view, MainView::Invites(_)) {
             return self.show_room_view(cx);
         }
-        self.panel = None;
+        self.clear_panel(cx);
         let view = cx.new(|cx| crate::invites_view::InvitesView::new(self.store.clone(), cx));
         cx.subscribe(&view, |this, _, _: &Close, cx| this.show_room_view(cx))
             .detach();
@@ -557,7 +557,7 @@ impl KoushiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.panel = None;
+        self.clear_panel(cx);
         let view = crate::explore::view(self.store.clone(), address_first, window, cx);
         cx.subscribe(&view, |this, _, _: &Close, cx| this.show_room_view(cx))
             .detach();
@@ -571,7 +571,7 @@ impl KoushiApp {
         if matches!(self.main_view, MainView::Activity(_)) {
             return self.show_room_view(cx);
         }
-        self.panel = None;
+        self.clear_panel(cx);
         let view = cx.new(|cx| ActivityView::new(self.store.clone(), window, cx));
         cx.subscribe(&view, |this, _, _: &Close, cx| this.show_room_view(cx))
             .detach();
@@ -584,7 +584,7 @@ impl KoushiApp {
     /// Saved messages live in the right panel, as shipped.
     pub(crate) fn toggle_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saved_open() {
-            self.panel = None;
+            self.clear_panel(cx);
             cx.notify();
             return;
         }
@@ -814,12 +814,49 @@ impl KoushiApp {
             .send(|request_id| CoreCommand::App(AppCommand::CloseThread { request_id }));
     }
 
+    fn clear_panel(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, view)) = self.panel.take()
+            && let Ok(info) = view.downcast::<crate::panels::room_info::RoomInfoPanel>()
+        {
+            info.update(cx, |info, cx| info.close_invite_workflow(cx));
+        }
+    }
+
     /// A panel and a thread share the column; the later one wins.
     pub fn open_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         if self.thread_shown(cx) {
             self.close_thread(cx);
         }
-        let view = panel.build(self.store.clone(), window, cx);
+        // Re-opening Room Info for the same room keeps the existing panel and
+        // any in-progress invite workflow attached to it.
+        if matches!(panel, Panel::RoomInfo { .. })
+            && self.panel.as_ref().is_some_and(|(open, _)| *open == panel)
+        {
+            self.panel_pending = self.thread_shown(cx);
+            let shown = &self.store.read(cx).state().navigation;
+            self.panel_beside = (shown.active_room_id.clone(), shown.active_space_id.clone());
+            window.blur(cx);
+            cx.notify();
+            return;
+        }
+        let keep_invite = match (&self.panel, &panel) {
+            (Some((Panel::RoomInfo { room_id: open }, _)), Panel::Invite { room_id: next })
+                if open == next =>
+            {
+                crate::panels::room_info::has_return_to_invite(self.store.read(cx).state(), open)
+            }
+            _ => false,
+        };
+        if let Some((_, old_view)) = self.panel.take()
+            && let Ok(info) = old_view.downcast::<crate::panels::room_info::RoomInfoPanel>()
+        {
+            if keep_invite {
+                info.update(cx, |info, _| info.keep_invite_workflow());
+            } else {
+                info.update(cx, |info, cx| info.close_invite_workflow(cx));
+            }
+        }
+        let view = panel.build_with_invite_resume(self.store.clone(), keep_invite, window, cx);
         self.panel_pending = self.thread_shown(cx);
         let shown = &self.store.read(cx).state().navigation;
         self.panel_beside = (shown.active_room_id.clone(), shown.active_space_id.clone());
@@ -830,7 +867,7 @@ impl KoushiApp {
     }
 
     pub fn close_panel(&mut self, cx: &mut Context<Self>) {
-        self.panel = None;
+        self.clear_panel(cx);
         cx.notify();
     }
 

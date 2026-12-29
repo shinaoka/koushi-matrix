@@ -27,6 +27,8 @@ pub struct Store {
     state: Arc<AppState>,
     /// What the user was doing, for requests whose failure should be shown.
     watched: HashMap<RequestId, SharedString>,
+    #[cfg(feature = "local-qa")]
+    dispatched: Vec<String>,
     _pump: Task<()>,
 }
 
@@ -56,6 +58,8 @@ impl Store {
             bridge,
             state,
             watched: HashMap::new(),
+            #[cfg(feature = "local-qa")]
+            dispatched: Vec::new(),
             _pump: pump,
         }
     }
@@ -81,6 +85,21 @@ impl Store {
         self.watched
             .values()
             .any(|watched| watched.as_ref() == action)
+    }
+
+    #[cfg(feature = "local-qa")]
+    pub fn record_command(&mut self, command: String) {
+        self.dispatched.push(command);
+    }
+
+    #[cfg(feature = "local-qa")]
+    pub fn dispatched_commands(&self) -> &[String] {
+        &self.dispatched
+    }
+
+    #[cfg(feature = "local-qa")]
+    pub fn clear_dispatched_commands(&mut self) {
+        self.dispatched.clear();
     }
 
     pub fn shutdown(&mut self) {

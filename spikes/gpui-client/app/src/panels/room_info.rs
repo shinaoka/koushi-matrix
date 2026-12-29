@@ -349,7 +349,7 @@ pub struct RoomInfoPanel {
     invite_error: Option<SharedString>,
     copied_share_link: Option<String>,
     rotation: Rotation,
-    returning_to_invite: bool,
+    invite_workflow_settled: bool,
     /// Who may join and read as Core last had it: a draft made against
     /// anything else is given up.
     confirmed: Option<Confirmed>,
@@ -451,9 +451,10 @@ impl RoomInfoPanel {
             }
         });
         let release = cx.on_release(|this, cx| {
-            if !this.returning_to_invite
+            if !this.invite_workflow_settled
                 && has_return_to_invite(this.store.read(cx).state(), &this.room_id)
             {
+                this.invite_workflow_settled = true;
                 dispatch(&this.store, cx, "close the invitation", |request_id| {
                     CoreCommand::App(AppCommand::CloseInviteWorkflow { request_id })
                 });
@@ -478,7 +479,7 @@ impl RoomInfoPanel {
             invite_error: None,
             copied_share_link: None,
             rotation: Rotation::Idle,
-            returning_to_invite: false,
+            invite_workflow_settled: false,
             confirmed,
             _subscriptions: [observe, typing, answers, release]
                 .into_iter()
@@ -487,8 +488,28 @@ impl RoomInfoPanel {
         }
     }
 
+    /// Keeps an active invite workflow for this room open when this panel is
+    /// replaced by same-room Invite or closed by Return to invite.
+    pub(crate) fn keep_invite_workflow(&mut self) {
+        self.invite_workflow_settled = true;
+    }
+
+    /// Ends an active invite workflow for this room immediately, before
+    /// another panel or dialog opens, so `CloseInviteWorkflow` is queued ahead
+    /// of any later `OpenInviteWorkflow`.
+    pub(crate) fn close_invite_workflow(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.invite_workflow_settled, true) {
+            return;
+        }
+        if has_return_to_invite(self.store.read(cx).state(), &self.room_id) {
+            dispatch(&self.store, cx, "close the invitation", |request_id| {
+                CoreCommand::App(AppCommand::CloseInviteWorkflow { request_id })
+            });
+        }
+    }
+
     fn return_to_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.returning_to_invite = true;
+        self.keep_invite_workflow();
         let room_id = self.room_id.clone();
         dispatch(&self.store, cx, "load the room details", |request_id| {
             CoreCommand::Room(RoomCommand::LoadRoomSettings {
@@ -497,7 +518,7 @@ impl RoomInfoPanel {
             })
         });
         super::close(cx);
-        super::people::open_invite(self.store.clone(), self.room_id.clone(), window, cx);
+        super::people::open_invite_resuming(self.store.clone(), self.room_id.clone(), window, cx);
     }
 
     fn invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {

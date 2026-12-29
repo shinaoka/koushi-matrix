@@ -945,3 +945,44 @@ fn room_info_renders_confirmed_outcome_and_specific_save_errors(cx: &mut TestApp
         }
     }
 }
+
+struct Swappable(Option<Entity<RoomInfoPanel>>);
+
+impl Render for Swappable {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut root = div().w(px(480.)).h(px(600.));
+        if let Some(panel) = &self.0 {
+            root = root.child(panel.clone());
+        }
+        root
+    }
+}
+
+#[gpui::test]
+fn room_info_release_hook_closes_active_invite_workflow(cx: &mut TestAppContext) {
+    let mut state = restricted_room(None);
+    state.invite_workflow.query.room_id = Some(ROOM.into());
+    let store = store_with_tag(state, "release-hook", cx);
+    let mut host = None;
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| RoomInfoPanel::new(store.clone(), ROOM.into(), window, cx));
+        let swappable = cx.new(|_| Swappable(Some(view)));
+        host = Some(swappable.clone());
+        Root::new(swappable, window, cx)
+    });
+    settle(vcx);
+    store.update(vcx, |store, _| store.clear_dispatched_commands());
+
+    // Dropping the standalone RoomInfoPanel triggers its on_release hook and closes the invite workflow.
+    host.unwrap().update(vcx, |swappable, cx| {
+        swappable.0 = None;
+        cx.notify();
+    });
+    settle(vcx);
+
+    let cmds = store.read_with(vcx, |store, _| store.dispatched_commands().to_vec());
+    assert!(
+        cmds.iter().any(|cmd| cmd.contains("CloseInviteWorkflow")),
+        "dropping RoomInfoPanel without returning must dispatch CloseInviteWorkflow: {cmds:?}"
+    );
+}

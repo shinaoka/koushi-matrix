@@ -184,6 +184,16 @@ impl Panel {
     }
 
     pub fn build(&self, store: Entity<Store>, window: &mut Window, cx: &mut App) -> AnyView {
+        self.build_with_invite_resume(store, false, window, cx)
+    }
+
+    pub(crate) fn build_with_invite_resume(
+        &self,
+        store: Entity<Store>,
+        resume_invite: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyView {
         match self {
             Panel::RoomInfo { room_id }
                 if space_info::space_of(store.read(cx).state(), room_id).is_some() =>
@@ -212,7 +222,7 @@ impl Panel {
                 if invite {
                     let (store, room_id) = (store.clone(), room_id.clone());
                     window.defer(cx, move |window, cx| {
-                        people::open_invite(store, room_id, window, cx)
+                        people::open_invite_with_resume(store, room_id, resume_invite, window, cx)
                     });
                 }
                 cx.new(|cx| people::PeoplePanel::new(store, room_id.clone(), window, cx))

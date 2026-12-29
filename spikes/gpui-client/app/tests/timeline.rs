@@ -784,4 +784,49 @@ fn message_alias_dialog_renders_title_and_original_name_for_set_and_edit(cx: &mu
     vcx.executor().advance_clock(Duration::from_secs(1));
     h.settle(vcx);
     assert!(vcx.update(|window, _| window.try_find("alias-done").is_none()));
+
+    // Submitting a new alias via Done trims whitespace and dispatches SetLocalUserAlias(Some(...)).
+    h.store
+        .update(vcx, |store, _| store.clear_dispatched_commands());
+    vcx.update(|window, cx| open_alias(h.store.clone(), plain.clone(), window, cx));
+    h.settle(vcx);
+    vcx.simulate_input("  Team Lead  ");
+    h.settle(vcx);
+    vcx.update(|window, cx| window.click("alias-done", cx));
+    vcx.executor().advance_clock(Duration::from_secs(1));
+    h.settle(vcx);
+    assert!(vcx.update(|window, _| window.try_find("alias-done").is_none()));
+    let cmds = h
+        .store
+        .read_with(vcx, |store, _| store.dispatched_commands().to_vec());
+    assert!(
+        cmds.iter().any(|cmd| cmd.contains("SetLocalUserAlias")
+            && cmd.contains("@member:example.invalid")
+            && cmd.contains("Some(\"Team Lead\")")),
+        "expected SetLocalUserAlias with trimmed alias, got {cmds:?}"
+    );
+
+    // Clearing an existing alias (empty / whitespace-only) via Done dispatches SetLocalUserAlias(None).
+    h.store
+        .update(vcx, |store, _| store.clear_dispatched_commands());
+    vcx.update(|window, cx| open_alias(h.store.clone(), aliased.clone(), window, cx));
+    h.settle(vcx);
+    for _ in 0..12 {
+        vcx.simulate_keystrokes("backspace");
+    }
+    vcx.simulate_input("   ");
+    h.settle(vcx);
+    vcx.update(|window, cx| window.click("alias-done", cx));
+    vcx.executor().advance_clock(Duration::from_secs(1));
+    h.settle(vcx);
+    assert!(vcx.update(|window, _| window.try_find("alias-done").is_none()));
+    let cmds = h
+        .store
+        .read_with(vcx, |store, _| store.dispatched_commands().to_vec());
+    assert!(
+        cmds.iter().any(|cmd| cmd.contains("SetLocalUserAlias")
+            && cmd.contains("@member:example.invalid")
+            && cmd.contains("alias: None")),
+        "expected SetLocalUserAlias with alias: None, got {cmds:?}"
+    );
 }

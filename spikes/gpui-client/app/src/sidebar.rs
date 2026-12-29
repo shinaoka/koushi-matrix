@@ -90,7 +90,20 @@ pub fn dispatch(
     build: impl FnOnce(RequestId) -> CoreCommand,
 ) {
     store.update(cx, |store, _| {
-        let request = store.bridge().send(build);
+        #[cfg(feature = "local-qa")]
+        let mut recorded = None;
+        let request = store.bridge().send(|request_id| {
+            let command = build(request_id);
+            #[cfg(feature = "local-qa")]
+            {
+                recorded = Some(format!("{command:?}"));
+            }
+            command
+        });
+        #[cfg(feature = "local-qa")]
+        if let Some(command) = recorded {
+            store.record_command(command);
+        }
         store.watch(request, action);
     });
 }
