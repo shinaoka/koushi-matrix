@@ -10,8 +10,9 @@ mod sign_in;
 use std::time::Duration;
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
         alert::Alert,
         button::{Button, ButtonVariants as _},
         h_flex,
@@ -29,10 +30,11 @@ use koushi_gpui_bridge::{
         AccountCommand, CoreCommand, CoreFailure, RequestId, command::KeptRecoveryKeyOperation,
     },
     state::{
-        AppState, AuthSecret, KeptRecoveryKeyState, SecureBackupGateState, SecureBackupSetupState,
-        SessionLockReason, SessionState, SlidingSyncCapabilityFailureKind, SoftLogoutReauthState,
-        VerificationAccountKind, VerificationCancelReason, VerificationGateFailureKind,
-        VerificationGateRejectReason, VerificationMethod, VerificationMethodCapability,
+        AppState, AuthSecret, KeptRecoveryKeyState, KeyUploadHealth, SecureBackupGateState,
+        SecureBackupSetupState, SessionLockReason, SessionState, SlidingSyncCapabilityFailureKind,
+        SoftLogoutReauthState, VerificationAccountKind, VerificationCancelReason,
+        VerificationGateFailureKind, VerificationGateRejectReason, VerificationMethod,
+        VerificationMethodCapability,
     },
 };
 
@@ -491,6 +493,95 @@ impl SessionView {
         cx.notify();
     }
 
+    /// Pre-flight warning before starting device-to-device verification.
+    fn confirm_verify_with_other_device(
+        &mut self,
+        has_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            let title = t("gate.deviceVerificationDialogTitle");
+            let prepare = t("gate.deviceVerificationDialogPrepare");
+            let copy = t("gate.deviceVerificationDialogCopy");
+            let use_key = this.clone();
+            let proceed = this.clone();
+            dialog
+                .title(title)
+                .w(px(440.))
+                .on_ok(|_, _, _| false)
+                .child(
+                    v_flex()
+                        .id("device-verification-confirm")
+                        .test_support()
+                        .gap_3()
+                        .child(
+                            div()
+                                .id("device-verification-dialog-prepare")
+                                .text_sm()
+                                .child(prepare.clone())
+                                .test_text(prepare),
+                        )
+                        .child(
+                            div()
+                                .id("device-verification-dialog-copy")
+                                .text_sm()
+                                .text_color(muted)
+                                .child(copy.clone())
+                                .test_text(copy),
+                        )
+                        .child(
+                            v_flex()
+                                .gap_2()
+                                .pt_1()
+                                .when(has_key, |actions| {
+                                    let use_key = use_key.clone();
+                                    actions.child(
+                                        Button::new("device-verification-use-key")
+                                            .primary()
+                                            .w_full()
+                                            .label(t("gate.useRecoveryKey"))
+                                            .on_click(move |_, window, cx| {
+                                                crate::ui::close_dialog(window, cx);
+                                                let _ = use_key.update(cx, |this, cx| {
+                                                    this.secret.update(cx, |input, cx| {
+                                                        input.focus(window, cx)
+                                                    });
+                                                });
+                                            }),
+                                    )
+                                })
+                                .child(
+                                    Button::new("try-device-verification-anyway")
+                                        .outline()
+                                        .w_full()
+                                        .label(t("gate.tryDeviceVerificationAnyway"))
+                                        .on_click(move |_, window, cx| {
+                                            crate::ui::close_dialog(window, cx);
+                                            let _ = proceed.update(cx, |this, cx| {
+                                                let state = this.state(cx);
+                                                if this.screen_now(&state) == Screen::Verify {
+                                                    this.verify_with_other_device(cx);
+                                                }
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    Button::new("device-verification-cancel")
+                                        .ghost()
+                                        .w_full()
+                                        .label(t("action.cancel"))
+                                        .on_click(|_, window, cx| {
+                                            crate::ui::close_dialog(window, cx);
+                                        }),
+                                ),
+                        ),
+                )
+        });
+    }
+
     /// Asks another signed-in session of this account to verify this one.
     fn verify_with_other_device(&mut self, cx: &mut Context<Self>) {
         self.attempt = Attempt::Device;
@@ -776,6 +867,52 @@ fn heading(
         })
 }
 
+fn duplicate_one_time_key_alert(cx: &App) -> impl IntoElement {
+    let title = t("gate.duplicateOneTimeKeyTitle");
+    let copy = t("gate.duplicateOneTimeKeyCopy");
+    let warning = cx.theme().warning;
+    h_flex()
+        .id("duplicate-one-time-key")
+        .role(Role::Alert)
+        .test_support()
+        .w_full()
+        .items_start()
+        .gap_3()
+        .px_4()
+        .py(px(10.))
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(warning.opacity(0.3))
+        .bg(warning.opacity(0.06))
+        .text_color(warning)
+        .text_sm()
+        .child(
+            div()
+                .mt(px(3.))
+                .flex_none()
+                .child(Icon::new(IconName::TriangleAlert)),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    div()
+                        .id("duplicate-one-time-key-title")
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title.clone())
+                        .test_text(title),
+                )
+                .child(
+                    div()
+                        .id("duplicate-one-time-key-copy")
+                        .child(copy.clone())
+                        .test_text(copy),
+                ),
+        )
+}
+
 impl Render for SessionView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state(cx);
@@ -783,6 +920,16 @@ impl Render for SessionView {
         let busy = self.busy(&state);
         let error = self.error.clone().or_else(|| self.state_error(&state));
         let muted = cx.theme().muted_foreground;
+        let show_duplicate_otk = state.e2ee_trust.key_upload
+            == KeyUploadHealth::DuplicateOneTimeKey
+            && matches!(
+                state.session,
+                SessionState::AwaitingVerification { .. }
+                    | SessionState::Verifying {
+                        method: VerificationMethod::ExistingDeviceSas,
+                        ..
+                    }
+            );
         let head = |title: SharedString, subtitle: SharedString| {
             heading(title, subtitle, error.clone(), muted)
         };
@@ -796,12 +943,15 @@ impl Render for SessionView {
             .border_color(cx.theme().border)
             .bg(cx.theme().popover)
             .text_color(cx.theme().popover_foreground);
-        let other_device = |cx: &mut Context<Self>| {
+        let other_device = |has_key: bool, cx: &mut Context<Self>| {
             Button::new("verify-other-device")
                 .outline()
                 .w_full()
                 .label(t("gate.otherDevice"))
-                .on_click(cx.listener(|this, _, _, cx| this.verify_with_other_device(cx)))
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.confirm_verify_with_other_device(has_key, window, cx)
+                }))
         };
         card = match screen {
             Screen::SignIn => {
@@ -840,6 +990,9 @@ impl Render for SessionView {
                 };
                 let muted_color = cx.theme().muted_foreground;
                 card.child(head(t("gate.title"), t("people.security.verifyCompare")))
+                    .when(show_duplicate_otk, |card| {
+                        card.child(duplicate_one_time_key_alert(cx))
+                    })
                     .child(h_flex().flex_wrap().gap_3().justify_center().children(
                         emojis.into_iter().enumerate().map(|(i, e)| {
                             v_flex()
@@ -877,6 +1030,9 @@ impl Render for SessionView {
             }
             Screen::Setup => card
                 .child(head(t("gate.newKeyTitle"), t("gate.newKeyCopy")))
+                .when(show_duplicate_otk, |card| {
+                    card.child(duplicate_one_time_key_alert(cx))
+                })
                 .when(
                     !self.started_over
                         && state.secure_backup_gate
@@ -907,6 +1063,41 @@ impl Render for SessionView {
                             })),
                     )
                 })
+                .when(
+                    matches!(state.session, SessionState::Ready(_))
+                        && state.secure_backup_gate == SecureBackupGateState::SetupRequired,
+                    |card| {
+                        let copy = t("gate.migrateOfferCopy");
+                        card.child(
+                            v_flex()
+                                .id("migrate-offer")
+                                .test_support()
+                                .gap_2()
+                                .pt_3()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .child(
+                                    crate::ui::muted(copy.clone(), cx)
+                                        .id("migrate-offer-copy")
+                                        .test_text(copy),
+                                )
+                                .child(
+                                    Button::new("migrate-from-element")
+                                        .outline()
+                                        .w_full()
+                                        .label(t("gate.migrateOffer"))
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            crate::settings::migration::open(
+                                                this.store.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                ),
+                        )
+                    },
+                )
                 .child(self.sign_out_button(cx)),
             Screen::Reveal => card
                 .child(head(
@@ -936,6 +1127,9 @@ impl Render for SessionView {
                         "gate.noKeyOnAccount"
                     }),
                 ))
+                .when(show_duplicate_otk, |card| {
+                    card.child(duplicate_one_time_key_alert(cx))
+                })
                 .when(has_key && kept, |card| {
                     card.child(
                         Button::new("use-kept-key")
@@ -984,7 +1178,7 @@ impl Render for SessionView {
                 } else {
                     no_key.primary()
                 })
-                .when(has_device, |card| card.child(other_device(cx)))
+                .when(has_device, |card| card.child(other_device(has_key, cx)))
                 .child(self.sign_out_button(cx))
             }
             Screen::OtherDevice => {
@@ -996,6 +1190,9 @@ impl Render for SessionView {
                     t("gate.deviceWaitTitle"),
                     t("gate.deviceVerificationWaiting"),
                 ))
+                .when(show_duplicate_otk, |card| {
+                    card.child(duplicate_one_time_key_alert(cx))
+                })
                 .child(Spinner::new().small())
                 .child(if self.device_is_slow {
                     instead.primary()
@@ -1008,6 +1205,9 @@ impl Render for SessionView {
                     t("gate.deviceMismatchTitle"),
                     t("gate.deviceMismatchCopy"),
                 ))
+                .when(show_duplicate_otk, |card| {
+                    card.child(duplicate_one_time_key_alert(cx))
+                })
                 .child(
                     Button::new("use-key")
                         .primary()
@@ -1050,8 +1250,36 @@ impl Render for SessionView {
                     state.session_lock_reason,
                     Some(SessionLockReason::UnknownToken { soft_logout: true })
                 );
+                let account = match &state.session {
+                    SessionState::Locked(info) => Some(info.user_id.clone()),
+                    _ => None,
+                };
+                let summary = account.map(|user_id| {
+                    let label = t("settings.matrixAccount");
+                    v_flex()
+                        .id("locked-account")
+                        .test_support()
+                        .text_sm()
+                        .child(
+                            div()
+                                .id("locked-account-label")
+                                .text_xs()
+                                .text_color(muted)
+                                .child(label.clone())
+                                .test_text(label),
+                        )
+                        .child(
+                            div()
+                                .id("locked-account-user")
+                                .min_w_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(user_id.clone())
+                                .test_text(user_id),
+                        )
+                });
                 if soft {
                     card.child(head(t("auth.sessionLocked"), t("gate.locked")))
+                        .children(summary)
                         .child(Self::field_of(
                             t("auth.password"),
                             &self.reauth,
@@ -1063,6 +1291,7 @@ impl Render for SessionView {
                         .child(self.sign_out_button(cx))
                 } else {
                     card.child(head(t("gate.sessionExpired"), t("gate.sessionExpiredCopy")))
+                        .children(summary)
                         .children(self.browser_part(&state, busy, cx))
                         .child(self.sign_out_button(cx))
                 }
@@ -1143,5 +1372,29 @@ impl Render for SessionView {
                             .child(card),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    const GATE_AREA2_IDS: [&str; 9] = [
+        "gate.deviceVerificationDialogTitle",
+        "gate.deviceVerificationDialogPrepare",
+        "gate.deviceVerificationDialogCopy",
+        "gate.tryDeviceVerificationAnyway",
+        "gate.duplicateOneTimeKeyTitle",
+        "gate.duplicateOneTimeKeyCopy",
+        "gate.migrateOffer",
+        "gate.migrateOfferCopy",
+        "settings.matrixAccount",
+    ];
+
+    #[test]
+    fn gate_warning_and_locked_summary_texts_are_in_every_catalogue() {
+        for id in GATE_AREA2_IDS {
+            crate::i18n::assert_in_every_catalogue(id);
+        }
     }
 }
