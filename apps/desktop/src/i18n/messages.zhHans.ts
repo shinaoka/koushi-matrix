@@ -1276,6 +1276,7 @@ export const zhHans: Catalog = {
   "settings.notificationDeliveryResultTransport": "无法连接到该服务。",
   "settings.notificationsOs": "系统通知",
   "settings.notificationsOsDescription": "由操作系统在此设备上显示的提醒。",
+  "settings.notificationsOsUnsupported": "横幅、声音和徽章在此平台上暂不可用。",
   "settings.notificationsHomeserver": "主服务器通知",
   "settings.notificationHomeserverSource": "这些通知由你的主服务器发送，并适用于该账号的所有设备。",
   "settings.notificationDeliveryKeywordsHint": "关键词保存在你的主服务器上，并与你的其他客户端共享。匹配关键词的消息会作为提及送达，因此只要此开关或“提及和回复”之一开启，就会发送。",

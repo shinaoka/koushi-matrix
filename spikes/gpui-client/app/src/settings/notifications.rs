@@ -40,9 +40,13 @@ const TABS: [(Tab, &str, &str); 3] = [
     ),
 ];
 
+const OS_NOTIFICATIONS_SUPPORTED: bool =
+    cfg!(any(target_os = "macos", target_os = "linux", windows));
+
 pub struct NotificationsPage {
     store: Entity<Store>,
     tab: Tab,
+    os_notifications_supported: bool,
     delivery: Entity<DeliveryPage>,
     homeserver: Entity<HomeserverPage>,
     _observe_permission: Option<Subscription>,
@@ -57,12 +61,18 @@ impl NotificationsPage {
         Self {
             store,
             tab: Tab::Os,
+            os_notifications_supported: OS_NOTIFICATIONS_SUPPORTED,
             delivery,
             homeserver,
             _observe_permission: crate::accounts::tabs(cx)
                 .map(|tabs| cx.observe(&tabs, |_, _, cx| cx.notify())),
             _observe: observe,
         }
+    }
+
+    pub fn set_os_notifications_supported(&mut self, supported: bool, cx: &mut Context<Self>) {
+        self.os_notifications_supported = supported;
+        cx.notify();
     }
 
     /// Opening the page re-reads the account's server-owned settings, so a
@@ -171,7 +181,6 @@ impl Render for NotificationsPage {
                 cx,
             )
         };
-        let supported = cfg!(any(target_os = "macos", target_os = "linux", windows));
         let os = ui::section(t("settings.notificationsOs"), cx)
             .child(crate::ui::muted(
                 t("settings.notificationsOsDescription"),
@@ -184,12 +193,9 @@ impl Render for NotificationsPage {
                 ))
             })
             .children(Self::permission_action(permission).map(|button| button.self_start()))
-            // No catalogue id exists for this notice (reported).
-            .when(!supported, |this| {
+            .when(!self.os_notifications_supported, |this| {
                 this.child(crate::ui::muted(
-                    SharedString::from(
-                        "Banners, sounds and the badge are not available on this platform yet.",
-                    ),
+                    t("settings.notificationsOsUnsupported"),
                     cx,
                 ))
             })
@@ -233,5 +239,13 @@ impl Render for NotificationsPage {
                 Tab::Device => self.delivery.clone().into_any_element(),
                 Tab::Homeserver => self.homeserver.clone().into_any_element(),
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[core::prelude::v1::test]
+    fn unsupported_platform_notice_exists_in_every_catalogue() {
+        crate::i18n::assert_in_every_catalogue("settings.notificationsOsUnsupported");
     }
 }
