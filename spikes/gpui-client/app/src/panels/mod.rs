@@ -11,7 +11,7 @@ pub mod activity;
 pub mod document;
 mod files;
 mod lists;
-mod member;
+pub mod member;
 mod people;
 pub mod room_info;
 pub mod saved;

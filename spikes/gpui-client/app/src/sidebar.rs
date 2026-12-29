@@ -69,7 +69,7 @@ pub enum SidebarEvent {
 
 /// The connection status with its reason; a reason Core does not name is left
 /// out, since it may carry server text.
-fn sync_text(plain: &str, with_reason: &str, reason: &str) -> SharedString {
+pub(crate) fn sync_text(plain: &str, with_reason: &str, reason: &str) -> SharedString {
     let id = match reason {
         "network_offline" => "sync.reasonNetworkOffline",
         "network_error" => "sync.reasonNetworkError",

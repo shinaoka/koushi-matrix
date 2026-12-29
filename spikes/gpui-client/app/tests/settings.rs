@@ -495,3 +495,453 @@ fn the_encryption_page_shows_secure_backup_gate_status_and_failure_details(
         assert!(painted(&shown, id), "{id}: {shown:?}");
     }
 }
+
+#[gpui::test]
+fn the_sessions_page_renders_not_checked_server_hint_backup_not_ready_and_runtime_warnings(
+    cx: &mut TestAppContext,
+) {
+    use koushi_gpui_bridge::state::{
+        AccountManagementUrl, CurrentDeviceTrustState, CurrentSessionBackupState,
+        CurrentSessionStatusDetails, CurrentSessionStatusFailureKind, CurrentSessionStatusState,
+        CurrentSessionSyncState, OwnIdentityVerification,
+    };
+
+    let mut state = AppState::default();
+    state.session = SessionState::Ready(SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@member:example.invalid".into(),
+        device_id: "DEVICE".into(),
+        authentication_method: SessionAuthenticationMethod::OAuth,
+    });
+    state.account_management_url = Some(AccountManagementUrl::from_validated(
+        "https://account.example.invalid/devices".into(),
+    ));
+    state.secure_backup_gate = SecureBackupGateState::BlockedFailed {
+        failure: SecureBackupGateFailureKind::Timeout,
+        detail: None,
+    };
+    state.current_session_status = CurrentSessionStatusState::Failed {
+        request_id: 3,
+        kind: CurrentSessionStatusFailureKind::TimedOut,
+        checked_at_ms: 0,
+        last_known_details: Some(CurrentSessionStatusDetails {
+            device_display_name: None,
+            device_id: "DEVICE".into(),
+            authentication_method: SessionAuthenticationMethod::OAuth,
+            verification: CurrentDeviceTrustState::Verified,
+            is_cross_signed_by_owner: true,
+            own_identity_verification: OwnIdentityVerification::Verified,
+            key_backup: CurrentSessionBackupState::Ready,
+            sync_state: CurrentSessionSyncState::Running,
+            checked_at_ms: 0,
+        }),
+        consecutive_failures: 1,
+    };
+
+    let (_store, cx) = open(cx, "sessions-area3", state, Page::Sessions);
+    assert!(exists(cx, "session-runtime-warnings"));
+    let shown: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    for id in [
+        "ownSessions.notChecked",
+        "ownSessions.signOutHint",
+        "sessionStatus.backupNotReady",
+        "sessionStatus.runtimeWarnings",
+        "sessionStatus.runtimeAlertSecureBackup",
+        "sessionStatus.connectionUnavailable",
+    ] {
+        assert!(painted(&shown, id), "{id}: {shown:?}");
+    }
+    assert!(!painted(&shown, "ownSessions.none"), "{shown:?}");
+    assert!(!painted(&shown, "sessionStatus.backupReady"), "{shown:?}");
+}
+
+#[gpui::test]
+fn a_healthy_session_with_checking_backup_gate_shows_no_warning_or_not_ready(
+    cx: &mut TestAppContext,
+) {
+    use koushi_gpui_bridge::state::{
+        CurrentDeviceTrustState, CurrentSessionBackupState, CurrentSessionStatusDetails,
+        CurrentSessionStatusState, CurrentSessionSyncState, OwnIdentityVerification,
+    };
+
+    let mut state = AppState::default();
+    state.session = SessionState::Ready(SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@member:example.invalid".into(),
+        device_id: "DEVICE".into(),
+        authentication_method: SessionAuthenticationMethod::Password,
+    });
+    state.secure_backup_gate = SecureBackupGateState::Checking;
+    state.current_session_status = CurrentSessionStatusState::Ready {
+        request_id: 1,
+        details: CurrentSessionStatusDetails {
+            device_display_name: None,
+            device_id: "DEVICE".into(),
+            authentication_method: SessionAuthenticationMethod::Password,
+            verification: CurrentDeviceTrustState::Verified,
+            is_cross_signed_by_owner: true,
+            own_identity_verification: OwnIdentityVerification::Verified,
+            key_backup: CurrentSessionBackupState::Ready,
+            sync_state: CurrentSessionSyncState::Running,
+            checked_at_ms: 0,
+        },
+    };
+
+    let (_store, cx) = open(cx, "checking-sessions", state.clone(), Page::Sessions);
+    assert!(!exists(cx, "session-runtime-warnings"));
+    let shown: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    assert!(painted(&shown, "sessionStatus.backupReady"), "{shown:?}");
+    assert!(
+        !painted(&shown, "sessionStatus.backupNotReady"),
+        "{shown:?}"
+    );
+    assert!(
+        !painted(&shown, "sessionStatus.runtimeWarnings"),
+        "{shown:?}"
+    );
+    assert!(
+        !painted(&shown, "sessionStatus.runtimeAlertSecureBackup"),
+        "{shown:?}"
+    );
+
+    let (_store, cx) = open(cx, "checking-encryption", state, Page::Encryption);
+    let shown: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    assert!(painted(&shown, "sessionStatus.backupReady"), "{shown:?}");
+    assert!(
+        !painted(&shown, "sessionStatus.backupNotReady"),
+        "{shown:?}"
+    );
+    assert!(
+        !painted(&shown, "settings.recoveryKeyGateBlocks"),
+        "{shown:?}"
+    );
+}
+
+fn next_bridge_failure(
+    rx: &mut futures::channel::mpsc::UnboundedReceiver<BridgeMsg>,
+    timeout: std::time::Duration,
+) -> Option<RequestId> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        while let Ok(msg) = rx.try_recv() {
+            if let BridgeMsg::Failed { request_id, .. } = msg {
+                return Some(request_id);
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[gpui::test]
+fn the_runtime_warning_backup_retry_button_disables_while_retrying(cx: &mut TestAppContext) {
+    let mut state = AppState::default();
+    state.session = SessionState::Ready(SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@member:example.invalid".into(),
+        device_id: "DEVICE".into(),
+        authentication_method: SessionAuthenticationMethod::Password,
+    });
+    state.secure_backup_gate = SecureBackupGateState::BlockedFailed {
+        failure: SecureBackupGateFailureKind::Timeout,
+        detail: None,
+    };
+
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let dir = std::env::temp_dir().join(format!(
+        "koushi-gpui-settings-retry-disabled-{}",
+        std::process::id()
+    ));
+    let (bridge, mut bridge_rx) = Bridge::start(dir).unwrap();
+    let (tx, msgs) = futures::channel::mpsc::unbounded();
+    tx.unbounded_send(BridgeMsg::State(Arc::new(state)))
+        .unwrap();
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let view =
+            cx.new(|cx| koushi_gpui_client::settings::SessionsPage::new(store.clone(), window, cx));
+        Root::new(view, window, cx)
+    });
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(1600.)));
+    settle(cx);
+
+    assert!(exists(cx, "runtime-alert-retry-secure-backup"));
+    cx.update(|window, cx| window.click("runtime-alert-retry-secure-backup", cx));
+    settle(cx);
+    let first = next_bridge_failure(&mut bridge_rx, std::time::Duration::from_secs(2))
+        .expect("first retry click dispatches RetrySecureBackupInspection");
+
+    // While the retry is still running, the button is disabled so a second
+    // click does not dispatch another inspection command.
+    cx.update(|window, cx| window.click("runtime-alert-retry-secure-backup", cx));
+    settle(cx);
+    assert_eq!(
+        next_bridge_failure(&mut bridge_rx, std::time::Duration::from_millis(150)),
+        None,
+        "second click while retrying must be ignored (first request was {first:?})"
+    );
+}
+
+#[gpui::test]
+fn the_sign_out_dialog_reveals_password_field_after_forbidden_on_no_password_session(
+    cx: &mut TestAppContext,
+) {
+    use koushi_gpui_bridge::state::{
+        AccountManagementOperation, AccountManagementState, AuthFailureKind, DeviceTrustLevel,
+        DeviceTrustSummary, OtherSessionsSignOutAuth, OtherSessionsSignOutCapability,
+    };
+
+    let mut state = AppState::default();
+    state.session = SessionState::Ready(SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@member:example.invalid".into(),
+        device_id: "CURRENT".into(),
+        authentication_method: SessionAuthenticationMethod::Sso,
+    });
+    state
+        .account_management_capabilities
+        .sign_out_other_sessions = OtherSessionsSignOutCapability::Enabled {
+        auth: OtherSessionsSignOutAuth::NoPassword,
+    };
+    state.e2ee_trust.devices = vec![
+        DeviceTrustSummary {
+            user_id: "@member:example.invalid".into(),
+            device_id: "CURRENT".into(),
+            trust_level: DeviceTrustLevel::Verified,
+            display_name: Some("This desktop".into()),
+            last_seen_ts: None,
+            is_current: true,
+        },
+        DeviceTrustSummary {
+            user_id: "@member:example.invalid".into(),
+            device_id: "OTHER1".into(),
+            trust_level: DeviceTrustLevel::Unverified,
+            display_name: Some("Old phone".into()),
+            last_seen_ts: None,
+            is_current: false,
+        },
+    ];
+
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let dir = std::env::temp_dir().join(format!(
+        "koushi-gpui-settings-signout-pwd-{}",
+        std::process::id()
+    ));
+    let (bridge, mut bridge_rx) = Bridge::start(dir).unwrap();
+    let (tx, msgs) = futures::channel::mpsc::unbounded();
+    tx.unbounded_send(BridgeMsg::State(Arc::new(state.clone())))
+        .unwrap();
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let view =
+            cx.new(|cx| koushi_gpui_client::settings::SessionsPage::new(store.clone(), window, cx));
+        Root::new(view, window, cx)
+    });
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(1600.)));
+    settle(cx);
+
+    cx.update(|window, cx| window.click(("sign-out-session", 0usize), cx));
+    settle(cx);
+    assert!(exists(cx, "sign-out-confirm"));
+    assert!(
+        !exists(cx, "sign-out-password-field"),
+        "password field must stay hidden before Forbidden"
+    );
+    let before: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    assert!(
+        painted(&before, "ownSessions.signOutNoPassword"),
+        "{before:?}"
+    );
+
+    // Submit the password-less sign-out request, then deliver the server's
+    // Forbidden challenge (#2634).
+    cx.update(|window, cx| window.click("sign-out-confirm", cx));
+    settle(cx);
+    let first_attempt = next_bridge_failure(&mut bridge_rx, std::time::Duration::from_secs(2))
+        .expect("initial password-less sign-out dispatches to Core");
+
+    state.account_management = AccountManagementState::Failed {
+        request_id: 10,
+        operation: AccountManagementOperation::SignOutOtherSessions,
+        kind: AuthFailureKind::Forbidden,
+    };
+    tx.unbounded_send(BridgeMsg::State(Arc::new(state.clone())))
+        .unwrap();
+    settle(cx);
+
+    assert!(
+        exists(cx, "sign-out-password-field"),
+        "password field must appear after Forbidden"
+    );
+    assert!(exists(cx, "sign-out-password-input"));
+    let shown: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    assert!(
+        painted(&shown, "ownSessions.signOutPasswordRequired"),
+        "{shown:?}"
+    );
+    assert!(painted(&shown, "ownSessions.signOutPassword"), "{shown:?}");
+    assert!(
+        !painted(&shown, "ownSessions.signOutNoPassword"),
+        "{shown:?}"
+    );
+    assert!(
+        !painted(&shown, "ownSessions.signOutWrongPassword"),
+        "{shown:?}"
+    );
+
+    // Clicking Confirm with an empty password must not submit a retry.
+    cx.update(|window, cx| window.click("sign-out-confirm", cx));
+    settle(cx);
+    assert_eq!(
+        next_bridge_failure(&mut bridge_rx, std::time::Duration::from_millis(150)),
+        None,
+        "empty password must not dispatch a retry"
+    );
+
+    // Typing a password enables Confirm and dispatches the retry carrying it.
+    cx.update(|window, cx| window.click("sign-out-password-input", cx));
+    settle(cx);
+    cx.simulate_input("synthetic-retry-password");
+    settle(cx);
+    cx.update(|window, cx| window.click("sign-out-confirm", cx));
+    settle(cx);
+    let retry_attempt = next_bridge_failure(&mut bridge_rx, std::time::Duration::from_secs(2))
+        .expect("retry with password dispatches to Core");
+    assert!(
+        retry_attempt.sequence > first_attempt.sequence,
+        "retry request id must advance past initial attempt"
+    );
+
+    // A second Forbidden now reports wrong password because the retry carried one.
+    state.account_management = AccountManagementState::Failed {
+        request_id: 11,
+        operation: AccountManagementOperation::SignOutOtherSessions,
+        kind: AuthFailureKind::Forbidden,
+    };
+    tx.unbounded_send(BridgeMsg::State(Arc::new(state)))
+        .unwrap();
+    settle(cx);
+    let after_retry: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    assert!(
+        painted(&after_retry, "ownSessions.signOutWrongPassword"),
+        "{after_retry:?}"
+    );
+    assert!(
+        !painted(&after_retry, "ownSessions.signOutPasswordRequired"),
+        "{after_retry:?}"
+    );
+}
+
+#[gpui::test]
+fn the_encryption_page_renders_backup_not_ready_gate_blocks_saved_key_and_unknown_reset_auth(
+    cx: &mut TestAppContext,
+) {
+    use koushi_gpui_bridge::state::{
+        CurrentDeviceTrustState, CurrentSessionBackupState, CurrentSessionStatusDetails,
+        CurrentSessionStatusState, CurrentSessionSyncState, IdentityResetAuthType,
+        IdentityResetState, OwnIdentityVerification, RecoveryKeyDeliveryState, RecoveryKeyMaterial,
+        SecureBackupSetupState,
+    };
+
+    let mut state = AppState::default();
+    state.session = SessionState::Ready(SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@member:example.invalid".into(),
+        device_id: "DEVICE".into(),
+        authentication_method: SessionAuthenticationMethod::Password,
+    });
+    state.current_session_status = CurrentSessionStatusState::Ready {
+        request_id: 1,
+        details: CurrentSessionStatusDetails {
+            device_display_name: None,
+            device_id: "DEVICE".into(),
+            authentication_method: SessionAuthenticationMethod::Password,
+            verification: CurrentDeviceTrustState::Verified,
+            is_cross_signed_by_owner: true,
+            own_identity_verification: OwnIdentityVerification::Verified,
+            key_backup: CurrentSessionBackupState::Ready,
+            sync_state: CurrentSessionSyncState::Running,
+            checked_at_ms: 0,
+        },
+    };
+    state.secure_backup_gate = SecureBackupGateState::BlockedFailed {
+        failure: SecureBackupGateFailureKind::ServerResponse,
+        detail: None,
+    };
+    state.e2ee_trust.identity_reset = IdentityResetState::AwaitingAuth {
+        request_id: 5,
+        auth_type: IdentityResetAuthType::Unknown,
+        approval_url: None,
+    };
+    let (_store, cx) = open(
+        cx,
+        "encryption-area3-blocked",
+        state.clone(),
+        Page::Encryption,
+    );
+    assert!(!exists(cx, "identity-reset-continue"));
+    assert!(exists(cx, "identity-reset-cancel"));
+    let shown: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    for id in [
+        "sessionStatus.backupNotReady",
+        "settings.recoveryKeyGateBlocks",
+        "trust.identityResetAuthUnknown",
+    ] {
+        assert!(painted(&shown, id), "{id}: {shown:?}");
+    }
+
+    state.e2ee_trust.key_management.secure_backup_setup =
+        SecureBackupSetupState::RecoveryKeyReady {
+            request_id: 9,
+            recovery_key: RecoveryKeyMaterial::new("synthetic-recovery-key"),
+            delivery: RecoveryKeyDeliveryState::Written,
+            confirmation_failed: false,
+        };
+    let (_store, cx) = open(cx, "encryption-area3-saved", state, Page::Encryption);
+    let shown: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    assert!(painted(&shown, "settings.recoveryKeySaved"), "{shown:?}");
+}
