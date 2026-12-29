@@ -183,6 +183,7 @@ pub(crate) fn render(
                 item,
                 &format!("{id}:name"),
                 div()
+                    .debug_selector(|| "row-sender".to_owned())
                     .min_w_0()
                     .truncate()
                     .text_size(px(16.))

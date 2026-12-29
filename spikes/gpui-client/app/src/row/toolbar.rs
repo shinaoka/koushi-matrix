@@ -31,11 +31,25 @@ fn menu_plan(item: &TimelineItem, env: &Env, cx: &App) -> actions::MenuPlan {
     plan
 }
 
+/// Where the row's action bar sits relative to its parent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// Default/comfortable rows, and compact rows without inline status:
+    /// floats at the top right of the row, half above it.
+    RowTopRight,
+    /// Compact rows with inline status (pin, reactions, or readers):
+    /// floats right below the header line inside the post-header stack so it
+    /// never overlaps inline status controls or steals clicks from them.
+    BelowHeader,
+    /// Notice lines have no floating bar: their controls sit inline after text.
+    InlineNotice,
+}
+
 pub fn render(
     item: &TimelineItem,
     id: &str,
     in_thread: bool,
-    notice: bool,
+    placement: Placement,
     ui: &Entity<RowUi>,
     env: &Env,
     cx: &App,
@@ -49,12 +63,14 @@ pub fn render(
             .ghost()
             .xsmall()
     };
-    // The shipped bar: top right of the row, half above it.
+    let notice = placement == Placement::InlineNotice;
+    // The shipped bar: top right of the row, half above it, or right below
+    // the header line on compact rows that show inline status.
     // A notice line has no bar: its few controls sit after the sentence.
-    let mut bar = if notice {
-        h_flex().gap(px(2.)).ml(px(8.)).self_center()
-    } else {
-        h_flex()
+    let mut bar = match placement {
+        Placement::InlineNotice => h_flex().gap(px(2.)).ml(px(8.)).self_center(),
+        Placement::RowTopRight => h_flex()
+            .debug_selector(|| "row-toolbar".to_owned())
             .absolute()
             .top(px(-10.))
             .right(px(8.))
@@ -64,7 +80,19 @@ pub fn render(
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
-            .shadow_sm()
+            .shadow_sm(),
+        Placement::BelowHeader => h_flex()
+            .debug_selector(|| "row-toolbar".to_owned())
+            .absolute()
+            .top(px(3.))
+            .right(px(-12.))
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .shadow_sm(),
     };
     let full = actions::plan(item, &env.room_id(), env.store.read(cx).state());
 

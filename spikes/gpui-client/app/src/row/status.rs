@@ -6,7 +6,10 @@ use std::{rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::{
     base::TestTextExt as _,
-    component::{ActiveTheme as _, h_flex, hover_card::HoverCard, tooltip::Tooltip, v_flex},
+    component::{
+        ActiveTheme as _, Selectable, h_flex, hover_card::HoverCard, popover::Popover,
+        tooltip::Tooltip, v_flex,
+    },
     prelude::FluentBuilder as _,
     *,
 };
@@ -165,39 +168,24 @@ fn reaction_pill(
         .into_any_element()
 }
 
-fn reactions(
-    item: &TimelineItem,
-    id: &str,
-    compact: bool,
-    env: &Env,
-    cx: &mut App,
-) -> Option<AnyElement> {
+fn reactions(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<AnyElement> {
     if item.reactions.is_empty() || item.is_redacted {
         return None;
     }
     let chips: Vec<AnyElement> = item
         .reactions
         .iter()
-        .map(|group| reaction_pill(group, item, id, compact, env, cx))
+        .map(|group| reaction_pill(group, item, id, false, env, cx))
         .collect();
-    let row = if compact {
-        // Inline in the compact header: stay on one line so reactions never wrap
-        // and grow the row, and clip cleanly if many accumulate.
-        h_flex()
-            .min_w_0()
-            .overflow_hidden()
-            .gap(px(4.))
-            .items_center()
-            .children(chips)
-    } else {
+    Some(
         h_flex()
             .flex_1()
             .min_w_0()
             .flex_wrap()
             .gap(px(6.))
             .children(chips)
-    };
-    Some(row.into_any_element())
+            .into_any_element(),
+    )
 }
 
 /// Who has read up to this message, as Core's live signals list them: the
@@ -208,7 +196,7 @@ fn receipts(
     compact: bool,
     env: &Env,
     cx: &mut App,
-) -> Option<AnyElement> {
+) -> Option<(AnyElement, f32)> {
     use koushi_gpui_bridge::protocol::TimelineKind;
     let TimelineItemId::Event { event_id } = &item.id else {
         return None;
@@ -262,6 +250,7 @@ fn receipts(
         .collect();
     let stack = h_flex()
         .id(SharedString::from(format!("{id}:receipts")))
+        .debug_selector(|| "row-receipts".to_owned())
         .test_support()
         .role(Role::Button)
         .aria_label(tip)
@@ -312,7 +301,18 @@ fn receipts(
         });
     let (view, store, event_id) = (env.view.clone(), env.store.clone(), event_id.clone());
     let overflow = summary.overflow_count;
-    Some(
+    let faces_w = if shown.is_empty() {
+        0.
+    } else {
+        18. + 13. * (shown.len() - 1) as f32
+    };
+    let overflow_w = if overflow > 0 {
+        if shown.is_empty() { 22. } else { 17. }
+    } else {
+        0.
+    };
+    let min_width = faces_w + overflow_w;
+    Some((
         div()
             .flex_none()
             .when(!compact, |this| this.ml_auto())
@@ -337,7 +337,8 @@ fn receipts(
                     }),
             )
             .into_any_element(),
-    )
+        min_width,
+    ))
 }
 
 fn pinned(item: &TimelineItem, env: &Env, cx: &App) -> bool {
@@ -356,10 +357,15 @@ fn pinned(item: &TimelineItem, env: &Env, cx: &App) -> bool {
 const STRIP: f32 = 22.;
 /// Height of inline compact status items on the header line (matching header pills).
 const COMPACT_STRIP: f32 = 18.;
+/// Horizontal gap between inline compact status groups (pin, reactions, receipts).
+const COMPACT_GROUP_GAP: f32 = 6.;
+/// Horizontal gap between inline compact reaction pills and their `+N` button.
+const COMPACT_CHIP_GAP: f32 = 4.;
 
 fn pin_badge(item: &TimelineItem, compact: bool, env: &Env, cx: &App) -> Option<Div> {
     pinned(item, env, cx).then(|| {
         h_flex()
+            .debug_selector(|| "row-pin".to_owned())
             .flex_none()
             .when(compact, |this| this.h(px(COMPACT_STRIP)))
             .gap(px(if compact { 3. } else { 4. }))
@@ -377,8 +383,8 @@ fn pin_badge(item: &TimelineItem, compact: bool, env: &Env, cx: &App) -> Option<
 /// never shift when reactions or readers appear.
 pub(crate) fn row(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> AnyElement {
     let pin = pin_badge(item, false, env, cx);
-    let reactions = reactions(item, id, false, env, cx);
-    let receipts = receipts(item, id, false, env, cx);
+    let reactions = reactions(item, id, env, cx);
+    let receipts = receipts(item, id, false, env, cx).map(|(el, _)| el);
     h_flex()
         .debug_selector(|| "row-strip".to_owned())
         .mt(px(2.))
@@ -391,29 +397,391 @@ pub(crate) fn row(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Any
         .into_any_element()
 }
 
+/// Decides how many leading reaction pills fit on one compact header line
+/// alongside any pin badge, read receipts, and (when not all fit) a `+N`
+/// overflow control. Returns `(shown_count, show_overflow)`.
+fn fit_compact_reactions(
+    avail: f32,
+    pin_w: Option<f32>,
+    receipts_w: Option<f32>,
+    chip_widths: &[f32],
+    mut measure_more: impl FnMut(usize) -> f32,
+) -> (usize, bool) {
+    let n = chip_widths.len();
+    if n == 0 {
+        return (0, false);
+    }
+    let pin_reserve = pin_w.map_or(0., |w| w + COMPACT_GROUP_GAP);
+    let receipts_reserve = receipts_w.map_or(0., |w| w + COMPACT_GROUP_GAP);
+    let budget = (avail - pin_reserve - receipts_reserve).max(0.);
+    let all_w: f32 = chip_widths.iter().sum::<f32>() + COMPACT_CHIP_GAP * (n - 1) as f32;
+    if all_w <= budget {
+        return (n, false);
+    }
+    // Width of the first `k` chips plus the gap before `+N` (for `k = 0..n`).
+    let mut prefix = Vec::with_capacity(n);
+    let mut acc = 0.;
+    for &w in &chip_widths[..n - 1] {
+        prefix.push(acc);
+        acc += w + COMPACT_CHIP_GAP;
+    }
+    prefix.push(acc);
+    for shown in (0..n).rev() {
+        let used_chips = prefix[shown];
+        if used_chips > budget {
+            continue;
+        }
+        if used_chips + measure_more(n - shown) <= budget {
+            return (shown, true);
+        }
+    }
+    (0, true)
+}
+
+#[derive(IntoElement)]
+struct MoreReactionsTrigger {
+    id: ElementId,
+    hidden: usize,
+    open: bool,
+    interactive: bool,
+}
+
+impl Selectable for MoreReactionsTrigger {
+    fn selected(mut self, selected: bool) -> Self {
+        self.open = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.open
+    }
+}
+
+impl RenderOnce for MoreReactionsTrigger {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let label = SharedString::from(format!("+{}", self.hidden));
+        let pill = h_flex()
+            .flex_none()
+            .h(px(COMPACT_STRIP))
+            .px(px(6.))
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_1()
+            .border_color(if self.open {
+                theme.primary.opacity(0.42)
+            } else {
+                theme.border
+            })
+            .bg(if self.open {
+                theme.muted
+            } else {
+                theme.background
+            })
+            .text_color(if self.open {
+                theme.foreground
+            } else {
+                theme.muted_foreground
+            })
+            .text_size(px(11.))
+            .line_height(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.muted).text_color(theme.foreground))
+            .child(label.clone());
+        if !self.interactive {
+            return pill.into_any_element();
+        }
+        pill.id(self.id)
+            .debug_selector(|| "reaction-overflow".to_owned())
+            .test_support()
+            .role(Role::Button)
+            .aria_label(t("timeline.moreReactions"))
+            .test_text(label)
+            .tooltip(move |window, cx| Tooltip::new(t("timeline.moreReactions")).build(window, cx))
+            .into_any_element()
+    }
+}
+
+fn more_reactions_popover(item: &TimelineItem, id: &str, shown: usize, env: &Env) -> AnyElement {
+    let hidden = item.reactions.len().saturating_sub(shown);
+    let rest: Vec<ReactionGroup> = item.reactions[shown..].to_vec();
+    let (item, env, row_id) = (item.clone(), env.clone(), id.to_owned());
+    Popover::new(SharedString::from(format!("{id}:more-reactions")))
+        .anchor(Anchor::TopLeft)
+        .trigger(MoreReactionsTrigger {
+            id: SharedString::from(format!("{id}:more-reactions-trigger")).into(),
+            hidden,
+            open: false,
+            interactive: true,
+        })
+        .content(move |_, _, cx| {
+            let pills: Vec<AnyElement> = rest
+                .iter()
+                .map(|group| {
+                    reaction_pill(group, &item, &format!("{row_id}:overflow"), false, &env, cx)
+                })
+                .collect();
+            h_flex()
+                .debug_selector(|| "reaction-overflow-popover".to_owned())
+                .flex_wrap()
+                .max_w(px(260.))
+                .gap(px(6.))
+                .children(pills)
+        })
+        .into_any_element()
+}
+
+/// Lays out compact inline status items (pin badge, single-line reactions that
+/// fit plus `+N` popover for the rest, and read receipts) inside the width
+/// remaining after the sender name and timestamp.
+struct CompactInlineStatus {
+    id: String,
+    item: TimelineItem,
+    env: Env,
+    pin: Option<AnyElement>,
+    chips: Vec<AnyElement>,
+    receipts: Option<AnyElement>,
+}
+
+struct CompactInlinePrepaint {
+    drawn: Vec<AnyElement>,
+    used_width: Pixels,
+}
+
+impl Element for CompactInlineStatus {
+    type RequestLayoutState = ();
+    type PrepaintState = CompactInlinePrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let style = Style {
+            size: Size::full(),
+            ..Default::default()
+        };
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let measure_space = size(
+            AvailableSpace::MaxContent,
+            AvailableSpace::Definite(bounds.size.height),
+        );
+        let pin_size = self
+            .pin
+            .as_mut()
+            .map(|el| el.layout_as_root(measure_space, window, cx));
+        let receipts_size = self
+            .receipts
+            .as_mut()
+            .map(|el| el.layout_as_root(measure_space, window, cx));
+        let chip_sizes: Vec<Size<Pixels>> = self
+            .chips
+            .iter_mut()
+            .map(|el| el.layout_as_root(measure_space, window, cx))
+            .collect();
+        let chip_widths: Vec<f32> = chip_sizes.iter().map(|s| f32::from(s.width)).collect();
+
+        let id = &self.id;
+        let mut more_cache: Option<(usize, f32)> = None;
+        let (shown, show_overflow) = fit_compact_reactions(
+            f32::from(bounds.size.width),
+            pin_size.map(|s| f32::from(s.width)),
+            receipts_size.map(|s| f32::from(s.width)),
+            &chip_widths,
+            |hidden| {
+                if let Some((cached, width)) = more_cache
+                    && cached == hidden
+                {
+                    return width;
+                }
+                let mut probe = MoreReactionsTrigger {
+                    id: SharedString::from(format!("{id}:more-probe:{hidden}")).into(),
+                    hidden,
+                    open: false,
+                    interactive: false,
+                }
+                .into_any_element();
+                let width = f32::from(probe.layout_as_root(measure_space, window, cx).width);
+                more_cache = Some((hidden, width));
+                width
+            },
+        );
+
+        let center_y = |h: Pixels| bounds.origin.y + ((bounds.size.height - h) / 2.).max(px(0.));
+        let mut drawn = Vec::with_capacity(
+            usize::from(self.pin.is_some())
+                + shown
+                + usize::from(show_overflow)
+                + usize::from(self.receipts.is_some()),
+        );
+        let mut x = bounds.origin.x;
+        let mut has_prev = false;
+
+        if let (Some(mut pin), Some(pin_size)) = (self.pin.take(), pin_size) {
+            pin.prepaint_at(point(x, center_y(pin_size.height)), window, cx);
+            x += pin_size.width;
+            drawn.push(pin);
+            has_prev = true;
+        }
+
+        if shown > 0 || show_overflow {
+            if has_prev {
+                x += px(COMPACT_GROUP_GAP);
+            }
+            for (ix, (mut chip, chip_size)) in self
+                .chips
+                .drain(..shown)
+                .zip(chip_sizes.into_iter().take(shown))
+                .enumerate()
+            {
+                if ix > 0 {
+                    x += px(COMPACT_CHIP_GAP);
+                }
+                chip.prepaint_at(point(x, center_y(chip_size.height)), window, cx);
+                x += chip_size.width;
+                drawn.push(chip);
+            }
+            if show_overflow {
+                if shown > 0 {
+                    x += px(COMPACT_CHIP_GAP);
+                }
+                let mut more = more_reactions_popover(&self.item, &self.id, shown, &self.env);
+                let more_size = more.layout_as_root(measure_space, window, cx);
+                more.prepaint_at(point(x, center_y(more_size.height)), window, cx);
+                x += more_size.width;
+                drawn.push(more);
+            }
+            has_prev = true;
+        }
+
+        if let (Some(mut receipts), Some(receipts_size)) = (self.receipts.take(), receipts_size) {
+            if has_prev {
+                x += px(COMPACT_GROUP_GAP);
+            }
+            receipts.prepaint_at(point(x, center_y(receipts_size.height)), window, cx);
+            x += receipts_size.width;
+            drawn.push(receipts);
+        }
+
+        CompactInlinePrepaint {
+            drawn,
+            used_width: (x - bounds.origin.x).max(px(0.)),
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if prepaint.used_width > bounds.size.width {
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                for el in &mut prepaint.drawn {
+                    el.paint(window, cx);
+                }
+            });
+        } else {
+            for el in &mut prepaint.drawn {
+                el.paint(window, cx);
+            }
+        }
+    }
+}
+
+/// Minimum width the compact inline status keeps so a collapsed `+N` control
+/// and read receipts remain reachable even when a long sender name or full
+/// historical timestamp leaves almost no spare room on the header line.
+fn compact_inline_min_width(has_pin: bool, reaction_count: usize, receipts_w: f32) -> f32 {
+    let mut parts = [0.0f32; 3];
+    let mut count = 0usize;
+    if has_pin {
+        parts[count] = 54.;
+        count += 1;
+    }
+    if reaction_count > 0 {
+        parts[count] = if reaction_count >= 10 { 36. } else { 30. };
+        count += 1;
+    }
+    if receipts_w > 0. {
+        parts[count] = receipts_w;
+        count += 1;
+    }
+    if count == 0 {
+        return 0.;
+    }
+    let width = parts[..count].iter().sum::<f32>() + COMPACT_GROUP_GAP * (count - 1) as f32;
+    width.min(120.)
+}
+
 /// Inline status on the header line (compact density): pin badge, reactions
 /// and readers sit after the timestamp without changing the header's height or
-/// adding a reserved row underneath.
+/// adding a reserved row underneath. Takes `flex_1()` (`flex-basis: 0`) so
+/// extra reaction pills collapse into `+N` before the sender's name shrinks,
+/// while keeping a small floor so `+N` and readers stay reachable on very tight
+/// headers.
 pub(crate) fn inline(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<AnyElement> {
-    let pin = pin_badge(item, true, env, cx);
-    let reactions = reactions(item, id, true, env, cx);
-    let receipts = receipts(item, id, true, env, cx);
-    if pin.is_none() && reactions.is_none() && receipts.is_none() {
+    let pin = pin_badge(item, true, env, cx).map(IntoElement::into_any_element);
+    let chips: Vec<AnyElement> = if item.is_redacted {
+        Vec::new()
+    } else {
+        item.reactions
+            .iter()
+            .map(|group| reaction_pill(group, item, id, true, env, cx))
+            .collect()
+    };
+    let (receipts, receipts_w) = match receipts(item, id, true, env, cx) {
+        Some((el, w)) => (Some(el), w),
+        None => (None, 0.),
+    };
+    if pin.is_none() && chips.is_empty() && receipts.is_none() {
         return None;
     }
+    let min_w = compact_inline_min_width(pin.is_some(), chips.len(), receipts_w);
     Some(
-        h_flex()
+        div()
             .debug_selector(|| "row-strip".to_owned())
-            .min_w_0()
+            .flex_1()
+            .min_w(px(min_w))
             .h(px(COMPACT_STRIP))
             // Never makes the header line higher: status comes and goes.
             .my(px(-4.))
             .self_center()
-            .gap(px(6.))
-            .items_center()
-            .children(pin)
-            .children(reactions)
-            .children(receipts)
+            .child(CompactInlineStatus {
+                id: id.to_owned(),
+                item: item.clone(),
+                env: env.clone(),
+                pin,
+                chips,
+                receipts,
+            })
             .into_any_element(),
     )
 }
@@ -563,4 +931,53 @@ pub(crate) fn thread_summary(
             .children(latest)
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn more_reactions_text_is_in_every_catalogue() {
+        crate::i18n::assert_in_every_catalogue("timeline.moreReactions");
+    }
+
+    #[test]
+    fn compact_reaction_fit_accounts_for_pin_receipts_and_overflow_pill() {
+        let more = |hidden: usize| if hidden < 10 { 28. } else { 34. };
+        let chips = [38., 38., 38., 38., 38.];
+
+        // All 5 chips fit when budget >= 5*38 + 4*4 = 206.
+        assert_eq!(
+            fit_compact_reactions(206., None, None, &chips, more),
+            (5, false)
+        );
+
+        // 1px less collapses to 4 chips + `+1`: 4*38 + 4*4 + 28 = 196 <= 205.
+        assert_eq!(
+            fit_compact_reactions(205., None, None, &chips, more),
+            (4, true)
+        );
+
+        // 111px inline budget with 18px reader (+6px gap = 24px reserved -> 87px left):
+        // 3 chips (122px) don't fit; 2 chips + `+1` (112px) don't fit;
+        // 1 chip + `+2` (38 + 4 + 28 = 70px <= 87px) fits.
+        assert_eq!(
+            fit_compact_reactions(111., None, Some(18.), &chips[..3], more),
+            (1, true)
+        );
+
+        // Pin badge + reader shrink the reaction budget further, collapsing cleanly to `+3`.
+        assert_eq!(
+            fit_compact_reactions(111., Some(52.), Some(18.), &chips[..3], more),
+            (0, true)
+        );
+
+        // Empty reactions need no overflow button.
+        assert_eq!(
+            fit_compact_reactions(111., None, Some(18.), &[], more),
+            (0, false)
+        );
+    }
 }

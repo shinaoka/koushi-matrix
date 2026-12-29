@@ -29,11 +29,18 @@ use koushi_gpui_client::{
     timeline_view::TimelineView,
 };
 
-struct Frame(Entity<TimelineView>);
+struct Frame {
+    timeline: Entity<TimelineView>,
+    width: Pixels,
+}
 
 impl Render for Frame {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().w(px(800.)).h(px(600.)).flex().child(self.0.clone())
+        div()
+            .w(self.width)
+            .h(px(600.))
+            .flex()
+            .child(self.timeline.clone())
     }
 }
 
@@ -116,7 +123,10 @@ fn open_with_media<'a>(
         subscription = Some(cx.subscribe(&timeline, move |_, _, event: &RowEvent, _| {
             seen.borrow_mut().push(event.clone())
         }));
-        let frame = cx.new(|_| Frame(timeline));
+        let frame = cx.new(|_| Frame {
+            timeline,
+            width: px(800.),
+        });
         Root::new(frame, window, cx)
     });
     std::mem::forget(subscription);
@@ -758,9 +768,49 @@ fn density_state(compact: bool, receipts: &[(&str, u64)]) -> AppState {
     state
 }
 
+fn density_state_with_pins(compact: bool, receipts: &[(&str, u64)], pinned: &[&str]) -> AppState {
+    let mut state = density_state(compact, receipts);
+    if !pinned.is_empty() {
+        let entry = state
+            .room_interactions
+            .entry("!room:example.invalid".into())
+            .or_default();
+        for &id in pinned {
+            entry.pinned_events.push(
+                serde_json::from_value(serde_json::json!({
+                    "event_id": id,
+                    "sender": "@alice:example.invalid",
+                    "sender_label": "Alice",
+                    "body_preview": "Pinned",
+                    "redacted": false,
+                    "timestamp_ms": 1_700_000_000_000u64,
+                }))
+                .unwrap(),
+            );
+        }
+    }
+    state
+}
+
 fn open_live_timeline<'a>(
     cx: &'a mut TestAppContext,
     tag: &str,
+    initial: AppState,
+    items: Vec<TimelineItem>,
+) -> (
+    Entity<Store>,
+    Entity<TimelineView>,
+    futures::channel::mpsc::UnboundedSender<BridgeMsg>,
+    TimelineKey,
+    &'a mut VisualTestContext,
+) {
+    open_live_timeline_with_width(cx, tag, px(800.), initial, items)
+}
+
+fn open_live_timeline_with_width<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+    width: Pixels,
     initial: AppState,
     items: Vec<TimelineItem>,
 ) -> (
@@ -790,7 +840,7 @@ fn open_live_timeline<'a>(
         let timeline =
             cx.new(|cx| TimelineView::new(store.clone(), media.clone(), key.clone(), cx));
         timeline_entity = Some(timeline.clone());
-        let frame = cx.new(|_| Frame(timeline));
+        let frame = cx.new(|_| Frame { timeline, width });
         Root::new(frame, window, cx)
     });
     let timeline = timeline_entity.unwrap();
@@ -1076,8 +1126,27 @@ fn compact_rows_stay_put_when_reactions_and_readers_come_and_go(cx: &mut TestApp
         "removing reactions in compact density must not change row heights or move rows below"
     );
 
-    // 4. Remove readers too: every row stays at its exact original position and height.
+    // 4. Pin and unpin header, grouped, and timeless grouped rows: height stays put.
+    apply_state(
+        vcx,
+        density_state_with_pins(true, &[(&e1, 2), (&e2, 0), (&e4, 0)], &[&e1, &e2, &e4]),
+    );
+    assert!(
+        vcx.debug_bounds("row-pin").is_some(),
+        "pin badge should render in compact density"
+    );
+    assert_eq!(
+        item_rects(vcx, &timeline, CHECKED),
+        baseline,
+        "pinning messages in compact density must not change row heights or move rows below"
+    );
+
+    // 5. Remove pins and readers: every row stays at its exact original position and height.
     apply_state(vcx, density_state(true, &[]));
+    assert!(
+        vcx.debug_bounds("row-pin").is_none(),
+        "pin badge should disappear when unpinned"
+    );
     let still_overflow = vcx.update(|window, _| {
         texts(window)
             .iter()
@@ -1087,7 +1156,333 @@ fn compact_rows_stay_put_when_reactions_and_readers_come_and_go(cx: &mut TestApp
     assert_eq!(
         item_rects(vcx, &timeline, CHECKED),
         baseline,
-        "removing readers in compact density must not change row heights or move rows below"
+        "removing pins and readers in compact density must not change row heights or move rows below"
+    );
+}
+
+fn rects_overlap(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+    a.left() < b.right() && b.left() < a.right() && a.top() < b.bottom() && b.top() < a.bottom()
+}
+
+fn reaction_list(emojis: &[&str]) -> serde_json::Value {
+    serde_json::Value::Array(
+        emojis
+            .iter()
+            .map(|emoji| {
+                serde_json::json!({
+                    "key": emoji,
+                    "count": 1,
+                    "reacted_by_me": false,
+                    "my_reaction_event_id": null,
+                    "sender_preview": [],
+                })
+            })
+            .collect(),
+    )
+}
+
+#[gpui_kit::test]
+fn compact_narrow_pane_keeps_sender_name_overflows_reactions_and_clears_hover_toolbar(
+    cx: &mut TestAppContext,
+) {
+    let pane_width = px(390.);
+    let content_right = pane_width - px(20.);
+    const EMOJIS: &[(&str, &str)] = &[
+        ("👍", "reaction-other-👍"),
+        ("🎉", "reaction-other-🎉"),
+        ("❤️", "reaction-other-❤️"),
+        ("🚀", "reaction-other-🚀"),
+        ("🔥", "reaction-other-🔥"),
+        ("👀", "reaction-other-👀"),
+        ("👏", "reaction-other-👏"),
+        ("😄", "reaction-other-😄"),
+        ("💯", "reaction-other-💯"),
+        ("✨", "reaction-other-✨"),
+        ("🙌", "reaction-other-🙌"),
+        ("🥳", "reaction-other-🥳"),
+    ];
+    let emoji_keys =
+        |count: usize| -> Vec<&str> { EMOJIS[..count].iter().map(|&(emoji, _)| emoji).collect() };
+
+    // 1. Header row in a 390px pane with sender "Alexandra Smith":
+    //    adding 2, 3, or 5 reactions (with a reader) never shrinks the sender's name,
+    //    never clips or pushes pills outside the pane, stays on one horizontal line,
+    //    and exposes the rest via `+N` where clicking toggles a hidden reaction.
+    let today_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let header_msg = |rx: &[&str]| {
+        message(
+            1,
+            serde_json::json!({
+                "sender": "@alexandra:example.invalid",
+                "sender_label": "Alexandra Smith",
+                "body": "Compact narrow pane check",
+                "timestamp_ms": today_ms,
+                "reactions": reaction_list(rx),
+            }),
+        )
+    };
+    let (store, timeline, tx, key, vcx) = open_live_timeline_with_width(
+        cx,
+        "compact-narrow-header",
+        pane_width,
+        density_state(true, &[]),
+        vec![header_msg(&[])],
+    );
+    let baseline_name_w = bounds(vcx, "row-sender").size.width;
+    let baseline_row_h = bounds(vcx, "row").size.height;
+
+    let mut batch = 0u64;
+    let mut update_row0 = |vcx: &mut VisualTestContext, item: TimelineItem, with_reader: bool| {
+        let e1 = event_id(1);
+        let state = if with_reader {
+            density_state(true, &[(&e1, 0)])
+        } else {
+            density_state(true, &[])
+        };
+        tx.unbounded_send(BridgeMsg::State(Arc::new(state)))
+            .unwrap();
+        vcx.run_until_parked();
+        batch += 1;
+        vcx.update(|window, cx| {
+            store.update(cx, |_, cx| {
+                cx.emit(StoreEvent::Timeline(TimelineEvent::ItemsUpdated {
+                    key: key.clone(),
+                    generation: TimelineGeneration(1),
+                    batch_id: TimelineBatchId(batch),
+                    diffs: vec![TimelineDiff::Set { index: 0, item }],
+                }))
+            });
+            timeline.read(cx).list().remeasure_items(0..1);
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+    };
+
+    for (count, with_reader) in [(2usize, false), (3, true), (5, true)] {
+        let keys = emoji_keys(count);
+        update_row0(vcx, header_msg(&keys), with_reader);
+        assert_eq!(
+            bounds(vcx, "row-sender").size.width,
+            baseline_name_w,
+            "sender name must keep its full width ({baseline_name_w:?}) with {count} reactions"
+        );
+        assert_eq!(
+            bounds(vcx, "row").size.height,
+            baseline_row_h,
+            "compact header row height must stay stable with {count} reactions"
+        );
+
+        let mut inline_items = Vec::new();
+        let mut shown = 0usize;
+        for &(_, sel) in &EMOJIS[..count] {
+            if let Some(b) = vcx.debug_bounds(sel) {
+                inline_items.push(b);
+                shown += 1;
+            }
+        }
+        let overflow = vcx.debug_bounds("reaction-overflow");
+        if shown < count {
+            let ov = overflow.unwrap_or_else(|| {
+                panic!("expected +N overflow control when {shown} of {count} reactions fit")
+            });
+            inline_items.push(ov);
+        } else {
+            assert!(overflow.is_none(), "no +N needed when all {count} fit");
+        }
+        if with_reader {
+            inline_items.push(bounds(vcx, "row-receipts"));
+        }
+
+        // Every inline item must stay on one horizontal line, left-to-right, inside the pane.
+        assert!(!inline_items.is_empty());
+        let first_top = inline_items[0].top();
+        for (ix, item_bounds) in inline_items.iter().enumerate() {
+            assert!(
+                item_bounds.right() <= content_right + px(0.5),
+                "inline item {ix} ({item_bounds:?}) must stay inside 390px content right ({content_right:?})"
+            );
+            assert!(
+                (item_bounds.top() - first_top).abs() <= px(1.),
+                "compact inline status items must stay on one line: {inline_items:?}"
+            );
+            if ix > 0 {
+                assert!(
+                    inline_items[ix - 1].right() <= item_bounds.left() + px(0.5),
+                    "inline items must not overlap horizontally: {inline_items:?}"
+                );
+            }
+        }
+    }
+
+    // With 5 reactions + reader on a 390px header row, `+N` must exist and open the rest.
+    let overflow_bounds = bounds(vcx, "reaction-overflow");
+    assert!(
+        vcx.debug_bounds("reaction-other-🔥").is_none(),
+        "the last reaction should be hidden behind +N until opened"
+    );
+    vcx.simulate_click(overflow_bounds.center(), Default::default());
+    vcx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+    assert!(
+        vcx.debug_bounds("reaction-overflow-popover").is_some(),
+        "clicking +N must open the overflow reactions popover"
+    );
+    let last_pill = bounds(vcx, "reaction-other-🔥");
+    vcx.simulate_click(last_pill.center(), Default::default());
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        vcx.read(|cx| store.read(cx).has_watched_action("react")),
+        "clicking a hidden reaction inside +N popover must toggle it"
+    );
+
+    // 2. Grouped compact row in a 390px pane with 4 reactions + reader:
+    //    hovering shows the toolbar clear of the inline reactions and receipts,
+    //    and clicking the receipts and reaction pills while hovered works.
+    let e2 = event_id(2);
+    let four_keys = emoji_keys(4);
+    let grouped_items = vec![
+        message(
+            1,
+            serde_json::json!({
+                "sender": "@alexandra:example.invalid",
+                "sender_label": "Alexandra Smith",
+                "body": "Lead message",
+                "timestamp_ms": today_ms,
+            }),
+        ),
+        message(
+            2,
+            serde_json::json!({
+                "sender": "@alexandra:example.invalid",
+                "sender_label": "Alexandra Smith",
+                "body": "Grouped message with reactions and reader",
+                "timestamp_ms": today_ms,
+                "reactions": reaction_list(&four_keys),
+            }),
+        ),
+    ];
+    let (store2, _timeline2, _tx2, _key2, vcx2) = open_live_timeline_with_width(
+        cx,
+        "compact-narrow-grouped-hover",
+        pane_width,
+        density_state(true, &[(&e2, 2)]),
+        grouped_items,
+    );
+    let receipts_b = bounds(vcx2, "row-receipts");
+    // Hover the grouped row at its receipts.
+    vcx2.simulate_mouse_move(receipts_b.center(), None, Default::default());
+    vcx2.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+    let toolbar_b = bounds(vcx2, "row-toolbar");
+    assert!(
+        toolbar_b.top() >= receipts_b.bottom() && !rects_overlap(toolbar_b, receipts_b),
+        "hover toolbar ({toolbar_b:?}) must sit below and not overlap grouped compact receipts ({receipts_b:?})"
+    );
+    let mut last_visible_pill = None;
+    for &(_, sel) in &EMOJIS[..4] {
+        if let Some(pill_b) = vcx2.debug_bounds(sel) {
+            assert!(
+                !rects_overlap(toolbar_b, pill_b),
+                "hover toolbar ({toolbar_b:?}) must not overlap reaction pill {sel} ({pill_b:?})"
+            );
+            last_visible_pill = Some(pill_b);
+        }
+    }
+    if let Some(ov_b) = vcx2.debug_bounds("reaction-overflow") {
+        assert!(
+            !rects_overlap(toolbar_b, ov_b),
+            "hover toolbar ({toolbar_b:?}) must not overlap +N ({ov_b:?})"
+        );
+    }
+    let pill_pt = last_visible_pill
+        .expect("at least one reaction pill should fit on the grouped row")
+        .center();
+    vcx2.simulate_click(pill_pt, Default::default());
+    vcx2.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        vcx2.read(|cx| store2.read(cx).has_watched_action("react")),
+        "clicking a grouped compact reaction pill while hovered must toggle it"
+    );
+    vcx2.simulate_click(receipts_b.center(), Default::default());
+    vcx2.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+    assert!(
+        vcx2.debug_bounds("reader-people-pinned").is_some(),
+        "clicking grouped compact receipts while hovered must open the readers dialog"
+    );
+
+    // 3. 800px pane with 12 reactions on a header row:
+    //    fits pills + `+N` inside the row on one line, toolbar stays clear on hover,
+    //    and clicking the last visible inline pill while hovered toggles it.
+    let twelve_keys = emoji_keys(12);
+    let wide_item = message(
+        1,
+        serde_json::json!({
+            "sender": "@alexandra:example.invalid",
+            "sender_label": "Alexandra Smith",
+            "body": "Older message with twelve reactions",
+            "reactions": reaction_list(&twelve_keys),
+        }),
+    );
+    let (store3, _timeline3, _tx3, _key3, vcx3) = open_live_timeline_with_width(
+        cx,
+        "compact-wide-twelve-reactions",
+        px(800.),
+        density_state(true, &[]),
+        vec![wide_item],
+    );
+    let mut visible_pills = Vec::new();
+    for &(_, sel) in EMOJIS {
+        if let Some(pill_b) = vcx3.debug_bounds(sel) {
+            visible_pills.push(pill_b);
+        }
+    }
+    assert!(
+        !visible_pills.is_empty(),
+        "some reactions must show inline at 800px"
+    );
+    // All visible inline pills sit on one line inside the 800px content area.
+    let first_y = visible_pills[0].top();
+    for (ix, b) in visible_pills.iter().enumerate() {
+        assert!(
+            b.right() <= px(780.5),
+            "pill {ix} ({b:?}) must fit inside 800px row content"
+        );
+        assert!(
+            (b.top() - first_y).abs() <= px(1.),
+            "all visible compact reactions must stay on a single line"
+        );
+    }
+    if visible_pills.len() < EMOJIS.len() {
+        let ov_b = bounds(vcx3, "reaction-overflow");
+        assert!(ov_b.right() <= px(780.5));
+        assert!((ov_b.top() - first_y).abs() <= px(1.));
+    }
+    let last_visible = *visible_pills.last().unwrap();
+    vcx3.simulate_mouse_move(last_visible.center(), None, Default::default());
+    vcx3.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+    let wide_toolbar = bounds(vcx3, "row-toolbar");
+    assert!(
+        !rects_overlap(wide_toolbar, last_visible),
+        "hover toolbar ({wide_toolbar:?}) must not cover the last visible reaction pill ({last_visible:?})"
+    );
+    vcx3.simulate_click(last_visible.center(), Default::default());
+    vcx3.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        vcx3.read(|cx| store3.read(cx).has_watched_action("react")),
+        "clicking the last visible pill on a hovered 12-reaction row must toggle it"
     );
 }
 

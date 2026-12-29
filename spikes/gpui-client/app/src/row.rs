@@ -458,7 +458,17 @@ fn notice_row(
         (ui.hovered, ui.popup_open())
     };
     let controls = ((hovered || popup_open) && matches!(item.id, TimelineItemId::Event { .. }))
-        .then(|| toolbar::render(item, id, false, true, &ui, env, cx));
+        .then(|| {
+            toolbar::render(
+                item,
+                id,
+                false,
+                toolbar::Placement::InlineNotice,
+                &ui,
+                env,
+                cx,
+            )
+        });
     let hover_ui = ui.clone();
     let (name, rest) = notice_parts(item).unwrap_or_else(|| {
         // A bot's notice keeps what it wrote.
@@ -984,21 +994,13 @@ fn message_row(
         metrics::StatusPlacement::InlineHeader => (status::inline(item, id, env, cx), None),
         metrics::StatusPlacement::ReservedStrip => (None, Some(status::row(item, id, env, cx))),
     };
+    let has_inline_status = inline_status.is_some();
+    let show_toolbar = (hovered || popup_open) && matches!(item.id, TimelineItemId::Event { .. });
+    let toolbar_below_header = show_toolbar && has_inline_status;
 
-    let mut column = v_flex().flex_1().min_w_0();
-    if thread_reply {
-        column = column.child(thread_origin(props, cx));
-    }
-    column = column
-        .child(header::render(
-            item,
-            id,
-            !grouped,
-            m.compact,
-            inline_status,
-            env,
-            cx,
-        ))
+    let mut body_stack = v_flex()
+        .relative()
+        .min_w_0()
         .children(quote::view(
             item,
             id,
@@ -1030,8 +1032,34 @@ fn message_row(
             status::thread_summary(item, id, env, cx)
         })
         .children(bottom_status);
+    if toolbar_below_header {
+        body_stack = body_stack.child(toolbar::render(
+            item,
+            id,
+            props.in_thread,
+            toolbar::Placement::BelowHeader,
+            &ui,
+            env,
+            cx,
+        ));
+    }
 
-    let show_toolbar = (hovered || popup_open) && matches!(item.id, TimelineItemId::Event { .. });
+    let mut column = v_flex().flex_1().min_w_0();
+    if thread_reply {
+        column = column.child(thread_origin(props, cx));
+    }
+    column = column
+        .child(header::render(
+            item,
+            id,
+            !grouped,
+            m.compact,
+            inline_status,
+            env,
+            cx,
+        ))
+        .child(body_stack);
+
     let hover_ui = ui.clone();
     let selector = if thread_reply { "row-thread" } else { "row" };
     div()
@@ -1070,12 +1098,12 @@ fn message_row(
                 .child(gutter)
                 .child(column),
         )
-        .when(show_toolbar, |this| {
+        .when(show_toolbar && !toolbar_below_header, |this| {
             this.child(toolbar::render(
                 item,
                 id,
                 props.in_thread,
-                false,
+                toolbar::Placement::RowTopRight,
                 &ui,
                 env,
                 cx,
