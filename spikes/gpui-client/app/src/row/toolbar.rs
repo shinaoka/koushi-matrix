@@ -46,9 +46,11 @@ pub enum Placement {
     /// row's bottom edge (never hanging into the next row), drawn inline as
     /// the row's last child so the list clips it and timeline overlays
     /// ("Latest" and the unsent-messages bar) always sit above it. Clamped
-    /// vertically into the list viewport (and above any bottom unsent bar) and
-    /// shifted left of any overlapping controls (code-block copy buttons, poll
-    /// "End" buttons, or the floating "Latest" button).
+    /// upward to stay inside the bottom of the list viewport (and above any
+    /// bottom unsent bar), left flush with the row's bottom edge on top
+    /// cut-off rows so the list clips it at the top (as in default density),
+    /// and shifted left of any overlapping controls (code-block copy buttons,
+    /// poll "End" buttons, or the floating "Latest" button).
     CompactBottomRight,
     /// Notice lines have no floating bar: their controls sit inline after text.
     InlineNotice,
@@ -296,12 +298,14 @@ const COMPACT_TOOLBAR_RIGHT_INSET: f32 = 8.;
 const COMPACT_TOOLBAR_AVOID_GAP: f32 = 6.;
 
 /// Places the compact hover toolbar at the bottom-right of `row`, flush with
-/// the row's bottom edge (0 px overhang into the next row), clamped vertically
-/// into `viewport` (and above `bottom_bar_top` when the row starts above a
-/// bottom overlay such as the unsent-messages bar) while the row intersects
-/// `viewport`, and shifted left of any overlapping `avoid` controls (such as a
-/// code-block copy button, a poll "End" button, or the floating "Latest"
-/// button).
+/// the row's bottom edge (0 px overhang into the next row), clamped upward to
+/// stay above `viewport.bottom()` (and above `bottom_bar_top` when the row
+/// starts above a bottom overlay such as the unsent-messages bar) while the
+/// row intersects `viewport`, and shifted left of any overlapping `avoid`
+/// controls (such as a code-block copy button, a poll "End" button, or the
+/// floating "Latest" button). Never clamps downward past `row.bottom()`: a
+/// row cut off by the top of the pane lets the list's `ContentMask` clip the
+/// toolbar at the top instead of pushing it over the next row.
 fn place_compact_toolbar(
     row: Bounds<Pixels>,
     bar: Size<Pixels>,
@@ -326,7 +330,7 @@ fn place_compact_toolbar(
     let natural_top = row_bottom - bar_h;
     let y = if row_bottom > vp_top && row_top < vp_bottom {
         let max_top = (clamp_bottom - bar_h).max(vp_top);
-        natural_top.min(max_top).max(vp_top)
+        natural_top.min(max_top)
     } else {
         natural_top
     };
@@ -661,10 +665,19 @@ mod tests {
         assert_eq!(origin.y, px(600. - 26.));
         assert!(origin.y >= viewport.top() && origin.y + bar.height <= viewport.bottom());
 
-        // Row cut off by top of pane (y = -40..16): toolbar clamps to viewport top.
+        // Row cut off by top of pane (y = -40..16, < 26 px visible): stays flush
+        // with the row's bottom edge (0 px overhang into the next row) so the
+        // list clips it at the top rather than pushing it over the next row.
         let top_cutoff = Bounds::new(point(px(0.), px(-40.)), size(px(560.), px(56.)));
         let origin = place_compact_toolbar(top_cutoff, bar, viewport, None, &[]);
-        assert_eq!(origin.y, px(0.));
+        assert_eq!(origin.y, px(16. - 26.));
+        assert!(origin.y + bar.height <= top_cutoff.bottom());
+
+        // Top cut-off sliver with 10 px visible (y = -46..10): still 0 px overhang.
+        let top_sliver = Bounds::new(point(px(0.), px(-46.)), size(px(560.), px(56.)));
+        let origin = place_compact_toolbar(top_sliver, bar, viewport, None, &[]);
+        assert_eq!(origin.y, px(10. - 26.));
+        assert!(origin.y + bar.height <= top_sliver.bottom());
 
         // Completely off-screen row below viewport: not dragged back into the pane.
         let offscreen = Bounds::new(point(px(0.), px(620.)), size(px(560.), px(60.)));

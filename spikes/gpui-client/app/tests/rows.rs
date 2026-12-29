@@ -2858,6 +2858,181 @@ fn compact_hover_toolbar_clears_poll_end_button_in_narrow_pane(cx: &mut TestAppC
     );
 }
 
+#[gpui_kit::test]
+fn compact_hover_toolbar_on_top_cutoff_row_does_not_click_next_row_readers(
+    cx: &mut TestAppContext,
+) {
+    const EMOJIS: &[&str] = &[
+        "👍", "🎉", "❤️", "🚀", "🔥", "👀", "👏", "😄", "💯", "✨", "🙌", "🥳",
+    ];
+    let cases: &[(&str, Pixels, usize)] = &[
+        ("top-cutoff-390-1rx", px(390.), 1),
+        ("top-cutoff-390-5rx", px(390.), 5),
+        ("top-cutoff-560-5rx", px(560.), 5),
+        ("top-cutoff-560-12rx", px(560.), 12),
+        ("top-cutoff-800-12rx", px(800.), 12),
+    ];
+
+    for &(tag, pane_width, rx_count) in cases {
+        let items: Vec<TimelineItem> = (1..=20u32)
+            .map(|n| {
+                let (sender, label) = if n % 2 == 0 {
+                    ("@alexandra:example.invalid", "Alexandra Smith")
+                } else {
+                    ("@member:example.invalid", "Member")
+                };
+                message(
+                    n,
+                    serde_json::json!({
+                        "sender": sender,
+                        "sender_label": label,
+                        "body": format!("Compact top-cutoff message {n}"),
+                        "reactions": reaction_list(&EMOJIS[..rx_count]),
+                        "actions": {
+                            "can_copy": true,
+                            "can_forward": false,
+                            "can_reply": true,
+                            "can_pin": false,
+                            "can_permalink": false,
+                            "can_view_source": false,
+                        },
+                    }),
+                )
+            })
+            .collect();
+        let ids: Vec<String> = (1..=20u32).map(event_id).collect();
+        let readers: Vec<(&str, usize)> = ids.iter().map(|id| (id.as_str(), 0)).collect();
+        let (_store, timeline, _tx, _key, events, vcx) = open_live_timeline_with_width_and_events(
+            cx,
+            tag,
+            pane_width,
+            density_state(true, &readers),
+            items,
+        );
+
+        // Scroll item 1 to the top, measure its bottom, then advance so ~10 px
+        // of item 1 remains visible at the top of the viewport.
+        vcx.read(|cx| {
+            timeline.read(cx).list().scroll_to(ListOffset {
+                item_ix: 1,
+                offset_in_item: px(0.),
+            });
+        });
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        let advance = vcx.read(|cx| {
+            let list = timeline.read(cx).list();
+            let vp = list.viewport_bounds();
+            let pad_y = point(px(0.), px(8.));
+            let b1 = list.bounds_for_item(1).expect("row 1 bounds") + pad_y;
+            (b1.bottom() - vp.top()) - px(10.)
+        });
+        vcx.read(|cx| {
+            timeline.read(cx).list().scroll_to(ListOffset {
+                item_ix: 1,
+                offset_in_item: advance,
+            });
+        });
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+
+        let (viewport, row1_b, row2_b) = vcx.read(|cx| {
+            let list = timeline.read(cx).list();
+            let vp = list.viewport_bounds();
+            let pad_y = point(px(0.), px(8.));
+            (
+                vp,
+                list.bounds_for_item(1).expect("row 1 bounds") + pad_y,
+                list.bounds_for_item(2).expect("row 2 bounds") + pad_y,
+            )
+        });
+        let visible_h = row1_b.bottom() - viewport.top();
+        assert!(
+            visible_h >= px(8.) && visible_h <= px(12.),
+            "{tag}: expected ~10 px of row 1 visible at top, got {visible_h:?} (row1={row1_b:?}, vp={viewport:?})"
+        );
+
+        let hover_pt = point(row1_b.left() + px(40.), viewport.top() + visible_h / 2.);
+        vcx.simulate_mouse_move(hover_pt, None, Default::default());
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+
+        let toolbar_b = bounds(vcx, "row-toolbar");
+        assert!(
+            toolbar_b.bottom() <= row1_b.bottom() + px(0.5),
+            "{tag}: compact toolbar ({toolbar_b:?}) on top cut-off row ({row1_b:?}) must not overhang into row 2 ({row2_b:?})"
+        );
+        assert!(
+            toolbar_b.bottom() <= row2_b.top() + px(0.5),
+            "{tag}: compact toolbar ({toolbar_b:?}) must not overlap row 2 ({row2_b:?})"
+        );
+
+        // Click Reply near its lower edge: only Reply for row 1 fires and row 2's
+        // readers dialog does not open.
+        events.borrow_mut().clear();
+        let reply_b = bounds(vcx, "toolbar-reply");
+        let reply_click = point(
+            reply_b.center().x,
+            (reply_b.bottom() - px(2.)).max(viewport.top() + px(1.)),
+        );
+        vcx.simulate_click(reply_click, Default::default());
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            matches!(
+                events.borrow().as_slice(),
+                [RowEvent::Reply(item)]
+                    if matches!(&item.id, TimelineItemId::Event { event_id: eid } if *eid == event_id(2))
+            ),
+            "{tag}: clicking Reply near lower edge must emit only Reply for row 1, got {} events",
+            events.borrow().len()
+        );
+        assert!(
+            vcx.debug_bounds("reader-people-pinned").is_none(),
+            "{tag}: clicking Reply on top cut-off row must not open row 2's readers dialog"
+        );
+
+        // Re-hover row 1 and click Thread near its lower edge: only OpenThread for
+        // row 1 fires and row 2's readers dialog does not open.
+        events.borrow_mut().clear();
+        vcx.simulate_mouse_move(hover_pt, None, Default::default());
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        let thread_b = bounds(vcx, "toolbar-thread");
+        let thread_click = point(
+            thread_b.center().x,
+            (thread_b.bottom() - px(2.)).max(viewport.top() + px(1.)),
+        );
+        vcx.simulate_click(thread_click, Default::default());
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            matches!(
+                events.borrow().as_slice(),
+                [RowEvent::OpenThread { root_event_id }] if *root_event_id == event_id(2)
+            ),
+            "{tag}: clicking Thread near lower edge must emit only OpenThread for row 1, got {} events",
+            events.borrow().len()
+        );
+        assert!(
+            vcx.debug_bounds("reader-people-pinned").is_none(),
+            "{tag}: clicking Thread on top cut-off row must not open row 2's readers dialog"
+        );
+    }
+}
+
 const BARE_URL: &str = "https://example.invalid/docs/123";
 const TRAILING_PROSE: &str = "See details";
 
