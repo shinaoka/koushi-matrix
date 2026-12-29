@@ -1,6 +1,8 @@
 //! Timeline chrome that is not a message: the gap in the history, the read
 //! state sync notice, and the bar for messages that were not sent.
 
+use std::{cell::RefCell, rc::Rc};
+
 use gpui_kit::{
     base::TestTextExt as _,
     component::{ActiveTheme as _, h_flex},
@@ -140,6 +142,7 @@ pub(crate) fn unsent_bar(
     can_write: bool,
     store: Entity<Store>,
     key: TimelineKey,
+    overlays: Rc<RefCell<super::TimelineOverlays>>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -165,28 +168,40 @@ pub(crate) fn unsent_bar(
     )
     .debug_selector(|| "cancel-all".to_owned())
     .on_click(move |_, _, cx| send_all(&store, &key, &transactions, false, cx));
-    h_flex()
-        .debug_selector(|| "unsent-bar".to_owned())
+    div()
         .absolute()
         .bottom(px(8.))
         .left(px(16.))
         .right(px(16.))
-        .min_h(px(38.))
-        .px(px(10.))
-        .py(px(7.))
-        .gap(px(8.))
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .text_size(px(13.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(theme.foreground)
         .occlude()
-        .child(div().min_w_0().child(t("timeline.unsentBar")))
-        .child(controls::row().mt_0().children(resend).child(cancel))
+        .child(
+            h_flex()
+                .debug_selector(|| "unsent-bar".to_owned())
+                .w_full()
+                .min_h(px(38.))
+                .px(px(10.))
+                .py(px(7.))
+                .gap(px(8.))
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .text_size(px(13.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme.foreground)
+                .child(div().min_w_0().child(t("timeline.unsentBar")))
+                .child(controls::row().mt_0().children(resend).child(cancel)),
+        )
+        .child(
+            canvas(
+                move |bounds, _, _| overlays.borrow_mut().unsent_bar = Some(bounds),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
         .into_any_element()
 }
 

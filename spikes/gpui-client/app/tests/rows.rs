@@ -2419,6 +2419,445 @@ fn compact_hover_toolbar_stays_inside_pane_on_bottom_cutoff_rows_and_does_not_st
     }
 }
 
+#[gpui_kit::test]
+fn compact_hover_toolbar_never_covers_latest_button_or_unsent_bar(cx: &mut TestAppContext) {
+    use koushi_gpui_bridge::protocol::{
+        TimelineNavigationSnapshot, TimelinePendingSendTransaction, TimelineReadStateSync,
+        TimelineSendFailureReason, TimelineSendState, TimelineUnreadPosition,
+    };
+
+    let make_items = || -> Vec<TimelineItem> {
+        (1..=40u32)
+            .map(|n| {
+                let (sender, label) = if n % 2 == 0 {
+                    ("@alice:example.invalid", "Alice")
+                } else {
+                    ("@bob:example.invalid", "Bob")
+                };
+                message(
+                    n,
+                    serde_json::json!({
+                        "sender": sender,
+                        "sender_label": label,
+                        "body": format!("Short message {n}"),
+                        "actions": {
+                            "can_copy": true,
+                            "can_forward": false,
+                            "can_reply": true,
+                            "can_pin": false,
+                            "can_permalink": false,
+                            "can_view_source": false,
+                        },
+                    }),
+                )
+            })
+            .collect()
+    };
+
+    fn open_pane<'a>(
+        cx: &'a mut TestAppContext,
+        tag: &str,
+        width: Pixels,
+        items: Vec<TimelineItem>,
+    ) -> (
+        Entity<Store>,
+        Entity<TimelineView>,
+        TimelineKey,
+        Rc<RefCell<Vec<RowEvent>>>,
+        &'a mut VisualTestContext,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let dir =
+            std::env::temp_dir().join(format!("koushi-gpui-rows-{tag}-{}", std::process::id()));
+        let (bridge, rx) = Bridge::start(dir).unwrap();
+        drop(rx);
+        let (tx, msgs) = futures::channel::mpsc::unbounded();
+        tx.unbounded_send(BridgeMsg::State(Arc::new(density_state(true, &[]))))
+            .unwrap();
+        let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+        cx.run_until_parked();
+        let media = cx.new(|_| MediaCache::new(store.clone()));
+        let key = TimelineKey::room(
+            AccountKey("@me:example.invalid".into()),
+            "!room:example.invalid",
+        );
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut subscription = None;
+        let mut timeline_entity = None;
+        let (_root, vcx) = cx.add_window_view(|window, cx| {
+            let timeline =
+                cx.new(|cx| TimelineView::new(store.clone(), media.clone(), key.clone(), cx));
+            let seen = events.clone();
+            subscription = Some(cx.subscribe(&timeline, move |_, _, event: &RowEvent, _| {
+                seen.borrow_mut().push(event.clone());
+            }));
+            timeline_entity = Some(timeline.clone());
+            let frame = cx.new(|_| Frame { timeline, width });
+            Root::new(frame, window, cx)
+        });
+        std::mem::forget(subscription);
+        let timeline = timeline_entity.unwrap();
+        vcx.update(|window, cx| {
+            store.update(cx, |_, cx| {
+                cx.emit(StoreEvent::Timeline(TimelineEvent::InitialItems {
+                    request_id: None,
+                    cause_request_id: None,
+                    key: key.clone(),
+                    actor_generation: 1,
+                    generation: TimelineGeneration(1),
+                    items,
+                }))
+            });
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        (store, timeline, key, events, vcx)
+    }
+
+    // 1. Scrolled up across 12 scroll positions (5 px apart) at 560 px and 390 px:
+    //    hovering the bottom cut-off row and moving to "Latest" (both one-move
+    //    and sliding across the row) must jump to the end and never fire a row event.
+    for (tag, pane_width) in [("latest-560", px(560.)), ("latest-390", px(390.))] {
+        let (_store, timeline, _key, events, vcx) = open_pane(cx, tag, pane_width, make_items());
+
+        for step in 0..12u32 {
+            let scroll_offset = ListOffset {
+                item_ix: 8,
+                offset_in_item: px(step as f32 * 5.),
+            };
+            for sliding in [false, true] {
+                vcx.read(|cx| timeline.read(cx).list().scroll_to(scroll_offset));
+                vcx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.draw(cx).clear(cx);
+                });
+                assert!(
+                    !vcx.read(|cx| timeline.read(cx).list().is_following_tail()),
+                    "{tag} step {step}: list must be scrolled up"
+                );
+                let latest_b = bounds(vcx, "jump-to-latest");
+
+                let (viewport, cutoff_b) = vcx.read(|cx| {
+                    let list = timeline.read(cx).list();
+                    let vp = list.viewport_bounds();
+                    let pad_y = point(px(0.), px(8.));
+                    let cutoff = (0..40)
+                        .filter_map(|ix| list.bounds_for_item(ix).map(|b| b + pad_y))
+                        .find(|b| b.top() < vp.bottom() && b.bottom() > vp.bottom())
+                        .or_else(|| {
+                            (0..40)
+                                .filter_map(|ix| list.bounds_for_item(ix).map(|b| b + pad_y))
+                                .rfind(|b| b.top() < vp.bottom() && b.bottom() > vp.top())
+                        })
+                        .expect("at least one row is visible at the pane bottom");
+                    (vp, cutoff)
+                });
+                let visible_top = cutoff_b.top().max(viewport.top());
+                let visible_bottom = cutoff_b.bottom().min(viewport.bottom());
+                let hover_pt = point(
+                    cutoff_b.left() + px(40.),
+                    (visible_top + visible_bottom) / 2.,
+                );
+
+                // Hover the cut-off row so its compact toolbar appears.
+                vcx.simulate_mouse_move(hover_pt, None, Default::default());
+                vcx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.draw(cx).clear(cx);
+                });
+                let toolbar_b = bounds(vcx, "row-toolbar");
+                assert!(
+                    !rects_overlap(toolbar_b, latest_b),
+                    "{tag} step {step}: compact toolbar ({toolbar_b:?}) must stay clear of Latest ({latest_b:?})"
+                );
+
+                // Click at 16 px or 24 px above pane bottom inside "Latest" (matching
+                // the lower and middle bands of the button).
+                let target_y = if step % 2 == 0 {
+                    (viewport.bottom() - px(16.))
+                        .clamp(latest_b.top() + px(1.), latest_b.bottom() - px(1.))
+                } else {
+                    (viewport.bottom() - px(24.))
+                        .clamp(latest_b.top() + px(1.), latest_b.bottom() - px(1.))
+                };
+                let click_pt = point(latest_b.center().x, target_y);
+                events.borrow_mut().clear();
+
+                if sliding {
+                    for k in 1..=6 {
+                        let t = k as f32 / 6.;
+                        let pt = point(
+                            hover_pt.x + (click_pt.x - hover_pt.x) * t,
+                            hover_pt.y + (click_pt.y - hover_pt.y) * t,
+                        );
+                        vcx.simulate_mouse_move(pt, None, Default::default());
+                        vcx.update(|window, cx| window.draw(cx).clear(cx));
+                    }
+                }
+                vcx.simulate_click(click_pt, Default::default());
+                vcx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.draw(cx).clear(cx);
+                });
+
+                assert!(
+                    vcx.read(|cx| timeline.read(cx).list().is_following_tail()),
+                    "{tag} step {step} (sliding={sliding}): clicking Latest at {click_pt:?} must jump to bottom"
+                );
+                assert!(
+                    events.borrow().is_empty(),
+                    "{tag} step {step} (sliding={sliding}): clicking Latest must not emit a row event"
+                );
+            }
+        }
+    }
+
+    // 2. With an unsent message ("Cancel all" in the unsent-messages bar) across
+    //    12 scroll positions (5 px apart) at 560 px and 390 px: hovering the
+    //    cut-off row and clicking "Cancel all" must send CancelSend and never
+    //    emit a row event.
+    for (tag, pane_width) in [("unsent-560", px(560.)), ("unsent-390", px(390.))] {
+        let (store, timeline, key, events, vcx) = open_pane(cx, tag, pane_width, make_items());
+        let nav = TimelineNavigationSnapshot {
+            display_window: None,
+            pending_send_transactions: vec![TimelinePendingSendTransaction {
+                transaction_id: "txn-unsent-1".into(),
+                send_state: TimelineSendState::NotSent {
+                    reason: TimelineSendFailureReason::Recoverable,
+                },
+            }],
+            read_marker_event_id: None,
+            read_marker_display_event_id: None,
+            first_unread_event_id: None,
+            first_unread_display_event_id: None,
+            unread_event_count: 0,
+            unread_position: TimelineUnreadPosition::None,
+            newer_event_count: 0,
+            can_jump_to_bottom: true,
+            local_viewed_event_id: None,
+            server_confirmed_read_event_id: None,
+            read_state_sync: TimelineReadStateSync::NotRequested,
+        };
+        vcx.update(|window, cx| {
+            store.update(cx, |_, cx| {
+                cx.emit(StoreEvent::Timeline(TimelineEvent::NavigationUpdated {
+                    key: key.clone(),
+                    snapshot: Box::new(nav),
+                }))
+            });
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+
+        for step in 0..12u32 {
+            let scroll_offset = ListOffset {
+                item_ix: 8,
+                offset_in_item: px(step as f32 * 5.),
+            };
+            vcx.read(|cx| timeline.read(cx).list().scroll_to(scroll_offset));
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+            let unsent_b = bounds(vcx, "unsent-bar");
+            let cancel_b = bounds(vcx, "cancel-all");
+
+            // Find the row straddling the top edge of the unsent bar (the lowest
+            // hoverable row above the bar), falling back to the bottom cut-off row.
+            let (viewport, hover_row_b) = vcx.read(|cx| {
+                let list = timeline.read(cx).list();
+                let vp = list.viewport_bounds();
+                let pad_y = point(px(0.), px(8.));
+                let row = (0..40)
+                    .filter_map(|ix| list.bounds_for_item(ix).map(|b| b + pad_y))
+                    .find(|b| b.top() < unsent_b.top() && b.bottom() > unsent_b.top())
+                    .or_else(|| {
+                        (0..40)
+                            .filter_map(|ix| list.bounds_for_item(ix).map(|b| b + pad_y))
+                            .rfind(|b| b.top() < unsent_b.top() && b.bottom() > vp.top())
+                    })
+                    .expect("a row is visible above the unsent bar");
+                (vp, row)
+            });
+            let visible_top = hover_row_b.top().max(viewport.top());
+            let visible_bottom = hover_row_b.bottom().min(unsent_b.top());
+            let hover_pt = point(
+                hover_row_b.left() + px(40.),
+                (visible_top + visible_bottom) / 2.,
+            );
+
+            for sliding in [false, true] {
+                vcx.simulate_mouse_move(hover_pt, None, Default::default());
+                vcx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.draw(cx).clear(cx);
+                });
+                let toolbar_b = bounds(vcx, "row-toolbar");
+                assert!(
+                    !rects_overlap(toolbar_b, unsent_b),
+                    "{tag} step {step}: compact toolbar ({toolbar_b:?}) must stay clear of unsent-bar ({unsent_b:?})"
+                );
+
+                let before_cancels =
+                    vcx.read(|cx| store.read(cx).watched_action_count("cancel sending"));
+                events.borrow_mut().clear();
+                let click_pt = cancel_b.center();
+                if sliding {
+                    for k in 1..=6 {
+                        let t = k as f32 / 6.;
+                        let pt = point(
+                            hover_pt.x + (click_pt.x - hover_pt.x) * t,
+                            hover_pt.y + (click_pt.y - hover_pt.y) * t,
+                        );
+                        vcx.simulate_mouse_move(pt, None, Default::default());
+                        vcx.update(|window, cx| window.draw(cx).clear(cx));
+                    }
+                }
+                vcx.simulate_click(click_pt, Default::default());
+                vcx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.draw(cx).clear(cx);
+                });
+
+                let after_cancels =
+                    vcx.read(|cx| store.read(cx).watched_action_count("cancel sending"));
+                assert_eq!(
+                    after_cancels,
+                    before_cancels + 1,
+                    "{tag} step {step} (sliding={sliding}): clicking Cancel all must dispatch CancelSend"
+                );
+                assert!(
+                    events.borrow().is_empty(),
+                    "{tag} step {step} (sliding={sliding}): clicking Cancel all must not emit a row event"
+                );
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn compact_hover_toolbar_clears_poll_end_button_in_narrow_pane(cx: &mut TestAppContext) {
+    use koushi_gpui_bridge::state::{
+        SecureBackupGateState, SessionAuthenticationMethod, SessionInfo, SessionState,
+    };
+
+    let mut state = density_state(true, &[]);
+    state.session = SessionState::Ready(SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@me:example.invalid".into(),
+        device_id: "DEVICE".into(),
+        authentication_method: SessionAuthenticationMethod::Unknown,
+    });
+    state.secure_backup_gate = SecureBackupGateState::Ready;
+
+    let poll_item = message(
+        1,
+        serde_json::json!({
+            "sender": "@me:example.invalid",
+            "sender_label": "Me",
+            "body": "Lunch?",
+            "actions": {
+                "can_copy": true,
+                "can_forward": false,
+                "can_reply": true,
+                "can_pin": false,
+                "can_permalink": false,
+                "can_view_source": false,
+            },
+            "poll": {
+                "question": "Lunch?",
+                "kind": "disclosed",
+                "maxSelections": 1,
+                "options": [
+                    { "id": "a", "text": "Ramen", "voteCount": 2, "votedByMe": true, "isWinner": false },
+                    { "id": "b", "text": "Sushi", "voteCount": 1, "votedByMe": false, "isWinner": false },
+                ],
+                "ownVoteOptionIds": ["a"],
+                "totalVotes": 3,
+                "resultsVisible": true,
+                "isEnded": false,
+                "canVote": true,
+                "canEnd": true,
+            },
+        }),
+    );
+
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let dir = std::env::temp_dir().join(format!(
+        "koushi-gpui-rows-compact-poll-{}",
+        std::process::id()
+    ));
+    let (bridge, rx) = Bridge::start(dir).unwrap();
+    drop(rx);
+    let (tx, msgs) = futures::channel::mpsc::unbounded();
+    tx.unbounded_send(BridgeMsg::State(Arc::new(state)))
+        .unwrap();
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    cx.run_until_parked();
+    let media = cx.new(|_| MediaCache::new(store.clone()));
+    let key = TimelineKey::room(
+        AccountKey("@me:example.invalid".into()),
+        "!room:example.invalid",
+    );
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut subscription = None;
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let timeline =
+            cx.new(|cx| TimelineView::new(store.clone(), media.clone(), key.clone(), cx));
+        let seen = events.clone();
+        subscription = Some(cx.subscribe(&timeline, move |_, _, event: &RowEvent, _| {
+            seen.borrow_mut().push(event.clone());
+        }));
+        let frame = cx.new(|_| Frame {
+            timeline,
+            width: px(390.),
+        });
+        Root::new(frame, window, cx)
+    });
+    std::mem::forget(subscription);
+    vcx.update(|window, cx| {
+        store.update(cx, |_, cx| {
+            cx.emit(StoreEvent::Timeline(TimelineEvent::InitialItems {
+                request_id: None,
+                cause_request_id: None,
+                key,
+                actor_generation: 1,
+                generation: TimelineGeneration(1),
+                items: vec![poll_item],
+            }))
+        });
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+
+    let row_b = bounds(vcx, "row");
+    let poll_end_b = bounds(vcx, "poll-end");
+    let hover_pt = point(row_b.left() + px(40.), row_b.top() + px(24.));
+    vcx.simulate_mouse_move(hover_pt, None, Default::default());
+    vcx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+
+    let toolbar_b = bounds(vcx, "row-toolbar");
+    assert!(
+        !rects_overlap(toolbar_b, poll_end_b),
+        "compact hover toolbar ({toolbar_b:?}) must not overlap poll End button ({poll_end_b:?}) in a 390 px pane"
+    );
+
+    // Even clicking near the bottom edge of the End button stays clear of the toolbar.
+    events.borrow_mut().clear();
+    let near_bottom = point(poll_end_b.center().x, poll_end_b.bottom() - px(2.));
+    vcx.simulate_click(near_bottom, Default::default());
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        events.borrow().is_empty(),
+        "clicking near the bottom of poll End button must not emit a row toolbar event"
+    );
+}
+
 const BARE_URL: &str = "https://example.invalid/docs/123";
 const TRAILING_PROSE: &str = "See details";
 
