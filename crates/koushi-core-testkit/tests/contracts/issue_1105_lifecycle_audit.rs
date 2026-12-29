@@ -6,7 +6,7 @@ use koushi_core::{
 use koushi_key::InMemoryCredentialBackend;
 use koushi_state::SessionAuthenticationMethod;
 use koushi_state::SessionInfo;
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, task::Poll, time::Duration};
 
 fn manager() -> (tempfile::TempDir, tempfile::TempDir, AccountRuntimeManager) {
     let data = tempfile::tempdir().unwrap();
@@ -94,20 +94,27 @@ async fn signed_out_removal_does_not_block_unrelated_selection_with_retained_con
         .unwrap();
     let other = manager.add_account_tab().await.unwrap();
     let connection = manager.tab_connection(&original).unwrap();
-    let mut removal = Box::pin(manager.remove_signed_out_tab(&original));
-    let completed = tokio::time::timeout(Duration::from_millis(200), &mut removal)
-        .await
-        .is_ok();
-    let selected = tokio::time::timeout(Duration::from_millis(200), manager.select_tab(&other))
-        .await
-        .is_ok();
+    // Removal retires the child off the lifecycle gate, so it must finish
+    // while the connection is retained. A generous bound only turns a
+    // regression into a failure instead of a hung test.
+    let removed = tokio::time::timeout(
+        Duration::from_secs(10),
+        manager.remove_signed_out_tab(&original),
+    )
+    .await
+    .expect("signed-out removal waited for the retained connection")
+    .unwrap();
+    assert!(removed);
+
+    // The unrelated add-account tab has no store await, so with the gate
+    // released its selection completes on the first poll while the original
+    // connection is still retained. A held gate leaves it pending.
+    let mut selection = std::pin::pin!(manager.select_tab(&other));
+    let selected = std::future::poll_fn(|cx| Poll::Ready(selection.as_mut().poll(cx))).await;
     drop(connection);
-    if !completed {
-        removal.await.unwrap();
-    }
     manager.shutdown_all_checked().await.unwrap();
     assert!(
-        selected,
-        "signed-out removal also retains operation_gate while shutdown waits for connection drop"
+        matches!(selected, Poll::Ready(Ok(true))),
+        "signed-out removal also retains operation_gate while shutdown waits for connection drop: {selected:?}"
     );
 }
