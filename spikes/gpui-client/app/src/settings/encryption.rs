@@ -587,12 +587,25 @@ impl Render for EncryptionPage {
                                     .disabled(resetting)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let store = this.store.clone();
+                                        let homeserver = match &store.read(cx).state().session {
+                                            SessionState::Ready(info)
+                                            | SessionState::Locked(info) => info.homeserver.clone(),
+                                            _ => String::new(),
+                                        };
                                         let title = tf("trust.resetIdentityConfirmTitle", &[("account", &user)]);
+                                        let body = format!(
+                                            "{}\n\n{}",
+                                            tf(
+                                                "settings.signOutTarget",
+                                                &[("userId", &user), ("homeserver", &homeserver)],
+                                            ),
+                                            t("trust.resetIdentityConfirmBody"),
+                                        );
                                         ui::confirm(
                                             window,
                                             cx,
                                             title,
-                                            t("trust.resetIdentityConfirmBody"),
+                                            body,
                                             t("trust.resetIdentityConfirmAction"),
                                             move |_, cx| {
                                                 ui::send(&store, cx, t("trust.identityReset"), |request_id| {

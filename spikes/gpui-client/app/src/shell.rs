@@ -2,6 +2,9 @@
 //! under it. Each account gets views of its own, made when its tab is shown and
 //! dropped when another one is, so nothing of one account can linger in another.
 
+use std::collections::HashSet;
+
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
@@ -179,6 +182,7 @@ enum Next {
     Open(Banner),
     Settings,
     SignOut,
+    SignOutAndRemove,
 }
 
 struct Shown {
@@ -202,6 +206,9 @@ pub struct Shell {
     /// Prefills the first sign-in form.
     login: Option<Login>,
     next: Option<(AccountTabId, Next)>,
+    /// Tabs the user confirmed "Sign out and remove" for; removed once Core
+    /// reports the tab as `SignedOut`.
+    remove_after_sign_out: HashSet<AccountTabId>,
     #[cfg(feature = "local-qa")]
     test_leading_inset: Option<f32>,
     #[cfg(feature = "local-qa")]
@@ -268,6 +275,7 @@ impl Shell {
             shown: None,
             login,
             next: None,
+            remove_after_sign_out: HashSet::new(),
             #[cfg(feature = "local-qa")]
             test_leading_inset: None,
             #[cfg(feature = "local-qa")]
@@ -435,12 +443,33 @@ impl Shell {
         cx.notify();
     }
 
-    /// An account that was just signed out gets a form that names it.
+    /// An account that was just signed out gets a form that names it, or is
+    /// removed if the user chose "Sign out and remove".
     fn follow_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut removing_shown = false;
+        let pending: Vec<AccountTabId> = self.remove_after_sign_out.iter().cloned().collect();
+        for tab in pending {
+            match self.tabs.read(cx).tab(tab.as_str()).map(|t| t.status) {
+                None => {
+                    self.remove_after_sign_out.remove(&tab);
+                }
+                Some(Status::SignedOut) => {
+                    self.remove_after_sign_out.remove(&tab);
+                    if self.shown.as_ref().is_some_and(|shown| shown.tab == tab) {
+                        removing_shown = true;
+                    }
+                    self.tabs.read(cx).accounts().close(tab);
+                }
+                Some(_) => {}
+            }
+        }
         let Some(shown) = &mut self.shown else { return };
         let tab = shown.tab.clone();
         let signed_out = signed_out(self.tabs.read(cx).tab(tab.as_str()));
-        if std::mem::replace(&mut shown.signed_out, signed_out) != signed_out && signed_out {
+        if std::mem::replace(&mut shown.signed_out, signed_out) != signed_out
+            && signed_out
+            && !removing_shown
+        {
             self.show(tab, window, cx);
         }
     }
@@ -473,7 +502,42 @@ impl Shell {
             Next::Settings => {
                 settings::SettingsDialog::open(store, window, cx);
             }
-            Next::SignOut => settings::confirm_sign_out(store, window, cx),
+            Next::SignOut => {
+                let weak = cx.weak_entity();
+                let tab_id = tab.clone();
+                let on_confirm = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                    weak.update(cx, |this, _| {
+                        this.remove_after_sign_out.remove(&tab_id);
+                    })
+                    .ok();
+                });
+                settings::confirm_sign_out_with_options(
+                    store,
+                    Some(tab.as_str().to_owned()),
+                    false,
+                    Some(on_confirm),
+                    window,
+                    cx,
+                );
+            }
+            Next::SignOutAndRemove => {
+                let weak = cx.weak_entity();
+                let tab_id = tab.clone();
+                let on_confirm = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                    weak.update(cx, |this, _| {
+                        this.remove_after_sign_out.insert(tab_id.clone());
+                    })
+                    .ok();
+                });
+                settings::confirm_sign_out_with_options(
+                    store,
+                    Some(tab.as_str().to_owned()),
+                    true,
+                    Some(on_confirm),
+                    window,
+                    cx,
+                );
+            }
         }
     }
 
@@ -591,7 +655,12 @@ impl Shell {
         );
         let theme = cx.theme();
         let weak = cx.entity().downgrade();
-        let signed_in = tab.account_key.is_some() && tab.status != Status::SignedOut;
+        let signed_in = tab.account_key.is_some()
+            && matches!(
+                tab.status,
+                Status::Ready | Status::NeedsVerification | Status::Error
+            );
+        let has_settings = matches!(tab.status, Status::Ready | Status::NeedsVerification);
         let (select, close) = (id.clone(), id.clone());
         let body = h_flex()
             .id(SharedString::from(format!("account-tab-{}", tab.id)))
@@ -690,9 +759,14 @@ impl Shell {
                         .ok();
                 })
             };
-            menu.item(entry("accountTabs.menuAccountSettings", || Next::Settings))
-                .separator()
-                .item(entry("accountTabs.menuSignOut", || Next::SignOut))
+            menu.when(has_settings, |menu| {
+                menu.item(entry("accountTabs.menuAccountSettings", || Next::Settings))
+                    .separator()
+            })
+            .item(entry("accountTabs.menuSignOut", || Next::SignOut))
+            .item(entry("accountTabs.menuSignOutAndRemove", || {
+                Next::SignOutAndRemove
+            }))
         })
         .into_any_element()
     }
@@ -721,7 +795,19 @@ fn signals(tab: &AccountTabSummary, cx: &App) -> Vec<AnyElement> {
                 signals.push(crate::ui::badge(unread, tokens.mention).into_any_element());
             }
             if invites > 0 {
-                signals.push(crate::ui::badge(invites, tokens.success).into_any_element());
+                let label = tf(
+                    "accountTabs.inviteCount",
+                    &[("count", &invites.to_string())],
+                );
+                signals.push(
+                    crate::ui::badge(invites, tokens.success)
+                        .id(SharedString::from(format!("account-tab-invite-{}", tab.id)))
+                        .test_support()
+                        .aria_label(label.clone())
+                        .test_text(label.clone())
+                        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                        .into_any_element(),
+                );
             }
             if signals.is_empty() {
                 signals.push(dot(tokens.success));

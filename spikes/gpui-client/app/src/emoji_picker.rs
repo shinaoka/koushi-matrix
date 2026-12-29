@@ -15,8 +15,9 @@ use std::{
 };
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
-        ActiveTheme as _, Sizable as _, h_flex,
+        ActiveTheme as _, Icon, Sizable as _, h_flex,
         input::{Input, InputEvent, InputState},
         scroll::ScrollableElement as _,
         tooltip::Tooltip,
@@ -27,17 +28,25 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::lookup_renderable_thumbnail;
 use koushi_gpui_bridge::{
-    protocol::{AccountCommand, AppCommand, CoreCommand, ImagePacksRequest},
+    protocol::{AccountCommand, AppCommand, CoreCommand, ImagePacksRequest, RequestId},
     state::{
         ComposerSettings, ImagePackScope, ImagePacksLoadState, SettingsPatch, SettingsPatchScope,
     },
 };
 use koushi_state::{AvatarThumbnailState, normalize_cjk_search_text, resolve_image_packs_view};
 
-use crate::{i18n::t, store::Store};
+use crate::{
+    i18n::{t, tf},
+    store::{Store, StoreEvent},
+};
 
 const CELL: f32 = 32.;
 const DEFAULT_WIDTH: f32 = 284.;
+const DEFAULT_HEIGHT: f32 = 340.;
+const MAX_WIDTH: f32 = 640.;
+const MIN_HEIGHT: f32 = 240.;
+const MAX_HEIGHT: f32 = 600.;
+const RESIZE_KEY_STEP: f32 = 20.;
 /// Core keeps this many recent emojis.
 pub const MAX_RECENT: usize = 24;
 
@@ -323,6 +332,17 @@ struct EmojiPickerState {
     images: HashMap<String, Arc<RenderImage>>,
     undecodable: HashSet<String>,
     asked_thumbnails: HashSet<String>,
+    /// Live size during a resize gesture, before Core confirms the saved value.
+    draft_size: Option<(f32, f32)>,
+    /// Last saved size seen from Core; a change clears `draft_size`.
+    last_saved_size: Option<[u16; 2]>,
+    /// Active pointer resize drag: start pointer position and start preferred size.
+    resizing: Option<(Point<Pixels>, (f32, f32))>,
+    /// In-flight `UpdateSettings` request saving `emoji_picker_size`.
+    size_save_request: Option<RequestId>,
+    /// Set when the last picker size save failed; cleared on the next resize.
+    size_save_failed: bool,
+    resize_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -333,17 +353,37 @@ impl EmojiPickerState {
             if matches!(event, InputEvent::Change) {
                 this.query = input.read(cx).value().trim().to_owned();
                 this.selected = 0;
-                let (_, columns) = this.grid_size(window, cx);
+                let (_, columns, _) = this.grid_size(window, cx);
                 this.rebuild(columns, cx);
                 cx.notify();
             }
         });
-        let store_sub = cx.observe(&store, |_, _, cx| cx.notify());
+        let store_sub = cx.observe(&store, |this, store, cx| {
+            let saved = store.read(cx).state().settings.values.window.emoji_picker_size;
+            if saved != this.last_saved_size {
+                this.last_saved_size = saved;
+                if this.resizing.is_none() {
+                    this.draft_size = None;
+                }
+                this.size_save_failed = false;
+            }
+            cx.notify();
+        });
+        let store_events = cx.subscribe(&store, |this, _, event, cx| {
+            if let StoreEvent::Failed { request_id, .. } = event
+                && this.size_save_request == Some(*request_id)
+            {
+                this.size_save_request = None;
+                this.size_save_failed = true;
+                cx.notify();
+            }
+        });
         let release = cx.on_release(|this, cx| {
             for (_, image) in this.images.drain() {
                 cx.drop_image(image, None);
             }
         });
+        let last_saved_size = store.read(cx).state().settings.values.window.emoji_picker_size;
         let mut this = Self {
             store,
             input,
@@ -360,13 +400,25 @@ impl EmojiPickerState {
             images: HashMap::new(),
             undecodable: HashSet::new(),
             asked_thumbnails: HashSet::new(),
-            _subscriptions: vec![input_sub, store_sub, release],
+            draft_size: None,
+            last_saved_size,
+            resizing: None,
+            size_save_request: None,
+            size_save_failed: false,
+            resize_focus: cx.focus_handle(),
+            _subscriptions: vec![input_sub, store_sub, store_events, release],
         };
         this.ask_for_packs(cx);
         this
     }
 
-    fn grid_size(&self, window: &Window, cx: &App) -> (Size<Pixels>, usize) {
+    fn preferred_size(&self, cx: &App) -> (f32, f32) {
+        if let Some(draft) = self.draft_size {
+            return (
+                draft.0.clamp(DEFAULT_WIDTH, MAX_WIDTH),
+                draft.1.clamp(MIN_HEIGHT, MAX_HEIGHT),
+            );
+        }
         let saved = self
             .store
             .read(cx)
@@ -375,20 +427,57 @@ impl EmojiPickerState {
             .values
             .window
             .emoji_picker_size;
-        let (width, height) = saved.map_or((DEFAULT_WIDTH, 340.), |[width, height]| {
+        saved.map_or((DEFAULT_WIDTH, DEFAULT_HEIGHT), |[width, height]| {
             (
-                f32::from(width).clamp(DEFAULT_WIDTH, 640.),
-                f32::from(height).clamp(240., 600.),
+                f32::from(width).clamp(DEFAULT_WIDTH, MAX_WIDTH),
+                f32::from(height).clamp(MIN_HEIGHT, MAX_HEIGHT),
             )
-        });
+        })
+    }
+
+    fn grid_size(&self, window: &Window, cx: &App) -> (Size<Pixels>, usize, Option<SharedString>) {
+        let (preferred_w, preferred_h) = self.preferred_size(cx);
         let viewport = window.viewport_size();
         // The enclosing Popover adds p_3 on each side and 8px window margins.
         let chrome = rems(1.5).to_pixels(window.rem_size()) + px(16.);
-        let width = px(width).min((viewport.width - chrome).max(px(1.)));
-        let height = px(height).min((viewport.height - chrome).max(px(1.)));
+        let width = px(preferred_w).min((viewport.width - chrome).max(px(1.)));
+        let height = px(preferred_h).min((viewport.height - chrome).max(px(1.)));
         let inset = rems(1.).to_pixels(window.rem_size());
         let columns = ((width - inset).as_f32() / CELL) as usize;
-        (size(width, height), columns.max(1))
+        let drawn_w = width.as_f32().round() as u32;
+        let drawn_h = height.as_f32().round() as u32;
+        let saved_w = preferred_w.round() as u32;
+        let saved_h = preferred_h.round() as u32;
+        let clipped = (drawn_w < saved_w || drawn_h < saved_h).then(|| {
+            let drawn = format!("{drawn_w}×{drawn_h}");
+            let saved = format!("{saved_w}×{saved_h}");
+            tf(
+                "composer.emojiClipped",
+                &[("drawn", &drawn), ("saved", &saved)],
+            )
+        });
+        (size(width, height), columns.max(1), clipped)
+    }
+
+    fn save_size(&mut self, width: f32, height: f32, cx: &mut Context<Self>) {
+        let w = width.clamp(DEFAULT_WIDTH, MAX_WIDTH).round() as u16;
+        let h = height.clamp(MIN_HEIGHT, MAX_HEIGHT).round() as u16;
+        self.size_save_failed = false;
+        let store = self.store.read(cx);
+        let mut window_settings = store.state().settings.values.window;
+        window_settings.emoji_picker_size = Some([w, h]);
+        let request_id = store.bridge().send(|request_id| {
+            CoreCommand::App(AppCommand::UpdateSettings {
+                request_id,
+                patch: SettingsPatch {
+                    scope: Some(SettingsPatchScope::App),
+                    window: Some(window_settings),
+                    ..Default::default()
+                },
+            })
+        });
+        self.size_save_request = Some(request_id);
+        cx.notify();
     }
 
     fn sources(&self, columns: usize, cx: &App) -> (ImagePacksLoadState, Vec<String>, usize) {
@@ -642,7 +731,7 @@ impl Render for EmojiPickerState {
             self.focused = true;
             self.input.update(cx, |input, cx| input.focus(window, cx));
         }
-        let (size, columns) = self.grid_size(window, cx);
+        let (size, columns, clipped) = self.grid_size(window, cx);
         if self.built_from != self.sources(columns, cx) {
             self.rebuild(columns, cx);
         }
@@ -650,6 +739,7 @@ impl Render for EmojiPickerState {
         let categories = self.categories();
         let empty = self.cells.is_empty();
         let searching = !self.query.is_empty();
+        let resize_label = t("composer.emojiResize");
         let tabs = h_flex()
             .id("emoji-categories")
             .overflow_x_scroll()
@@ -675,13 +765,47 @@ impl Render for EmojiPickerState {
         v_flex()
             .id("emoji-picker")
             .debug_selector(|| "emoji-picker".to_owned())
+            .relative()
             .w(size.width)
             .h(size.height)
             .gap_2()
             .p_2()
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let Some((origin, (start_w, start_h))) = this.resizing else {
+                    return;
+                };
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.resizing = None;
+                    if let Some((w, h)) = this.draft_size {
+                        this.save_size(w, h, cx);
+                    }
+                    return;
+                }
+                let next_w = (start_w + f32::from(event.position.x - origin.x))
+                    .clamp(DEFAULT_WIDTH, MAX_WIDTH);
+                let next_h = (start_h + f32::from(event.position.y - origin.y))
+                    .clamp(MIN_HEIGHT, MAX_HEIGHT);
+                this.draft_size = Some((next_w, next_h));
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.resizing.take().is_some()
+                        && let Some((w, h)) = this.draft_size
+                    {
+                        this.save_size(w, h, cx);
+                    }
+                }),
+            )
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let m = &event.keystroke.modifiers;
                 if m.shift || m.control || m.alt || m.platform {
+                    return;
+                }
+                // Arrow keys on the resize handle resize the picker instead of
+                // moving the grid selection.
+                if this.resize_focus.is_focused(window) {
                     return;
                 }
                 // Keys that confirm an IME candidate belong to the IME.
@@ -703,8 +827,52 @@ impl Render for EmojiPickerState {
                     cx.stop_propagation();
                 }
             }))
-            .child(Input::new(&self.input).small().cleanable(true))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.input).small().cleanable(true)),
+                    )
+                    .when_some(clipped, |row, label| {
+                        row.child(
+                            div()
+                                .id("emoji-picker-clipped")
+                                .test_support()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(22.))
+                                .rounded_md()
+                                .text_color(theme.muted_foreground)
+                                .aria_label(label.clone())
+                                .test_text(label.clone())
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(label.clone()).build(window, cx)
+                                })
+                                .child(
+                                    Icon::empty()
+                                        .path("icons/chevrons-down-up.svg")
+                                        .size_3p5(),
+                                ),
+                        )
+                    }),
+            )
             .when(!searching, |d| d.child(tabs))
+            .when(self.size_save_failed, |this| {
+                let text = t("composer.emojiSizeSaveFailed");
+                this.child(
+                    crate::ui::problem(text.clone(), cx)
+                        .id("emoji-size-save-failed")
+                        .test_support()
+                        .test_text(text),
+                )
+            })
             .child(if empty {
                 div()
                     .flex_1()
@@ -735,6 +903,55 @@ impl Render for EmojiPickerState {
                     .vertical_scrollbar(&self.scroll)
                     .into_any_element()
             })
+            .child(
+                div()
+                    .id("emoji-picker-resize")
+                    .test_support()
+                    .track_focus(&self.resize_focus)
+                    .role(Role::Button)
+                    .aria_label(resize_label.clone())
+                    .test_text(resize_label.clone())
+                    .absolute()
+                    .bottom_0()
+                    .right_0()
+                    .size(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::ResizeUpLeftDownRight)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(resize_label.clone()).build(window, cx)
+                    })
+                    .child("⋰")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&this.resize_focus, cx);
+                            let start = this.preferred_size(cx);
+                            this.resizing = Some((event.position, start));
+                            this.draft_size = Some(start);
+                            cx.notify();
+                        }),
+                    )
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        let (dx, dy) = match event.keystroke.key.as_str() {
+                            "left" => (-RESIZE_KEY_STEP, 0.),
+                            "right" => (RESIZE_KEY_STEP, 0.),
+                            "up" => (0., -RESIZE_KEY_STEP),
+                            "down" => (0., RESIZE_KEY_STEP),
+                            _ => return,
+                        };
+                        cx.stop_propagation();
+                        let (w, h) = this.preferred_size(cx);
+                        let next_w = (w + dx).clamp(DEFAULT_WIDTH, MAX_WIDTH);
+                        let next_h = (h + dy).clamp(MIN_HEIGHT, MAX_HEIGHT);
+                        this.draft_size = Some((next_w, next_h));
+                        this.save_size(next_w, next_h, cx);
+                    })),
+            )
     }
 }
 

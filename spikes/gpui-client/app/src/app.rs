@@ -1,9 +1,10 @@
 //! The window: session screens, or sidebar + room + thread.
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, Size, StyledExt as _,
         WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
@@ -21,9 +22,9 @@ use koushi_gpui_bridge::{
         TimelineKind,
     },
     state::{
-        EventNavigationSource, EventNavigationState, MissingTargetPolicy, NativeNotificationTarget,
-        RoomListItem, RoomSummary, SessionState, ThemePreference, ThreadOpenIntent,
-        ThreadPaneState, compose_sidebar_for_state,
+        AppState, EventNavigationSource, EventNavigationState, MissingTargetPolicy,
+        NativeNotificationTarget, RoomListItem, RoomSummary, SessionState, ThemePreference,
+        ThreadOpenIntent, ThreadPaneState, compose_sidebar_for_state,
     },
 };
 
@@ -1840,6 +1841,53 @@ impl KoushiApp {
         });
     }
 
+    /// In-progress notice while Core opens an event navigation target (#1146, #1848).
+    fn navigation_opening(&self, state: &AppState, cx: &mut Context<Self>) -> Option<Div> {
+        if !matches!(
+            state.navigation.event_navigation,
+            EventNavigationState::Opening { .. }
+        ) {
+            return None;
+        }
+        let text = i18n::t("navigation.opening");
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .id("navigation-opening")
+                .test_support()
+                .w_full()
+                .flex_none()
+                .px_4()
+                .py_2()
+                .gap_2()
+                .items_center()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.muted)
+                .child(Spinner::new().with_size(Size::XSmall))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(theme.foreground)
+                        .child(text.clone())
+                        .test_text(text),
+                )
+                .child(
+                    Button::new("navigation-opening-cancel")
+                        .ghost()
+                        .small()
+                        .label(i18n::t("action.cancel"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.read(cx).bridge().send(|request_id| {
+                                CoreCommand::App(AppCommand::CloseFocusedContext { request_id })
+                            });
+                        })),
+                ),
+        )
+    }
+
     fn thread_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         header(cx)
             .child(
@@ -2042,6 +2090,7 @@ impl Render for KoushiApp {
                     .h_full()
                     .child(self.own_sessions.clone())
                     .child(self.key_question.clone())
+                    .children(self.navigation_opening(&state, cx))
                     .child(div().flex().w_full().flex_1().min_h_0().child(main)),
             )
             .children(thread.map(|thread| {

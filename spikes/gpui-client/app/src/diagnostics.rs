@@ -5,6 +5,7 @@ use std::{ops::Range, rc::Rc};
 
 use futures::channel::oneshot;
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Icon, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -12,6 +13,7 @@ use gpui_kit::{
         scroll::ScrollableElement as _,
         v_flex,
     },
+    prelude::FluentBuilder as _,
     *,
 };
 use koushi_gpui_bridge::diagnostics::{REPORT_FILE_NAME, save_report};
@@ -101,9 +103,14 @@ impl Diagnostics {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        if self.status == Some("diagnostics.saving") {
+            return;
+        }
         let Some(report) = self.report.clone() else {
             return;
         };
+        self.status = Some("diagnostics.saving");
+        cx.notify();
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let downloads = home.map(|home| home.join("Downloads")).unwrap_or_default();
         let chosen = cx.prompt_for_new_path(&downloads, Some(REPORT_FILE_NAME));
@@ -132,10 +139,12 @@ impl Render for Diagnostics {
         let theme = cx.theme();
         let height = (window.viewport_size().height - px(330.)).clamp(px(120.), px(520.));
         let ready = self.report.is_some();
+        let saving = self.status == Some("diagnostics.saving");
         let status = match (ready, self.status) {
             (true, Some("diagnostics.collecting")) => None,
             (_, status) => status,
         };
+        let status_text = status.map(t);
         let note = h_flex()
             .items_start()
             .gap_2()
@@ -197,11 +206,15 @@ impl Render for Diagnostics {
             )
             .child(
                 div()
+                    .id("diagnostics-status")
+                    .test_support()
                     .h(px(18.))
                     .truncate()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .children(status.map(t)),
+                    .when_some(status_text, |this, text| {
+                        this.child(text.clone()).test_text(text)
+                    }),
             )
             .child(
                 h_flex()
@@ -212,7 +225,7 @@ impl Render for Diagnostics {
                         Button::new("diagnostics-save")
                             .icon(Icon::empty().path("icons/download.svg"))
                             .label(t("diagnostics.save"))
-                            .disabled(!ready)
+                            .disabled(!ready || saving)
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                     )
                     .child(

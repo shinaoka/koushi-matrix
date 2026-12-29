@@ -151,12 +151,132 @@ pub fn apply_theme(preference: ThemePreference, window: &mut Window, cx: &mut Ap
     reapply_zoom(cx);
 }
 
+/// The localized copy of a sign-out confirmation dialog (#1504): names the
+/// target account and homeserver, notes whether the tab is also removed, and
+/// says other signed-in accounts stay signed in when there is at least one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignOutConfirmation {
+    pub title: SharedString,
+    pub description: SharedString,
+    pub ok_label: SharedString,
+}
+
+/// Builds the title, message body and action label for signing out an account.
+pub fn sign_out_confirmation(
+    user_id: &str,
+    homeserver: &str,
+    remove_tab: bool,
+    others_signed_in: bool,
+) -> SignOutConfirmation {
+    let target = tf(
+        "settings.signOutTarget",
+        &[("userId", user_id), ("homeserver", homeserver)],
+    );
+    let body = t(if remove_tab {
+        "settings.signOutAndRemoveBody"
+    } else {
+        "settings.signOutBody"
+    });
+    let mut parts = vec![target, body];
+    if others_signed_in {
+        parts.push(t("settings.signOutOthersStay"));
+    }
+    let description: SharedString = parts
+        .iter()
+        .map(SharedString::as_ref)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+        .into();
+    let title = tf(
+        if remove_tab {
+            "settings.signOutAndRemoveTitle"
+        } else {
+            "settings.signOutAccountTitle"
+        },
+        &[("account", user_id)],
+    );
+    let ok_label = t(if remove_tab {
+        "settings.signOutAndRemoveAction"
+    } else {
+        "settings.signOutConfirmAction"
+    });
+    SignOutConfirmation {
+        title,
+        description,
+        ok_label,
+    }
+}
+
+fn is_signed_in_tab(tab: &koushi_gpui_bridge::accounts::AccountTabSummary) -> bool {
+    use koushi_gpui_bridge::accounts::AccountTabStatus as Status;
+    tab.account_key.is_some() && !matches!(tab.status, Status::SignedOut | Status::AddAccount)
+}
+
+fn other_accounts_signed_in(target_tab: Option<&str>, target_user: &str, cx: &App) -> bool {
+    let Some(tabs) = crate::accounts::tabs(cx) else {
+        return false;
+    };
+    let snapshot = tabs.read(cx).tabs();
+    let current_id = target_tab.or_else(|| {
+        (!snapshot.selected_tab_id.is_empty()).then_some(snapshot.selected_tab_id.as_str())
+    });
+    snapshot.tabs.iter().any(|other| {
+        if !is_signed_in_tab(other) {
+            return false;
+        }
+        match current_id {
+            Some(id) => other.id != id,
+            None => other.account_key.as_deref() != Some(target_user),
+        }
+    })
+}
+
+fn sign_out_target_info(
+    store: &Entity<Store>,
+    target_tab: Option<&str>,
+    cx: &App,
+) -> (String, String) {
+    match &store.read(cx).state().session {
+        SessionState::Ready(info) | SessionState::Locked(info) => {
+            return (info.user_id.clone(), info.homeserver.clone());
+        }
+        _ => {}
+    }
+    if let Some(tabs) = crate::accounts::tabs(cx) {
+        let tabs = tabs.read(cx);
+        let tab = target_tab
+            .and_then(|id| tabs.tab(id))
+            .or_else(|| tabs.tab(tabs.tabs().selected_tab_id.as_str()));
+        if let Some(tab) = tab {
+            let user_id = tab
+                .account_key
+                .clone()
+                .unwrap_or_else(|| crate::accounts::tab_label(tab).to_string());
+            let homeserver = tab.homeserver.clone().unwrap_or_default();
+            return (user_id, homeserver);
+        }
+    }
+    (String::new(), String::new())
+}
+
 /// Asks before signing out, naming what is lost.
 pub fn confirm_sign_out(store: Entity<Store>, window: &mut Window, cx: &mut App) {
-    let account = match &store.read(cx).state().session {
-        SessionState::Ready(info) | SessionState::Locked(info) => info.user_id.clone(),
-        _ => String::new(),
-    };
+    confirm_sign_out_with_options(store, None, false, None, window, cx);
+}
+
+/// Asks before signing out, optionally also removing the account tab once
+/// Core reports the tab as signed out.
+pub fn confirm_sign_out_with_options(
+    store: Entity<Store>,
+    target_tab: Option<String>,
+    remove_tab: bool,
+    on_confirm: Option<std::rc::Rc<dyn Fn(&mut Window, &mut App)>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (user_id, homeserver) = sign_out_target_info(&store, target_tab.as_deref(), cx);
+    let others_signed_in = other_accounts_signed_in(target_tab.as_deref(), &user_id, cx);
+    let copy = sign_out_confirmation(&user_id, &homeserver, remove_tab, others_signed_in);
     store
         .read(cx)
         .bridge()
@@ -169,11 +289,12 @@ pub fn confirm_sign_out(store: Entity<Store>, window: &mut Window, cx: &mut App)
     window.open_alert_dialog(cx, move |dialog, _, _| {
         let store = store.clone();
         let choice = keep.clone();
+        let on_confirm = on_confirm.clone();
         dialog
-            .title(tf("settings.signOutAccountTitle", &[("account", &account)]))
+            .title(copy.title.clone())
             .child(keep.clone())
-            .description(t("settings.signOutBody"))
-            .ok_text(t("settings.signOutConfirmAction"))
+            .description(copy.description.clone())
+            .ok_text(copy.ok_label.clone())
             .ok_variant(ButtonVariant::Danger)
             .show_cancel(true)
             .cancel_text(t("action.cancel"))
@@ -184,6 +305,9 @@ pub fn confirm_sign_out(store: Entity<Store>, window: &mut Window, cx: &mut App)
                         .read(cx)
                         .bridge()
                         .kept_recovery_key(KeptRecoveryKeyOperation::Forget);
+                }
+                if let Some(on_confirm) = &on_confirm {
+                    on_confirm(window, cx);
                 }
                 Sidebar::sign_out(&store, cx);
                 window.close_all_dialogs(cx);
