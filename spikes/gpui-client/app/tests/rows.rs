@@ -2,14 +2,18 @@
 
 extern crate gpui_kit as gpui;
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui_kit::{
-    AppContext as _, Bounds, ClipboardItem, Context, Entity, IntoElement, ListOffset, MouseButton,
-    ParentElement as _, Pixels, Point, Render, Styled as _, TestAppContext, VisualTestContext,
-    Window,
+    AppContext as _, Bounds, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
+    ListOffset, MouseButton, ParentElement as _, Pixels, Point, Render, Styled as _,
+    TestAppContext, VisualTestContext, Window,
     base::{TextSelection, test_support::texts},
-    component::Root,
+    component::{Root, v_flex},
     div, point, px,
 };
 use koushi_gpui_bridge::{
@@ -2044,6 +2048,374 @@ fn compact_hover_toolbar_clears_quote_and_code_copy_and_does_not_click_through(
                 && (after.right() - before.right()).abs() <= px(0.5),
             "compact toolbar must not jump when reactions/readers arrive while hovered: before={before:?} after={after:?}"
         );
+    }
+
+    // 4. Compact hover toolbar stays strictly inside its own row (0 px
+    //    overhang) so hovering a row above a pinned grouped row at 390 px
+    //    never covers the next row's readers or blocks clicking them.
+    {
+        let e2 = event_id(2);
+        let keys3 = reaction_list(&["👍", "🎉", "❤️"]);
+        let upper = message(
+            1,
+            serde_json::json!({
+                "sender": "@alexandra:example.invalid",
+                "sender_label": "Alexandra Smith",
+                "body": "Upper message above a pinned grouped row",
+                "actions": {
+                    "can_copy": true,
+                    "can_forward": false,
+                    "can_reply": true,
+                    "can_pin": false,
+                    "can_permalink": false,
+                    "can_view_source": false,
+                },
+            }),
+        );
+        let lower_grouped = message(
+            2,
+            serde_json::json!({
+                "sender": "@alexandra:example.invalid",
+                "sender_label": "Alexandra Smith",
+                "body": "Pinned grouped continuation with readers",
+                "reactions": keys3,
+            }),
+        );
+        let mut items = vec![upper, lower_grouped];
+        // Enough rows below to overflow the 600 px viewport so the list
+        // reports concrete item bounds for rows 0 and 1.
+        for n in 3..=16u32 {
+            items.push(message(
+                n,
+                serde_json::json!({
+                    "sender": "@member:example.invalid",
+                    "sender_label": "Member",
+                    "body": format!("Trailing row {n}"),
+                }),
+            ));
+        }
+        let (_s, timeline, _tx, _k, events, vcx) = open_live_timeline_with_width_and_events(
+            cx,
+            "compact-toolbar-clears-next-row-readers",
+            px(390.),
+            density_state_with_pins(true, &[(&e2, 0)], &[&e2]),
+            items,
+        );
+        let (row0_b, row1_b) = vcx.read(|cx| {
+            let list = timeline.read(cx).list();
+            // `ListState::bounds_for_item` omits the list's `pt_2()` (8 px) top padding.
+            let pad_y = point(px(0.), px(8.));
+            (
+                list.bounds_for_item(0).expect("row 0 bounds") + pad_y,
+                list.bounds_for_item(1).expect("row 1 bounds") + pad_y,
+            )
+        });
+        let receipts_b = bounds(vcx, "row-receipts");
+        assert!(
+            receipts_b.top() >= row1_b.top() - px(2.) && receipts_b.bottom() <= row1_b.bottom(),
+            "receipts ({receipts_b:?}) should belong to row 1 ({row1_b:?})"
+        );
+
+        // Hover row 0 so its compact toolbar appears.
+        vcx.simulate_mouse_move(row0_b.center(), None, Default::default());
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        let toolbar_b = bounds(vcx, "row-toolbar");
+        assert!(
+            toolbar_b.bottom() <= row0_b.bottom() + px(0.5),
+            "compact toolbar ({toolbar_b:?}) must not hang below its row ({row0_b:?})"
+        );
+        assert!(
+            toolbar_b.bottom() <= receipts_b.top(),
+            "compact toolbar ({toolbar_b:?}) must sit above next row's readers ({receipts_b:?})"
+        );
+        assert!(
+            !rects_overlap(toolbar_b, receipts_b),
+            "compact toolbar ({toolbar_b:?}) must not cover next row's readers ({receipts_b:?})"
+        );
+
+        // Moving directly from row 0 onto row 1's readers and clicking must open the readers dialog.
+        vcx.simulate_click(receipts_b.center(), Default::default());
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            vcx.debug_bounds("reader-people-pinned").is_some(),
+            "clicking next row's readers while upper row was hovered must open the readers dialog"
+        );
+        assert!(
+            events.borrow().is_empty(),
+            "clicking next row's readers must not trigger a toolbar action on the upper row"
+        );
+    }
+}
+
+struct FrameWithComposer {
+    timeline: Entity<TimelineView>,
+    width: Pixels,
+    pane_height: Pixels,
+    composer_height: Pixels,
+    composer_clicks: Rc<Cell<usize>>,
+}
+
+impl Render for FrameWithComposer {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let clicks = self.composer_clicks.clone();
+        v_flex()
+            .w(self.width)
+            .h(self.pane_height + self.composer_height)
+            .child(
+                div()
+                    .w_full()
+                    .h(self.pane_height)
+                    .flex()
+                    .child(self.timeline.clone()),
+            )
+            .child(
+                div()
+                    .id("composer-standin")
+                    .debug_selector(|| "composer-standin".to_owned())
+                    .w_full()
+                    .h(self.composer_height)
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                        clicks.set(clicks.get() + 1);
+                    }),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn compact_hover_toolbar_stays_inside_pane_on_bottom_cutoff_rows_and_does_not_steal_composer_clicks(
+    cx: &mut TestAppContext,
+) {
+    let pane_width = px(560.);
+    let pane_height = px(600.);
+    let composer_height = px(80.);
+
+    // Build a mix of short and tall compact messages so we can scroll both a
+    // tall message and a short sliver message across the pane's bottom edge.
+    let tall_body = (1..=18)
+        .map(|line| format!("Tall message line {line} with enough words to stay tall"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut items = Vec::new();
+    for n in 1..=16u32 {
+        let body = if n == 4 {
+            tall_body.clone()
+        } else {
+            format!("Compact message number {n}")
+        };
+        items.push(message(
+            n,
+            serde_json::json!({
+                "sender": if n % 2 == 0 {
+                    "@alexandra:example.invalid"
+                } else {
+                    "@member:example.invalid"
+                },
+                "sender_label": if n % 2 == 0 { "Alexandra Smith" } else { "Member" },
+                "body": body,
+                "actions": {
+                    "can_copy": true,
+                    "can_forward": false,
+                    "can_reply": true,
+                    "can_pin": false,
+                    "can_permalink": false,
+                    "can_view_source": false,
+                },
+            }),
+        ));
+    }
+
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let dir = std::env::temp_dir().join(format!(
+        "koushi-gpui-rows-compact-cutoff-{}",
+        std::process::id()
+    ));
+    let (bridge, rx) = Bridge::start(dir).unwrap();
+    drop(rx);
+    let (tx, msgs) = futures::channel::mpsc::unbounded();
+    tx.unbounded_send(BridgeMsg::State(Arc::new(density_state(true, &[]))))
+        .unwrap();
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    cx.run_until_parked();
+    let media = cx.new(|_| MediaCache::new(store.clone()));
+    let key = TimelineKey::room(
+        AccountKey("@me:example.invalid".into()),
+        "!room:example.invalid",
+    );
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let composer_clicks = Rc::new(Cell::new(0usize));
+    let mut subscription = None;
+    let mut timeline_entity = None;
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let timeline =
+            cx.new(|cx| TimelineView::new(store.clone(), media.clone(), key.clone(), cx));
+        let seen = events.clone();
+        subscription = Some(cx.subscribe(&timeline, move |_, _, event: &RowEvent, _| {
+            seen.borrow_mut().push(event.clone());
+        }));
+        timeline_entity = Some(timeline.clone());
+        let frame = cx.new(|_| FrameWithComposer {
+            timeline,
+            width: pane_width,
+            pane_height,
+            composer_height,
+            composer_clicks: composer_clicks.clone(),
+        });
+        Root::new(frame, window, cx)
+    });
+    std::mem::forget(subscription);
+    let timeline = timeline_entity.unwrap();
+    vcx.update(|window, cx| {
+        store.update(cx, |_, cx| {
+            cx.emit(StoreEvent::Timeline(TimelineEvent::InitialItems {
+                request_id: None,
+                cause_request_id: None,
+                key: key.clone(),
+                actor_generation: 1,
+                generation: TimelineGeneration(1),
+                items,
+            }))
+        });
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+
+    // Test two scroll positions:
+    //  1) Tall row (item 3) cut off by the bottom of the 600 px pane.
+    //  2) Short row (item 10) cut off near the bottom of the 600 px pane so only
+    //     a small sliver is visible above y = 600.
+    let composer_b = bounds(vcx, "composer-standin");
+    assert_eq!(composer_b.top(), pane_height);
+
+    for (label, scroll_offset, expected_cutoff_ix) in [
+        (
+            "tall-row-cutoff",
+            ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            },
+            3usize,
+        ),
+        (
+            "sliver-row-cutoff",
+            ListOffset {
+                item_ix: 4,
+                offset_in_item: px(25.),
+            },
+            // Resolved dynamically below: any item straddling y = 600.
+            usize::MAX,
+        ),
+    ] {
+        vcx.read(|cx| timeline.read(cx).list().scroll_to(scroll_offset));
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+
+        let (viewport, cutoff_ix, cutoff_b) = vcx.read(|cx| {
+            let list = timeline.read(cx).list();
+            let vp = list.viewport_bounds();
+            // `ListState::bounds_for_item` omits the list's `pt_2()` (8 px) top padding.
+            let pad_y = point(px(0.), px(8.));
+            let found = (0..16)
+                .filter_map(|ix| list.bounds_for_item(ix).map(|b| (ix, b + pad_y)))
+                .find(|&(ix, b)| {
+                    (expected_cutoff_ix == usize::MAX || ix == expected_cutoff_ix)
+                        && b.top() < vp.bottom()
+                        && b.bottom() > vp.bottom() + px(4.)
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{label}: expected a row straddling pane bottom {:?}",
+                        vp.bottom()
+                    )
+                });
+            (vp, found.0, found.1)
+        });
+        assert!(
+            cutoff_b.top() < viewport.bottom() && cutoff_b.bottom() > viewport.bottom(),
+            "{label}: row {cutoff_ix} ({cutoff_b:?}) must be cut by pane bottom ({viewport:?})"
+        );
+
+        // Hover the visible part of the cut-off row.
+        let visible_top = cutoff_b.top().max(viewport.top());
+        let visible_bottom = cutoff_b.bottom().min(viewport.bottom());
+        let hover_pt = point(
+            cutoff_b.left() + px(80.),
+            (visible_top + visible_bottom) / 2.,
+        );
+        vcx.simulate_mouse_move(hover_pt, None, Default::default());
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+
+        let toolbar_b = bounds(vcx, "row-toolbar");
+        assert!(
+            toolbar_b.top() >= viewport.top() && toolbar_b.bottom() <= viewport.bottom() + px(0.5),
+            "{label}: compact toolbar ({toolbar_b:?}) on cut-off row {cutoff_ix} ({cutoff_b:?}) must stay inside pane ({viewport:?})"
+        );
+        assert!(
+            !rects_overlap(toolbar_b, composer_b),
+            "{label}: compact toolbar ({toolbar_b:?}) must not overlap composer stand-in ({composer_b:?})"
+        );
+
+        // Clicking a button on the clamped toolbar inside the pane works.
+        events.borrow_mut().clear();
+        let before_clicks = composer_clicks.get();
+        let thread_btn = bounds(vcx, "toolbar-thread");
+        vcx.simulate_click(thread_btn.center(), Default::default());
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            matches!(events.borrow().as_slice(), [RowEvent::OpenThread { .. }]),
+            "{label}: clicking Thread on clamped toolbar must emit OpenThread"
+        );
+        assert_eq!(
+            composer_clicks.get(),
+            before_clicks,
+            "{label}: clicking clamped toolbar must not hit composer stand-in"
+        );
+
+        // Re-hover the visible part of the cut-off row, then move in one step to
+        // the composer stand-in below the pane (aligned horizontally with the
+        // toolbar) and click: the click must reach the stand-in, never the toolbar.
+        events.borrow_mut().clear();
+        vcx.simulate_mouse_move(hover_pt, None, Default::default());
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(vcx.debug_bounds("row-toolbar").is_some());
+
+        for offset_below in [px(8.), px(24.), px(45.)] {
+            let before = composer_clicks.get();
+            let below_pt = point(toolbar_b.center().x, composer_b.top() + offset_below);
+            vcx.simulate_mouse_move(hover_pt, None, Default::default());
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+            vcx.simulate_click(below_pt, Default::default());
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+            assert_eq!(
+                composer_clicks.get(),
+                before + 1,
+                "{label}: clicking composer stand-in at {below_pt:?} must reach the stand-in"
+            );
+            assert!(
+                events.borrow().is_empty(),
+                "{label}: clicking below the pane at {below_pt:?} must not emit a row event"
+            );
+        }
     }
 }
 

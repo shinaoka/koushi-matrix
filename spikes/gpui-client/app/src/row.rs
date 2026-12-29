@@ -24,6 +24,8 @@ mod toolbar;
 #[allow(unused_imports)] // for the composer's preview and the document viewer
 pub(crate) use text::message_text;
 
+use std::sync::{Arc, Mutex};
+
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -226,6 +228,7 @@ pub(crate) struct RowUi {
     pub toolbar_hovered: bool,
     pub menu_open: bool,
     pub more_open: bool,
+    pub code_actions: Arc<Mutex<Vec<Bounds<Pixels>>>>,
     spoilers: std::collections::HashSet<usize>,
     spoiler_scope: u64,
 }
@@ -643,7 +646,16 @@ fn body_view(
         column = column.child(poll::render(item, poll, id, env, cx));
     }
     if let Some(html) = text {
-        let mut view = text::typeset(id, html, item.formatted.is_some(), m.body, &env.store, cx);
+        let code_actions = m.compact.then(|| ui.read(cx).code_actions.clone());
+        let mut view = text::typeset_with_code_actions(
+            id,
+            html,
+            item.formatted.is_some(),
+            m.body,
+            &env.store,
+            code_actions,
+            cx,
+        );
         // The view sets its own colour, so a failed message needs it here.
         if matches!(item.send_state, Some(TimelineSendState::NotSent { .. })) {
             view = view.text_color(theme.danger);
@@ -1057,6 +1069,7 @@ fn message_row(
         .child(body_stack);
 
     let hover_ui = ui.clone();
+    let clear_code_actions = m.compact.then(|| ui.read(cx).code_actions.clone());
     let selector = if thread_reply { "row-thread" } else { "row" };
     div()
         .id(SharedString::from(id.to_owned()))
@@ -1086,6 +1099,20 @@ fn message_row(
                     cx.notify();
                 }
             })
+        })
+        .when_some(clear_code_actions, |this, actions| {
+            this.child(
+                canvas(
+                    move |_, _, _| {
+                        if let Ok(mut rects) = actions.lock() {
+                            rects.clear();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_0(),
+            )
         })
         .child(
             h_flex()
