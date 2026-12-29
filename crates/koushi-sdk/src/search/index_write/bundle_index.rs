@@ -576,8 +576,6 @@ impl<'a> BundleContext<'a> {
             entry.persisted = self.persist(&entry)?;
             room_entry = entry;
             changed = false;
-        } else if dirty {
-            room_entry.dirty_rebuilt = true;
         }
 
         if let Some(watch) = &room_entry.watch {

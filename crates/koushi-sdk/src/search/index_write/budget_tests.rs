@@ -5,6 +5,7 @@
 //! `find_event_relations`, and `get_room_events`.
 
 use std::{
+    collections::HashSet,
     path::Path,
     sync::{
         Arc,
@@ -2016,4 +2017,129 @@ async fn mixed_batch_keeps_redaction_of_root_when_edit_is_redacted() {
         search_hits(&fixture.client, room_id, "originalmixedword").await,
         0
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dirty_lock_without_rebuild_does_not_suppress_later_missing_target() {
+    let room_id = room_id!("!budget-dirty-latch:example.invalid");
+    let fixture = fixture(room_id).await;
+    let factory = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+
+    let first_root = event_id!("$dirty-latch-first-root:example.invalid");
+    let first_edit = event_id!("$dirty-latch-first-edit:example.invalid");
+    let first_event = factory
+        .text_msg("originaldirtyfirstword")
+        .server_ts(50)
+        .event_id(first_root)
+        .with_bundled_edit(
+            factory
+                .text_msg("* secretdirtyfirstword")
+                .server_ts(100)
+                .event_id(first_edit)
+                .edit(
+                    first_root,
+                    RoomMessageEventContentWithoutRelation::text_plain("secretdirtyfirstword"),
+                ),
+        )
+        .into_event();
+    save_events(&fixture.client, room_id, std::slice::from_ref(&first_event)).await;
+    index_room_events_now(&fixture.session, room_id.as_str(), vec![first_event])
+        .await
+        .unwrap();
+
+    let second_root = event_id!("$dirty-latch-second-root:example.invalid");
+    let second_edit = event_id!("$dirty-latch-second-edit:example.invalid");
+    let second_event = factory
+        .text_msg("originaldirtysecondword")
+        .server_ts(150)
+        .event_id(second_root)
+        .with_bundled_edit(
+            factory
+                .text_msg("* secretdirtysecondword")
+                .server_ts(200)
+                .event_id(second_edit)
+                .edit(
+                    second_root,
+                    RoomMessageEventContentWithoutRelation::text_plain("secretdirtysecondword"),
+                ),
+        )
+        .into_event();
+    save_events(
+        &fixture.client,
+        room_id,
+        std::slice::from_ref(&second_event),
+    )
+    .await;
+    {
+        let (cache, _handles) = fixture
+            .client
+            .event_cache()
+            .unwrap()
+            .room(room_id)
+            .await
+            .unwrap();
+        let rules = fixture
+            .client
+            .get_room(room_id)
+            .unwrap()
+            .clone_info()
+            .room_version_rules_or_default()
+            .redaction;
+        let mut guard = fixture.client.search_index().lock().await;
+        guard
+            .bulk_handle_timeline_event(std::iter::once(second_event), &cache, room_id, &rules)
+            .await
+            .unwrap();
+    }
+
+    let room = fixture.client.get_room(room_id).unwrap();
+    let (room_cache, _handles) = fixture
+        .client
+        .event_cache()
+        .unwrap()
+        .room(room_id)
+        .await
+        .unwrap();
+    let rules = room.clone_info().room_version_rules_or_default().redaction;
+    let room_dir = fixture.index_dir.path().join(room_id.as_str());
+    let key = MatrixSearchIndexKey::new(TEST_INDEX_KEY);
+    let bundle_ctx = super::BundleContext::new(
+        fixture.session.search_membership(),
+        Some(&room_dir),
+        Some(&key),
+    );
+    let state = fixture.client.event_cache_store().lock().await.unwrap();
+    let store = state.as_clean().unwrap();
+
+    // The first target resolves from the existing sidecar, so no legacy scan
+    // runs. Under a dirty lock that must not latch dirty_rebuilt.
+    let first = bundle_ctx
+        .lookup(
+            &room,
+            &room_cache,
+            store,
+            true,
+            &HashSet::from([first_edit.to_owned()]),
+            &[],
+            &rules,
+        )
+        .await
+        .unwrap();
+    assert!(first.contains(&first_root.to_owned()));
+
+    let second = bundle_ctx
+        .lookup(
+            &room,
+            &room_cache,
+            store,
+            true,
+            &HashSet::from([second_edit.to_owned()]),
+            &[],
+            &rules,
+        )
+        .await
+        .unwrap();
+    assert!(second.contains(&second_root.to_owned()));
 }
