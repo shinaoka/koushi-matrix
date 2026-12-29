@@ -21,11 +21,19 @@ pub mod counters {
     thread_local! {
         static DEEP_CLONES: Cell<u64> = const { Cell::new(0) };
         static DELTA_ENTRIES_VISITED: Cell<u64> = const { Cell::new(0) };
+        static DRAFT_CLONES: Cell<u64> = const { Cell::new(0) };
+        static DRAFT_ENTRIES_VISITED: Cell<u64> = const { Cell::new(0) };
+        static THREAD_BADGE_VISITS: Cell<u64> = const { Cell::new(0) };
+        static THREAD_BADGE_ROOM_VISITS: Cell<u64> = const { Cell::new(0) };
     }
 
     pub fn reset() {
         DEEP_CLONES.with(|value| value.set(0));
         DELTA_ENTRIES_VISITED.with(|value| value.set(0));
+        DRAFT_CLONES.with(|value| value.set(0));
+        DRAFT_ENTRIES_VISITED.with(|value| value.set(0));
+        THREAD_BADGE_VISITS.with(|value| value.set(0));
+        THREAD_BADGE_ROOM_VISITS.with(|value| value.set(0));
     }
 
     pub fn record_deep_clone() {
@@ -36,12 +44,44 @@ pub mod counters {
         DELTA_ENTRIES_VISITED.with(|value| value.set(value.get() + 1));
     }
 
+    pub fn record_draft_clone() {
+        DRAFT_CLONES.with(|value| value.set(value.get() + 1));
+    }
+
+    pub fn record_draft_entry_visit() {
+        DRAFT_ENTRIES_VISITED.with(|value| value.set(value.get() + 1));
+    }
+
+    pub fn record_thread_badge_visit() {
+        THREAD_BADGE_VISITS.with(|value| value.set(value.get() + 1));
+    }
+
+    pub fn record_thread_badge_room_visit() {
+        THREAD_BADGE_ROOM_VISITS.with(|value| value.set(value.get() + 1));
+    }
+
     pub fn deep_clones() -> u64 {
         DEEP_CLONES.with(Cell::get)
     }
 
     pub fn delta_entries_visited() -> u64 {
         DELTA_ENTRIES_VISITED.with(Cell::get)
+    }
+
+    pub fn draft_clones() -> u64 {
+        DRAFT_CLONES.with(Cell::get)
+    }
+
+    pub fn draft_entries_visited() -> u64 {
+        DRAFT_ENTRIES_VISITED.with(Cell::get)
+    }
+
+    pub fn thread_badge_visits() -> u64 {
+        THREAD_BADGE_VISITS.with(Cell::get)
+    }
+
+    pub fn thread_badge_room_visits() -> u64 {
+        THREAD_BADGE_ROOM_VISITS.with(Cell::get)
     }
 }
 
@@ -467,6 +507,12 @@ impl<K: Ord, V> SharedMap<K, V> {
 
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.iter().map(|(_, value)| value)
+    }
+
+    /// Constant-time snapshot identity. False can also mean equal values in
+    /// different allocations; use this for conservative invalidation.
+    pub fn shares_snapshot(&self, other: &Self) -> bool {
+        self.shares_base(other) && Arc::ptr_eq(&self.edits, &other.edits)
     }
 
     fn shares_base(&self, other: &Self) -> bool {
@@ -937,6 +983,28 @@ impl RoomCollection for SharedVec<crate::state::RoomSummary> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn profile_snapshot_identity_changes_on_peer_update() {
+        let mut state = crate::AppState::default();
+        let original = state.profile.users.clone();
+        assert!(original.shares_snapshot(&state.clone().profile.users));
+        let peer = "@peer:example.org".to_owned();
+        state.profile.users.insert(
+            peer.clone(),
+            crate::UserProfile {
+                user_id: peer.clone(),
+                display_name: None,
+                display_label: "Peer".to_owned(),
+                original_display_label: "Peer".to_owned(),
+                mention_search_terms: vec![],
+                avatar: None,
+            },
+        );
+        assert!(!original.shares_snapshot(&state.profile.users));
+        let previous = state.profile.users.clone();
+        state.profile.users.get_mut(&peer).unwrap().display_label = "New label".to_owned();
+        assert!(!previous.shares_snapshot(&state.profile.users));
+    }
     use super::{COMPACT_EDITS, SharedMap, SharedVec};
     use std::collections::{BTreeMap, BTreeSet};
 

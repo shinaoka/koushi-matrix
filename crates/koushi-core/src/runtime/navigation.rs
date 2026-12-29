@@ -1701,26 +1701,58 @@ impl NavigationReplacementRoomForCleanup {
     }
 }
 
+/// The selection metadata the post-reduce navigation cleanup needs, extracted
+/// before the action is consumed so a large Activity payload is not cloned.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum NavigationCleanupAction {
+    SelectRoom(String),
+    SelectSpace,
+    Other,
+}
+
+impl NavigationCleanupAction {
+    pub(super) fn from_action(action: &AppAction) -> Self {
+        match action {
+            AppAction::SelectRoom { room_id } => Self::SelectRoom(room_id.clone()),
+            AppAction::SelectSpace { .. } | AppAction::SelectSpaceWithoutRoom { .. } => {
+                Self::SelectSpace
+            }
+            _ => Self::Other,
+        }
+    }
+
+    pub(super) fn is_select_space(&self) -> bool {
+        matches!(self, Self::SelectSpace)
+    }
+
+    pub(super) fn replacement_room_for_cleanup(
+        &self,
+        active_room_before_reduce: Option<&str>,
+        active_room_after_reduce: Option<&str>,
+    ) -> Option<NavigationReplacementRoomForCleanup> {
+        match self {
+            Self::SelectRoom(room_id) => {
+                Some(NavigationReplacementRoomForCleanup::Room(room_id.clone()))
+            }
+            Self::SelectSpace if active_room_before_reduce != active_room_after_reduce => {
+                Some(match active_room_after_reduce {
+                    Some(room_id) => NavigationReplacementRoomForCleanup::Room(room_id.to_owned()),
+                    None => NavigationReplacementRoomForCleanup::Cleared,
+                })
+            }
+            Self::SelectSpace | Self::Other => None,
+        }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn navigation_replacement_room_for_cleanup(
     action: &AppAction,
     active_room_before_reduce: Option<&str>,
     active_room_after_reduce: Option<&str>,
 ) -> Option<NavigationReplacementRoomForCleanup> {
-    match action {
-        AppAction::SelectRoom { room_id } => {
-            Some(NavigationReplacementRoomForCleanup::Room(room_id.clone()))
-        }
-        AppAction::SelectSpace { .. } | AppAction::SelectSpaceWithoutRoom { .. }
-            if active_room_before_reduce != active_room_after_reduce =>
-        {
-            Some(match active_room_after_reduce {
-                Some(room_id) => NavigationReplacementRoomForCleanup::Room(room_id.to_owned()),
-                None => NavigationReplacementRoomForCleanup::Cleared,
-            })
-        }
-        AppAction::SelectSpace { .. } | AppAction::SelectSpaceWithoutRoom { .. } => None,
-        _ => None,
-    }
+    NavigationCleanupAction::from_action(action)
+        .replacement_room_for_cleanup(active_room_before_reduce, active_room_after_reduce)
 }
 
 const MAX_MATRIX_ID_SCALARS: usize = 255;

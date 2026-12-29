@@ -103,7 +103,7 @@ pub(crate) struct TimelineOverlays {
 
 pub struct RowProps {
     pub item: TimelineItem,
-    pub previous: Option<TimelineItem>,
+    pub continues_group: bool,
     pub in_thread: bool,
     /// The root of the thread this row replies in, when the list holds it.
     pub root: Option<TimelineItem>,
@@ -316,7 +316,7 @@ pub fn is_folded(item: &TimelineItem, group_open: bool) -> bool {
 /// Compact density joins consecutive messages of one sender under a single
 /// header; the other densities give every message its own. A notice, a thread
 /// reply and a row after the unread marker start a new group.
-fn continues(previous: &TimelineItem, item: &TimelineItem) -> bool {
+pub fn continues(previous: &TimelineItem, item: &TimelineItem) -> bool {
     !previous.is_hidden
         && !matches!(previous.id, TimelineItemId::Synthetic { .. })
         && !is_notice_row(previous)
@@ -350,9 +350,6 @@ fn divider(label: String, cx: &App) -> Div {
 
 pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement {
     let item = &props.item;
-    if item.is_hidden || is_folded(item, props.group_open) {
-        return Empty.into_any_element();
-    }
     let id = item_id(item);
     if let TimelineItemId::Synthetic { synthetic_id } = &item.id {
         return if synthetic_id.starts_with("date-divider") {
@@ -973,12 +970,7 @@ fn message_row(
 ) -> AnyElement {
     let item = &props.item;
     let m = metrics::Metrics::current(&env.store, cx);
-    let grouped = m.compact
-        && !after_unread
-        && props
-            .previous
-            .as_ref()
-            .is_some_and(|previous| continues(previous, item));
+    let grouped = m.compact && !after_unread && props.continues_group;
     let ui = window.use_keyed_state(SharedString::from(format!("{id}:ui")), cx, |_, _| {
         RowUi::default()
     });

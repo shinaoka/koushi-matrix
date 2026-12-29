@@ -63,10 +63,8 @@ use koushi_protocol::failure::TimelineFailureKind;
 use koushi_protocol::ids::{RequestId, TimelineKey, TimelineKind};
 
 // BEGIN GENERATED SIBLING IMPORTS
-use super::actor::{
-    TimelineActor, TimelineActorMessage, canonical_activity_window_action,
-    reserve_canonical_activity_action,
-};
+use super::activity_index::CanonicalActivityIndex;
+use super::actor::{TimelineActor, TimelineActorMessage, reserve_canonical_activity_action};
 use super::composer::ruma_mentions_from_intent;
 use super::diagnostics::trace_timeline_link_preview;
 use super::manager::TimelineManagerActor;
@@ -241,6 +239,13 @@ impl TimelineActor {
             return;
         }
 
+        // The policy can move any row, so the index is rebuilt with the rows.
+        self.canonical_activity_index = CanonicalActivityIndex::from_items(
+            &self.key,
+            &self.navigation_items,
+            &mut self.preview_cache,
+        );
+
         self.emit_media_gallery_if_changed().await;
 
         let published = if matches!(self.key.kind, TimelineKind::Room { .. }) {
@@ -254,11 +259,10 @@ impl TimelineActor {
             self.emit_non_sdk_item_sets(core_diffs)
         };
         if published {
-            if let Some(activity_permit) = activity_permit {
-                activity_permit.send(vec![
-                    canonical_activity_window_action(&self.key, &self.navigation_items)
-                        .expect("room visibility-change Activity action"),
-                ]);
+            if let Some(activity_permit) = activity_permit
+                && let Some(index) = &self.canonical_activity_index
+            {
+                activity_permit.send(vec![index.window_action()]);
             }
             self.publish_sender_device_window();
             self.emit_navigation_if_changed();
@@ -282,8 +286,8 @@ impl TimelineActor {
         let Some(room_id) = timeline_room_id(&self.key) else {
             return true;
         };
-        let resident = self.receipt_endpoints.all_receipts();
-        if resident.is_empty() {
+        let resident_event_ids = self.receipt_endpoints.endpoint_event_ids_with_readers();
+        if resident_event_ids.is_empty() {
             return true;
         }
         // The pass moves readers off the rows it hid, so the publication names
@@ -295,8 +299,19 @@ impl TimelineActor {
             .iter()
             .filter_map(|item| item.display_metadata.as_ref()?.content_event_id.clone())
             .collect::<std::collections::BTreeSet<_>>();
-        scoped_event_ids.extend(resident.iter().map(|entry| entry.event_id.clone()));
-        emit_receipt_observation_actions(
+        scoped_event_ids.extend(resident_event_ids.iter().cloned());
+        let row_event_ids = resident_event_ids
+            .iter()
+            .map(|event_id| self.display_projection.receipt_row(event_id).to_owned())
+            .collect::<Vec<_>>();
+        let summaries = compact_receipt_summaries_by_row(
+            &self.display_projection,
+            &self.receipt_endpoints,
+            row_event_ids,
+            self.own_user_id.as_deref(),
+            &self.ignored_user_ids,
+        );
+        emit_compact_receipt_summary_actions(
             &self.session,
             &self.action_tx,
             &self.timeline_actor_generations,
@@ -304,7 +319,7 @@ impl TimelineActor {
             self.actor_generation,
             &room_id,
             &self.ignored_user_ids,
-            receipts_by_row(&self.display_projection, &self.receipt_endpoints, resident),
+            summaries,
             ReceiptObservationTarget::Live {
                 scope: receipt_scope_for_timeline_kind(&self.key.kind),
                 scoped_event_ids: scoped_event_ids.into_iter().collect(),
@@ -340,19 +355,15 @@ impl TimelineActor {
             scoped_event_ids.insert(row_event_id.clone());
             scoped_event_ids.extend(self.display_projection.receipt_row_sources(row_event_id));
         }
-        let resident = scoped_event_ids
-            .iter()
-            .filter_map(|event_id| {
-                let readers = self.receipt_endpoints.readers(event_id)?;
-                (readers.total(None) > 0).then(|| {
-                    live_event_receipts_from_readers(
-                        event_id.clone(),
-                        readers.window(0, usize::MAX, None),
-                    )
-                })
-            })
-            .collect::<Vec<_>>();
-        emit_receipt_observation_actions(
+        let row_event_ids = row_event_ids.into_iter().collect::<Vec<_>>();
+        let summaries = compact_receipt_summaries_by_row(
+            &self.display_projection,
+            &self.receipt_endpoints,
+            row_event_ids,
+            self.own_user_id.as_deref(),
+            &self.ignored_user_ids,
+        );
+        emit_compact_receipt_summary_actions(
             &self.session,
             &self.action_tx,
             &self.timeline_actor_generations,
@@ -360,7 +371,7 @@ impl TimelineActor {
             self.actor_generation,
             &room_id,
             &self.ignored_user_ids,
-            receipts_by_row(&self.display_projection, &self.receipt_endpoints, resident),
+            summaries,
             ReceiptObservationTarget::Live {
                 scope: receipt_scope_for_timeline_kind(&self.key.kind),
                 scoped_event_ids: scoped_event_ids.into_iter().collect(),
@@ -1209,7 +1220,14 @@ fn reset_loading_link_previews_to_pending(item: &mut TimelineItem) -> bool {
     changed
 }
 
+#[cfg(test)]
 pub(super) fn eligible_activity_preview(item: &TimelineItem) -> Option<String> {
+    activity_preview_text(item)
+}
+
+/// The exact preview text, without the derived formula ranges. Kept separate so
+/// the preview projection cache computes the expensive mention parse once.
+pub(super) fn activity_preview_text(item: &TimelineItem) -> Option<String> {
     if let Some(source) = item
         .formatted
         .as_ref()
@@ -1236,6 +1254,26 @@ pub(super) fn eligible_activity_preview(item: &TimelineItem) -> Option<String> {
         .or(item.body.as_deref())
         .or_else(|| item.media.as_ref().map(|media| media.filename.as_str()))?;
     collapsed_preview(source, REPLY_QUOTE_PREVIEW_MAX_CHARS)
+}
+
+/// Exact eligibility without constructing a preview or parsing formatted
+/// mentions for the common case. A non-whitespace plain body survives spoiler
+/// masking and mention marking, so only an empty/whitespace source needs the
+/// content work.
+fn activity_preview_has_content(item: &TimelineItem) -> bool {
+    let source = item
+        .formatted
+        .as_ref()
+        .map(|body| body.plain_text.as_str())
+        .or(item.body.as_deref());
+    if source.is_some_and(|source| source.chars().any(|ch| !ch.is_whitespace())) {
+        return true;
+    }
+    if item.spoiler_spans.is_empty() && item.mentioned_user_ids.is_empty() {
+        let candidate = source.or_else(|| item.media.as_ref().map(|media| media.filename.as_str()));
+        return candidate.is_some_and(|source| source.chars().any(|ch| !ch.is_whitespace()));
+    }
+    activity_preview_text(item).is_some()
 }
 
 /// Thread previews spell each `m.mentions` user pill as `@Label`, like the
@@ -1271,7 +1309,23 @@ pub(crate) fn message_preview_from_mention_facts(
     mention_marked_text(body, &html, &facts.user_ids)
 }
 
+#[cfg(test)]
+thread_local! {
+    static MENTION_MARKED_TEXT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_mention_marked_text_calls() -> usize {
+    MENTION_MARKED_TEXT_CALLS.with(|calls| {
+        let count = calls.get();
+        calls.set(0);
+        count
+    })
+}
+
 fn mention_marked_text(body: &str, html: &str, user_ids: &[String]) -> String {
+    #[cfg(test)]
+    MENTION_MARKED_TEXT_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
     let mentions = MentionIntent {
         targets: user_ids
             .iter()
@@ -1289,7 +1343,7 @@ pub(super) fn is_attention_eligible_event(item: &TimelineItem) -> bool {
     matches!(item.id, TimelineItemId::Event { .. })
         && !item.is_redacted
         && !item.is_hidden
-        && eligible_activity_preview(item).is_some()
+        && activity_preview_has_content(item)
 }
 
 /// The allocation-free part of [`is_attention_eligible_event`] restricted to the
@@ -1953,6 +2007,36 @@ fn build_live_receipt_summary_actions(
     });
     actions
 }
+/// #2795: compact summaries for the represented display rows of the given
+/// event ids. Uses the maintained receipt indexes directly instead of
+/// materializing every reader and merging/sorting full vectors.
+pub(super) fn compact_receipt_summaries_by_row(
+    display_projection: &super::display_projection::DisplayProjectionState,
+    endpoints: &super::receipt_endpoints::ReceiptEndpointMirror,
+    event_ids: impl IntoIterator<Item = String>,
+    own_user_id: Option<&matrix_sdk::ruma::UserId>,
+    ignored_user_ids: &BTreeSet<String>,
+) -> Vec<LiveEventReceiptSummaryUpdate> {
+    let mut rows = BTreeSet::new();
+    for event_id in event_ids {
+        rows.insert(display_projection.receipt_row(&event_id).to_owned());
+    }
+    rows.into_iter()
+        .map(|row_event_id| {
+            let mut sources = display_projection.receipt_row_sources(&row_event_id);
+            if sources.is_empty() {
+                sources.push(row_event_id.clone());
+            }
+            let (readers, total_count) =
+                endpoints.compact_row_summary(&sources, own_user_id, ignored_user_ids, 3);
+            LiveEventReceiptSummaryUpdate {
+                event_id: row_event_id,
+                readers,
+                total_count,
+            }
+        })
+        .collect()
+}
 
 #[cfg(test)]
 pub(super) fn build_live_receipt_observation_actions(
@@ -2138,6 +2222,105 @@ pub(super) async fn emit_receipt_observation_actions(
     .await
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pre-existing internal signature; grouping its inputs is a separate refactor"
+)]
+pub(super) async fn emit_compact_receipt_summary_actions(
+    session: &MatrixClientSession,
+    action_tx: &mpsc::Sender<Vec<AppAction>>,
+    timeline_actor_generations: &Arc<TimelineActorGenerationGate>,
+    key: &TimelineKey,
+    actor_generation: u64,
+    room_id: &str,
+    ignored_user_ids: &BTreeSet<String>,
+    summaries: Vec<LiveEventReceiptSummaryUpdate>,
+    target: ReceiptObservationTarget,
+) -> bool {
+    let scoped_event_ids = match &target {
+        ReceiptObservationTarget::Live {
+            scoped_event_ids, ..
+        }
+        | ReceiptObservationTarget::Authoritative {
+            scoped_event_ids, ..
+        } => scoped_event_ids,
+    };
+    if summaries.is_empty() && scoped_event_ids.is_empty() {
+        return true;
+    }
+    let actions = match target {
+        ReceiptObservationTarget::Live {
+            scope,
+            scoped_event_ids,
+        } => {
+            let lookup_user_ids = summaries
+                .iter()
+                .flat_map(|entry| entry.readers.iter())
+                .map(|receipt| receipt.user_id.clone())
+                .collect::<Vec<_>>();
+            let receipt_count = summaries
+                .iter()
+                .map(|entry| entry.total_count as usize)
+                .sum();
+            let profiles =
+                receipt_profiles_for_users(session, room_id, &lookup_user_ids, receipt_count).await;
+            build_live_receipt_summary_actions(
+                room_id,
+                scope,
+                scoped_event_ids,
+                summaries,
+                profiles,
+            )
+        }
+        ReceiptObservationTarget::Authoritative {
+            scope,
+            scoped_event_ids,
+        } => {
+            let mut receipts_by_event = summaries
+                .into_iter()
+                .map(|summary| LiveEventReceipts {
+                    event_id: summary.event_id,
+                    receipts: summary.readers,
+                })
+                .collect::<Vec<_>>();
+            if !ignored_user_ids.is_empty() {
+                for entry in &mut receipts_by_event {
+                    entry
+                        .receipts
+                        .retain(|receipt| !ignored_user_ids.contains(&receipt.user_id));
+                }
+            }
+            let user_ids = receipts_by_event
+                .iter()
+                .flat_map(|entry| entry.receipts.iter())
+                .map(|receipt| receipt.user_id.clone())
+                .collect::<Vec<_>>();
+            let receipt_count = receipts_by_event
+                .iter()
+                .map(|entry| entry.receipts.len())
+                .sum();
+            let profiles =
+                receipt_profiles_for_users(session, room_id, &user_ids, receipt_count).await;
+            build_receipt_observation_actions(
+                room_id,
+                scope,
+                receipts_by_event,
+                profiles,
+                scoped_event_ids,
+            )
+        }
+    };
+    send_generation_fenced(
+        action_tx,
+        timeline_actor_generations,
+        key,
+        actor_generation,
+        actions,
+    )
+    .await
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn emit_live_receipt_observation_actions(
     session: &MatrixClientSession,
@@ -2196,6 +2379,7 @@ fn record_live_receipt_profile_lookup(
     );
 }
 
+#[cfg(test)]
 pub(super) fn live_event_receipts_from_endpoint_changes(
     changes: std::collections::BTreeMap<String, super::receipt_endpoints::ReceiptEndpointChange>,
     endpoints: &super::receipt_endpoints::ReceiptEndpointMirror,

@@ -25,6 +25,7 @@ mod sessions;
 pub(crate) use account::account_url;
 pub use help::{HELP_REPOSITORY_URL, open_help};
 pub use history_export::{Target as HistoryExportTarget, open_history_export};
+pub use sessions::SessionsPage;
 pub(crate) use sessions::{device_title, unverified_others};
 pub mod ui;
 pub(crate) mod uia;

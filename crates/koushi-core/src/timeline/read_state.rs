@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use futures_util::stream::FuturesUnordered;
 use koushi_sdk::MatrixClientSession;
-use koushi_state::{AppAction, LiveEventReceipts};
+use koushi_state::AppAction;
 
 use matrix_sdk::room::Receipts;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType as SendReceiptType;
@@ -35,8 +35,7 @@ use super::diagnostics::{
     record_read_retry_scheduled, timeline_key_matches_read_state_key,
 };
 use super::item_projection::{
-    is_attention_eligible_event, live_event_receipts_from_endpoint_changes, timeline_item_event_id,
-    timeline_room_id,
+    is_attention_eligible_event, timeline_item_event_id, timeline_room_id,
 };
 use super::manager::{TimelineManagerActor, TimelineMessage};
 use super::navigation::{derive_timeline_navigation_snapshot, record_timeline_unread_consistency};
@@ -1369,15 +1368,18 @@ impl TimelineManagerActor {
                                 return;
                             }
                         }
-                        ReadStateKey::ThreadRead { room_id, .. }
-                            if self.read_workers.state.waiter_count(operation.key()) == 0
-                                && self
-                                    .read_timeline_key_for_operation(&operation)
-                                    .is_none_or(|key| !self.timelines.contains_key(&key)) =>
+                        ReadStateKey::ThreadRead {
+                            room_id,
+                            root_event_id,
+                        } if self.read_workers.state.waiter_count(operation.key()) == 0
+                            && self
+                                .read_timeline_key_for_operation(&operation)
+                                .is_none_or(|key| !self.timelines.contains_key(&key)) =>
                         {
                             // A room observation (or restored background write) has
                             // no thread actor to acknowledge. The server accepted it.
-                            Box::pin(self.refresh_room_after_thread_read(room_id)).await;
+                            Box::pin(self.refresh_room_after_thread_read(room_id, root_event_id))
+                                .await;
                         }
                         ReadStateKey::ThreadRead { .. }
                         | ReadStateKey::FullyReadAndPrivateUnthreaded { .. } => {
@@ -2350,10 +2352,15 @@ impl TimelineActor {
                 }
                 // #1259: the read changed this thread's SDK receipts, so ask the room
                 // timeline to re-read the thread cache and clear the chip dot now.
-                if let TimelineKind::Thread { room_id, .. } = &self.key.kind {
+                if let TimelineKind::Thread {
+                    room_id,
+                    root_event_id,
+                } = &self.key.kind
+                {
                     let _ = self.manager_tx.try_send(
                         super::manager::TimelineMessage::RefreshThreadUnread {
                             key: TimelineKey::room(self.key.account_key.clone(), room_id.clone()),
+                            root_event_id: Some(root_event_id.clone()),
                         },
                     );
                 }
@@ -2501,14 +2508,22 @@ impl TimelineActor {
             String,
             super::receipt_endpoints::ReceiptEndpointChange,
         >,
-    ) -> Option<(String, Vec<LiveEventReceipts>)> {
+    ) -> Option<(String, Vec<String>)> {
         let room_id = timeline_room_id(&self.key)?;
-        let receipts_by_event =
-            live_event_receipts_from_endpoint_changes(changes, &self.receipt_endpoints);
-        if receipts_by_event.is_empty() {
+        let event_ids = changes
+            .into_iter()
+            .filter_map(|(event_id, change)| {
+                let has_readers = self
+                    .receipt_endpoints
+                    .readers(&event_id)
+                    .is_some_and(|index| index.total(None) > 0);
+                (change.before.is_some() || has_readers).then_some(event_id)
+            })
+            .collect::<Vec<_>>();
+        if event_ids.is_empty() {
             return None;
         }
-        Some((room_id, receipts_by_event))
+        Some((room_id, event_ids))
     }
 }
 

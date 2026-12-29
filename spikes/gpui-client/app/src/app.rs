@@ -1948,12 +1948,14 @@ impl Render for KoushiApp {
         let room_drawn = other.is_none() && (beside || thread.is_none());
         let thread_drawn = self.panel_pane(cx).is_none();
         for (pane, drawn) in [(&self.room, room_drawn), (&self.thread, thread_drawn)] {
-            if let Some(pane) = pane
-                && !drawn
-            {
-                let owner = pane.timeline.entity_id();
-                self.media
-                    .update(cx, |media, _| media.players.release_owner(owner));
+            if let Some(pane) = pane {
+                pane.timeline
+                    .update(cx, |timeline, cx| timeline.set_pane_drawn(drawn, cx));
+                if !drawn {
+                    let owner = pane.timeline.entity_id();
+                    self.media
+                        .update(cx, |media, _| media.players.release_owner(owner));
+                }
             }
         }
         let (main, thread) = match (other, &self.room, thread) {

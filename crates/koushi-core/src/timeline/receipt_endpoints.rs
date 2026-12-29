@@ -1,12 +1,30 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use eyeball_im::{Vector, VectorDiff};
+use matrix_sdk::ruma::UserId;
 use matrix_sdk_ui::timeline::{ReadReceiptSnapshot, TimelineItem as SdkTimelineItem};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::receipt_index::{ReceiptEpoch, ReceiptReaderIndex, sort_timestamp};
 use koushi_protocol::view::{ReaderWindowLimit, ReceiptSourceRef, TimelineViewSource};
-use koushi_state::LiveEventReceipts;
+use koushi_state::LiveReadReceipt;
+
+#[cfg(test)]
+thread_local! {
+    static COMPACT_READER_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static COMPACT_FULL_WINDOW_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_compact_receipt_work() -> (u64, u64) {
+    (
+        COMPACT_READER_VISITS.with(|value| value.replace(0)),
+        COMPACT_FULL_WINDOW_CALLS.with(|value| value.replace(0)),
+    )
+}
 
 #[derive(Clone)]
 pub(crate) struct RawReceiptWindow {
@@ -554,23 +572,123 @@ impl ReceiptEndpointMirror {
         })
     }
 
+    /// Compact row summary for the receipt icons: exact unique count and the
+    /// newest `limit` readers, without materializing every reader of a single
+    /// endpoint. A row with policy-hidden partners merges their reader sets by
+    /// user in one pass, keeping the newest receipt (later source wins a tie)
+    /// and excluding own/ignored users.
+    pub(super) fn compact_row_summary(
+        &self,
+        sources: &[String],
+        own: Option<&UserId>,
+        ignored: &BTreeSet<String>,
+        limit: usize,
+    ) -> (Vec<LiveReadReceipt>, u64) {
+        let mut indexes = Vec::new();
+        for source in sources {
+            if let Some(index) = self.readers(source)
+                && !indexes
+                    .iter()
+                    .any(|existing: &&ReceiptReaderIndex| std::ptr::eq(*existing, index))
+            {
+                indexes.push(index);
+            }
+        }
+        let to_receipt =
+            |user: &matrix_sdk::ruma::OwnedUserId,
+             receipt: &matrix_sdk::ruma::events::receipt::Receipt| {
+                LiveReadReceipt {
+                    user_id: user.to_string(),
+                    display_name: None,
+                    original_display_label: String::new(),
+                    avatar: None,
+                    timestamp_ms: receipt.ts.map(|timestamp| timestamp.0.into()),
+                }
+            };
+        if indexes.is_empty() {
+            return (Vec::new(), 0);
+        }
+        if indexes.len() == 1 {
+            let index = indexes[0];
+            // Ignored readers are looked up, not searched for: the newest rows
+            // are read only as far as they can displace a listed one.
+            let hidden = ignored
+                .iter()
+                .filter_map(|user| <&UserId>::try_from(user.as_str()).ok())
+                .filter(|user| Some(*user) != own && index.contains(user))
+                .count();
+            let total = index.total(own) - hidden;
+            let readers = index
+                .window(0, limit.saturating_add(hidden), own)
+                .inspect(|_| {
+                    #[cfg(test)]
+                    COMPACT_READER_VISITS.with(|value| value.set(value.get() + 1));
+                })
+                .filter(|(user, _)| !ignored.contains(user.as_str()))
+                .take(limit)
+                .map(|(user, receipt)| to_receipt(user, receipt))
+                .collect();
+            return (readers, total as u64);
+        }
+        let mut newest = std::collections::HashMap::<
+            &matrix_sdk::ruma::OwnedUserId,
+            (u64, usize, &matrix_sdk::ruma::events::receipt::Receipt),
+        >::new();
+        for (order, index) in indexes.iter().enumerate() {
+            for (user, receipt) in index.window(0, index.total(own), own) {
+                #[cfg(test)]
+                COMPACT_READER_VISITS.with(|value| value.set(value.get() + 1));
+                if ignored.contains(user.as_str()) {
+                    continue;
+                }
+                let timestamp = sort_timestamp(receipt);
+                match newest.get(user) {
+                    Some((known, known_order, _))
+                        if *known > timestamp || (*known == timestamp && *known_order > order) => {}
+                    _ => {
+                        newest.insert(user, (timestamp, order, receipt));
+                    }
+                }
+            }
+        }
+        let total = newest.len() as u64;
+        let mut top: Vec<(
+            &matrix_sdk::ruma::OwnedUserId,
+            &matrix_sdk::ruma::events::receipt::Receipt,
+            u64,
+        )> = Vec::with_capacity(limit);
+        for (user, (timestamp, _, receipt)) in newest {
+            let position = top
+                .iter()
+                .position(|(known_user, _, known_at)| {
+                    timestamp > *known_at
+                        || (timestamp == *known_at && user.as_str() < known_user.as_str())
+                })
+                .unwrap_or(top.len());
+            if position < limit {
+                top.insert(position, (user, receipt, timestamp));
+                top.truncate(limit);
+            }
+        }
+        (
+            top.into_iter()
+                .map(|(user, receipt, _)| to_receipt(user, receipt))
+                .collect(),
+            total,
+        )
+    }
+
     pub(super) fn readers(&self, event_id: &str) -> Option<&ReceiptReaderIndex> {
         self.readers.get(event_id)
     }
 
-    /// #2267: every resident receipt entry, for a publication that re-derives
-    /// the rows a visibility change re-keyed (the display projection decides
-    /// them, so the caller passes the committed one).
-    pub(super) fn all_receipts(&self) -> Vec<LiveEventReceipts> {
+    /// Event ids whose endpoint has at least one reader, without
+    /// materializing any reader vectors.
+    pub(super) fn endpoint_event_ids_with_readers(&self) -> Vec<String> {
         self.readers
             .iter()
             .filter(|(_, index)| index.total(None) > 0)
-            .map(|(event_id, index)| {
-                super::item_projection::live_event_receipts_from_readers(
-                    event_id.clone(),
-                    index.window(0, usize::MAX, None),
-                )
-            })
+            .map(|(event_id, _)| event_id.clone())
             .collect()
     }
 

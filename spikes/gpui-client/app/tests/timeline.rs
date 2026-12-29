@@ -1,5 +1,7 @@
 extern crate gpui_kit as gpui;
 
+use std::{cell::Cell, rc::Rc, time::Duration};
+
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ListOffset, ParentElement as _, Render,
     Styled as _, TestAppContext, VisualTestContext, Window, base::test_support::texts,
@@ -23,11 +25,19 @@ use koushi_gpui_client::{
 const GENERATION: TimelineGeneration = TimelineGeneration(1);
 
 /// The window the list lives in: the app gives it a bounded column.
-struct Frame(Entity<TimelineView>);
+struct Frame {
+    view: Entity<TimelineView>,
+    /// Something else is drawn in the pane's place.
+    covered: Rc<Cell<bool>>,
+}
 
 impl Render for Frame {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().w(px(800.)).h(px(600.)).flex().child(self.0.clone())
+        div()
+            .w(px(800.))
+            .h(px(600.))
+            .flex()
+            .children((!self.covered.get()).then(|| self.view.clone()))
     }
 }
 
@@ -36,6 +46,7 @@ struct Harness {
     view: Entity<TimelineView>,
     media: Entity<MediaCache>,
     key: TimelineKey,
+    covered: Rc<Cell<bool>>,
     next_batch: u64,
     _dir: std::path::PathBuf,
 }
@@ -78,11 +89,15 @@ fn open<'a>(
         "!room:example.invalid",
     );
     let mut view = None;
+    let covered = Rc::new(Cell::new(false));
     let (_root, vcx) = cx.add_window_view(|window, cx| {
         let timeline =
             cx.new(|cx| TimelineView::new(store.clone(), media.clone(), key.clone(), cx));
         view = Some(timeline.clone());
-        let frame = cx.new(|_| Frame(timeline));
+        let frame = cx.new(|_| Frame {
+            view: timeline,
+            covered: covered.clone(),
+        });
         Root::new(frame, window, cx)
     });
     let mut harness = Harness {
@@ -90,6 +105,7 @@ fn open<'a>(
         view: view.unwrap(),
         media,
         key,
+        covered,
         next_batch: 0,
         _dir: dir,
     };
@@ -170,6 +186,48 @@ impl Harness {
             })
         });
         self.redraw(vcx);
+    }
+
+    /// Covers or uncovers the pane, as the app does before it lays out.
+    fn cover(&self, vcx: &mut VisualTestContext, covered: bool) {
+        self.covered.set(covered);
+        vcx.update(|window, cx| {
+            self.view
+                .update(cx, |view, cx| view.set_pane_drawn(!covered, cx));
+            window.refresh();
+        });
+        self.settle(vcx);
+    }
+
+    /// Draws, and lets the delayed viewport report run.
+    fn settle(&self, vcx: &mut VisualTestContext) {
+        self.redraw(vcx);
+        vcx.executor().advance_clock(Duration::from_millis(150));
+        vcx.run_until_parked();
+        self.redraw(vcx);
+    }
+
+    /// Whether Core was last told that the screen starts at row `ix`. The row
+    /// above touches the viewport, and rounding may count it as visible.
+    fn reported_from(&self, vcx: &mut VisualTestContext, ix: usize) -> bool {
+        vcx.read(|cx| {
+            let view = self.view.read(cx);
+            let first = view.reported_rows().and_then(|(first, _)| first);
+            [ix - 1, ix]
+                .iter()
+                .any(|ix| first == Some(event_id(&view.items()[*ix])))
+        })
+    }
+
+    fn reports_nothing(&self, vcx: &mut VisualTestContext) -> bool {
+        vcx.read(|cx| self.view.read(cx).reported_rows().is_none())
+    }
+
+    fn awaited_previews(&self, vcx: &mut VisualTestContext) -> Vec<String> {
+        vcx.read(|cx| {
+            let awaited = self.view.read(cx).awaited_previews();
+            awaited.into_iter().map(str::to_owned).collect()
+        })
     }
 
     /// Whether the last row is inside the viewport.
@@ -572,4 +630,80 @@ fn the_timeline_shows_read_state_sync_status_and_failure_reason(cx: &mut TestApp
     let (after, after_offset) = h.first_visible(vcx);
     assert_eq!(after, anchor, "clearing read-state banner moved the reader");
     assert!((after_offset - offset).abs() < 1.0);
+}
+
+/// A row whose link preview nobody has asked for yet.
+fn linked(id: u32) -> TimelineItem {
+    let mut item = item(id);
+    item.link_previews = serde_json::from_value(serde_json::json!([
+        { "url": "https://example.invalid/page", "state": "pending" }
+    ]))
+    .unwrap();
+    item
+}
+
+/// #2795: a covered pane has no reader. It asks Core for nothing, whatever
+/// arrives, and asks for the rows on screen when it is drawn again.
+#[gpui_kit::test]
+fn a_covered_pane_demands_nothing_until_it_is_drawn_again(cx: &mut TestAppContext) {
+    let (mut h, vcx) = open(cx, "covered", 0..200);
+    h.diffs(
+        vcx,
+        vec![TimelineDiff::Set {
+            index: 100,
+            item: linked(100),
+        }],
+    );
+    h.scroll_to(vcx, 100);
+    h.settle(vcx);
+    assert!(h.reported_from(vcx, 100));
+    assert_eq!(h.awaited_previews(vcx), ["$event-00100"]);
+
+    h.cover(vcx, true);
+    h.diffs(vcx, vec![TimelineDiff::PushBack { item: linked(200) }]);
+    h.settle(vcx);
+    assert!(h.reports_nothing(vcx));
+    assert!(h.awaited_previews(vcx).is_empty());
+
+    h.cover(vcx, false);
+    h.settle(vcx);
+    assert!(h.reported_from(vcx, 100));
+    assert_eq!(h.awaited_previews(vcx), ["$event-00100"]);
+}
+
+/// #2795: a row that scrolls out stops being waited for, and is asked for again
+/// when the reader scrolls back.
+#[gpui_kit::test]
+fn a_row_scrolled_out_and_back_is_demanded_only_while_on_screen(cx: &mut TestAppContext) {
+    let (mut h, vcx) = open(cx, "scroll-back", 0..200);
+    h.diffs(
+        vcx,
+        vec![TimelineDiff::Set {
+            index: 100,
+            item: linked(100),
+        }],
+    );
+    h.settle(vcx);
+    assert!(
+        h.awaited_previews(vcx).is_empty(),
+        "the row was never on screen"
+    );
+
+    let reveal = |vcx: &mut VisualTestContext, event_id| {
+        h.view
+            .update(vcx, |view, cx| assert!(view.reveal(event_id, cx)));
+        h.settle(vcx);
+    };
+    // Reveal starts two rows above its target.
+    reveal(vcx, "$event-00100");
+    assert!(h.reported_from(vcx, 98));
+    assert_eq!(h.awaited_previews(vcx), ["$event-00100"]);
+
+    reveal(vcx, "$event-00020");
+    assert!(h.reported_from(vcx, 18));
+    assert!(h.awaited_previews(vcx).is_empty());
+
+    reveal(vcx, "$event-00100");
+    assert!(h.reported_from(vcx, 98));
+    assert_eq!(h.awaited_previews(vcx), ["$event-00100"]);
 }

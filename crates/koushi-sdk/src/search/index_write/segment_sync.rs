@@ -345,8 +345,39 @@ pub(super) fn read_deleted_doc_ids(
         opened_files: 1,
         opened_bytes: plaintext.len() as u64,
     };
-    let alive = AliveBitSet::open(OwnedBytes::new(plaintext));
-    let expected_alive = segment.max_doc.saturating_sub(segment.num_deleted_docs) as usize;
+    // The direct read bypasses ManagedDirectory::open_read. Remove the
+    // variable-length Tantivy footer after authenticating the whole file.
+    // Footer::extract_footer reads two trailing u32s even for a 4..7 byte file.
+    if plaintext.len() < 8 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "truncated deletion footer",
+        ));
+    }
+    let (footer, body) =
+        tantivy::directory::footer::Footer::extract_footer(FileSlice::from(plaintext))?;
+    footer.is_compatible().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "incompatible deletion component",
+        )
+    })?;
+
+    // AliveBitSet::open assumes a u32 limit followed by one u64 per 64
+    // documents. Check both before calling its infallible parser.
+    let bytes = body.read_bytes()?;
+    let expected_len = 4 + (segment.max_doc as usize).div_ceil(64) * 8;
+    if bytes.len() != expected_len
+        || !bytes.as_slice().starts_with(&segment.max_doc.to_le_bytes())
+        || segment.num_deleted_docs > segment.max_doc
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid deletion bitset layout",
+        ));
+    }
+    let alive = AliveBitSet::open(bytes);
+    let expected_alive = (segment.max_doc - segment.num_deleted_docs) as usize;
     if alive.num_alive_docs() != expected_alive {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

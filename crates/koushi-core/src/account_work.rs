@@ -276,6 +276,45 @@ struct SchedulerInner {
     next_id: AtomicU64,
     next_seq: AtomicU64,
     next_selection_generation: AtomicU64,
+    /// The account tab on screen, for consumers that must hear of a change
+    /// ([`AccountVisibility`]). `None` until a tab was selected.
+    shown_account_tab: watch::Sender<Option<String>>,
+}
+
+/// Whether one account's tab is the one on screen, and when that changes
+/// (#2795). Work that only prepares what a reader would see waits for it.
+#[derive(Clone, Debug)]
+pub(crate) struct AccountVisibility {
+    account_tab_id: Option<String>,
+    shown_account_tab: watch::Receiver<Option<String>>,
+}
+
+impl AccountVisibility {
+    /// A runtime without a tab (the headless QA lane, unit tests) is the only
+    /// account there is, so it is always shown.
+    pub(crate) fn is_shown(&self) -> bool {
+        let Some(account_tab_id) = &self.account_tab_id else {
+            return true;
+        };
+        self.shown_account_tab
+            .borrow()
+            .as_ref()
+            .is_none_or(|shown| shown == account_tab_id)
+    }
+
+    /// The next change of the shown tab, which need not concern this account.
+    pub(crate) async fn changed(&mut self) {
+        if self.shown_account_tab.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Returns once this account is shown.
+    pub(crate) async fn shown(mut self) {
+        while !self.is_shown() {
+            self.changed().await;
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -618,7 +657,24 @@ impl AccountWorkScheduler {
             state.selected_account_tab_id = account_tab_id.map(str::to_owned);
             state.preempt_locked();
         }
+        // Shutdown clears the selection; that shows no account.
+        if let Some(shown) = account_tab_id {
+            self.inner.shown_account_tab.send_if_modified(|current| {
+                let changed = current.as_deref() != Some(shown);
+                if changed {
+                    *current = Some(shown.to_owned());
+                }
+                changed
+            });
+        }
         self.inner.notify.notify_waiters();
+    }
+
+    pub(crate) fn account_visibility(&self) -> AccountVisibility {
+        AccountVisibility {
+            account_tab_id: self.account_tab_id.clone(),
+            shown_account_tab: self.inner.shown_account_tab.subscribe(),
+        }
     }
 
     /// Apply the app-wide background budget to every account sharing this gate.

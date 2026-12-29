@@ -1939,3 +1939,90 @@ async fn threads_list_actor_resolves_sender_labels_from_profile_state() {
 
     assert!(actor.shutdown().await);
 }
+
+/// #2795: the scheduled recheck only rereads roots that are still outstanding
+/// (nonzero unread/highlight or a raced zero receipt), never settled window
+/// roots. A targeted thread read finds one root's candidate by identity.
+#[test]
+fn outstanding_unread_refresh_and_targeted_candidate_follow_root_identity() {
+    let mut service = ThreadRootProjectionService::default();
+    let room = "!room:test";
+    let summary_item = |root: &str, sender: &str| {
+        canonical_timeline_item(
+            root,
+            ThreadSummaryDto {
+                latest_preview_formulas: Vec::new(),
+                reply_count: 1,
+                unread_count: 0,
+                latest_event_id: Some(format!("$reply-{root}:test")),
+                latest_sender: Some(sender.to_owned()),
+                latest_sender_label: None,
+                latest_body_preview: Some("reply".to_owned()),
+                latest_timestamp_ms: Some(1),
+            },
+        )
+    };
+    let awaiting = summary_item("$awaiting:test", "@b:test");
+    let settled = summary_item("$settled:test", "@me:test");
+    let unread = summary_item("$unread:test", "@b:test");
+    let items = [awaiting.clone(), settled.clone(), unread.clone()];
+    let me = Some("@me:test");
+
+    for item in &items {
+        service.seed_canonical_root(room, item);
+        let TimelineItemId::Event { event_id } = &item.id else {
+            panic!("event item")
+        };
+        let candidate = service
+            .unread_refresh_candidate_for_root(room, event_id, Some(item))
+            .expect("window candidate");
+        let attention = if event_id == "$unread:test" {
+            attention(2, 0)
+        } else {
+            attention(0, 0)
+        };
+        service.apply_thread_unread_with_sender(
+            room,
+            event_id,
+            candidate.1,
+            attention,
+            candidate.2,
+        );
+    }
+
+    let outstanding = service.roots_outstanding_unread_refresh_with_sender(room, &items, me);
+    let roots = outstanding
+        .iter()
+        .map(|(root, _, _)| root.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(roots, vec!["$awaiting:test", "$unread:test"]);
+    assert!(service.has_stored_root_awaiting_thread_receipt(room, me));
+    // Canonical roots can have unread observations even without a summary attempt.
+    service
+        .attempts
+        .remove(&(room.to_owned(), "$awaiting:test".to_owned()));
+    assert!(service.has_stored_root_awaiting_thread_receipt(room, me));
+
+    // A targeted read for the settled root reads only that root.
+    let target = service
+        .unread_refresh_candidate_for_root(room, "$settled:test", Some(&settled))
+        .expect("targeted candidate");
+    assert_eq!(target.0, "$settled:test");
+
+    service.apply_thread_unread_with_sender(
+        room,
+        "$awaiting:test",
+        target.1,
+        attention(1, 0),
+        Some("@b:test".to_owned()),
+    );
+    assert!(!service.has_stored_root_awaiting_thread_receipt(room, me));
+    let outstanding = service.roots_outstanding_unread_refresh(room, &items, me);
+    assert_eq!(
+        outstanding
+            .iter()
+            .map(|(root, _)| root.as_str())
+            .collect::<Vec<_>>(),
+        vec!["$awaiting:test", "$unread:test"]
+    );
+}

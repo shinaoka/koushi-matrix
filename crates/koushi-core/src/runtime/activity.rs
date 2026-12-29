@@ -14,8 +14,9 @@ use super::{ActivityResolutionRequest, RequestId};
 
 const MAX_ACTIVITY_RESOLUTION_ROOMS: usize = 16;
 const MAX_CANONICAL_ROOM_SLOTS: usize = 512;
-// Keep this aligned with the reviewed ROOM_REPLAY_INITIAL_ITEMS_MAX window.
-const MAX_CANONICAL_ROWS_PER_ROOM: usize = 120;
+/// The producer ranks the window, so both sides share one bound.
+const MAX_CANONICAL_ROWS_PER_ROOM: usize =
+    crate::timeline::activity_index::CANONICAL_ACTIVITY_WINDOW_MAX_ROWS;
 const MAX_CANONICAL_ROWS_GLOBAL: usize = 2_048;
 const MAX_ACTIVITY_REDACTION_TOMBSTONES: usize = 2_048;
 const MAX_ACTIVITY_CLEARED_EVENTS: usize = 2_048;
@@ -67,8 +68,10 @@ pub(super) struct ActivityProjection {
     hidden_event_ids_by_room: BTreeMap<String, BTreeSet<String>>,
     invalidated_placeholder_room_ids: BTreeSet<String>,
     cleared_event_ids: BTreeSet<String>,
+    /// When each room's window last changed; the bounds retire the oldest.
     room_ordinals: BTreeMap<String, u64>,
-    canonical_row_ordinals: BTreeMap<(String, String), u64>,
+    /// Rows in `canonical_rows_by_room`, all rooms together.
+    canonical_row_count: usize,
     resolution_row_ordinals: BTreeMap<String, u64>,
     redaction_ordinals: BTreeMap<String, u64>,
     cleared_event_ordinals: BTreeMap<String, u64>,
@@ -284,7 +287,7 @@ impl ActivityProjection {
             self.canonical_rows_by_room.clear();
             self.hidden_event_ids_by_room.clear();
             self.room_ordinals.clear();
-            self.canonical_row_ordinals.clear();
+            self.canonical_row_count = 0;
             self.resolution_rows_by_event_id.clear();
             self.resolution_marker_by_room.clear();
             self.resolution_row_ordinals.clear();
@@ -391,45 +394,122 @@ impl ActivityProjection {
         let mut canonical_rows = deduplicated.into_values().collect::<Vec<_>>();
         canonical_rows.sort_by(activity_row_newest_first);
         canonical_rows.truncate(MAX_CANONICAL_ROWS_PER_ROOM);
-        let ordinal = self.next_ordinal();
-        let mut stored_rows = BTreeMap::new();
         for row in canonical_rows {
-            let event_id = row
-                .event_id
-                .as_ref()
-                .expect("sanitized activity rows have an event id")
-                .clone();
-            // #2367: the resolver copy of this event inherits the window's
-            // genuine SDK hint, so releasing the window cannot regress it.
-            if let Some(hint) = row.sender_label.as_ref()
-                && let Some(resolver) = self.resolution_rows_by_event_id.get_mut(&event_id)
-                && resolver.room_id == row.room_id
-                && resolver.sender_id == row.sender_id
-                && resolver.sender_label.is_none()
-            {
-                resolver.sender_label = Some(hint.clone());
-            }
-            self.canonical_row_ordinals
-                .insert((room_id.clone(), event_id.clone()), ordinal);
-            stored_rows.insert(event_id, row);
+            self.store_canonical_row(&room_id, row);
         }
-        if !stored_rows.is_empty() {
-            self.canonical_rows_by_room
-                .insert(room_id.clone(), stored_rows);
-        }
+        self.settle_canonical_room(room_id);
+    }
 
+    /// Apply the difference between two windows of one room (#2795). The
+    /// timeline ranks the rows, so a removal and the row promoted into its place
+    /// arrive together, and rows the delta does not name are not touched.
+    pub(super) fn apply_canonical_window_change(
+        &mut self,
+        room_id: String,
+        rows: Vec<ActivityRow>,
+        removed_event_ids: Vec<String>,
+        redacted_event_ids: Vec<String>,
+        hidden_event_ids: Vec<String>,
+        unhidden_event_ids: Vec<String>,
+    ) {
+        if room_id.trim().is_empty() {
+            return;
+        }
+        self.rows_revision = self.rows_revision.wrapping_add(1);
+        for event_id in &removed_event_ids {
+            self.remove_canonical_row(&room_id, event_id);
+        }
+        if !hidden_event_ids.is_empty() || !unhidden_event_ids.is_empty() {
+            let hidden = self
+                .hidden_event_ids_by_room
+                .entry(room_id.clone())
+                .or_default();
+            for event_id in &unhidden_event_ids {
+                hidden.remove(event_id);
+            }
+            hidden.extend(
+                hidden_event_ids
+                    .into_iter()
+                    .filter(|event_id| !event_id.trim().is_empty()),
+            );
+            while hidden.len() > MAX_CANONICAL_ROWS_PER_ROOM {
+                hidden.pop_first();
+            }
+            if hidden.is_empty() {
+                self.hidden_event_ids_by_room.remove(&room_id);
+            }
+        }
+        for event_id in redacted_event_ids {
+            if !event_id.trim().is_empty() {
+                self.invalidate_event(&room_id, &event_id);
+            }
+        }
+        for row in rows {
+            let Some(row) = Self::sanitize_row(row) else {
+                continue;
+            };
+            let masked = row.event_id.as_ref().is_none_or(|event_id| {
+                self.redacted_event_ids.contains(event_id)
+                    || self
+                        .hidden_event_ids_by_room
+                        .get(&room_id)
+                        .is_some_and(|hidden| hidden.contains(event_id))
+            });
+            if !masked {
+                self.store_canonical_row(&room_id, row);
+            }
+        }
+        self.settle_canonical_room(room_id);
+    }
+
+    fn store_canonical_row(&mut self, room_id: &str, row: ActivityRow) {
+        let event_id = row
+            .event_id
+            .as_ref()
+            .expect("sanitized activity rows have an event id")
+            .clone();
+        // #2367: the resolver copy of this event inherits the window's
+        // genuine SDK hint, so releasing the window cannot regress it.
+        if let Some(hint) = row.sender_label.as_ref()
+            && let Some(resolver) = self.resolution_rows_by_event_id.get_mut(&event_id)
+            && resolver.room_id == row.room_id
+            && resolver.sender_id == row.sender_id
+            && resolver.sender_label.is_none()
+        {
+            resolver.sender_label = Some(hint.clone());
+        }
         if self
             .canonical_rows_by_room
-            .get(&room_id)
-            .is_some_and(|rows| !rows.is_empty())
-            || self
-                .hidden_event_ids_by_room
-                .get(&room_id)
-                .is_some_and(|ids| !ids.is_empty())
+            .entry(room_id.to_owned())
+            .or_default()
+            .insert(event_id, row)
+            .is_none()
         {
-            self.room_ordinals.insert(room_id.clone(), ordinal);
+            self.canonical_row_count += 1;
+        }
+    }
+
+    fn remove_canonical_row(&mut self, room_id: &str, event_id: &str) {
+        let Some(rows) = self.canonical_rows_by_room.get_mut(room_id) else {
+            return;
+        };
+        if rows.remove(event_id).is_some() {
+            self.canonical_row_count -= 1;
+        }
+        if rows.is_empty() {
+            self.canonical_rows_by_room.remove(room_id);
+        }
+    }
+
+    /// Give a room whose window just changed its place in the retirement order,
+    /// and hold every bound.
+    fn settle_canonical_room(&mut self, room_id: String) {
+        let ordinal = self.next_ordinal();
+        if self.canonical_rows_by_room.contains_key(&room_id)
+            || self.hidden_event_ids_by_room.contains_key(&room_id)
+        {
+            self.room_ordinals.insert(room_id, ordinal);
         } else {
-            self.hidden_event_ids_by_room.remove(&room_id);
             self.room_ordinals.remove(&room_id);
         }
 
@@ -473,9 +553,9 @@ impl ActivityProjection {
     }
 
     fn remove_canonical_room(&mut self, room_id: &str) {
-        self.canonical_rows_by_room.remove(room_id);
-        self.canonical_row_ordinals
-            .retain(|(stored_room_id, _), _| stored_room_id != room_id);
+        if let Some(rows) = self.canonical_rows_by_room.remove(room_id) {
+            self.canonical_row_count -= rows.len();
+        }
         self.room_ordinals.remove(room_id);
     }
 
@@ -530,13 +610,16 @@ impl ActivityProjection {
     }
 
     fn invalidate_event(&mut self, room_id: &str, event_id: &str) {
-        self.canonical_rows_by_room.values_mut().for_each(|rows| {
-            rows.remove(event_id);
-        });
-        self.canonical_rows_by_room
-            .retain(|_, rows| !rows.is_empty());
-        self.canonical_row_ordinals
-            .retain(|(_, stored_event_id), _| stored_event_id != event_id);
+        let removed = self
+            .canonical_rows_by_room
+            .values_mut()
+            .filter_map(|rows| rows.remove(event_id))
+            .count();
+        if removed > 0 {
+            self.canonical_row_count -= removed;
+            self.canonical_rows_by_room
+                .retain(|_, rows| !rows.is_empty());
+        }
         self.resolution_rows_by_event_id.remove(event_id);
         self.resolution_row_ordinals.remove(event_id);
         self.cleared_event_ids.remove(event_id);
@@ -570,25 +653,18 @@ impl ActivityProjection {
     }
 
     fn enforce_canonical_global_bound(&mut self) {
-        while self.canonical_row_ordinals.len() > MAX_CANONICAL_ROWS_GLOBAL {
+        while self.canonical_row_count > MAX_CANONICAL_ROWS_GLOBAL {
             let Some((room_id, event_id)) = self
-                .canonical_row_ordinals
+                .canonical_rows_by_room
                 .iter()
-                .min_by_key(|((room_id, event_id), ordinal)| {
-                    (**ordinal, room_id.clone(), event_id.clone())
+                .min_by_key(|(room_id, _)| self.room_ordinals.get(*room_id))
+                .and_then(|(room_id, rows)| {
+                    Some((room_id.clone(), rows.first_key_value()?.0.clone()))
                 })
-                .map(|((room_id, event_id), _)| (room_id.clone(), event_id.clone()))
             else {
                 break;
             };
-            self.canonical_row_ordinals
-                .remove(&(room_id.clone(), event_id.clone()));
-            if let Some(rows) = self.canonical_rows_by_room.get_mut(&room_id) {
-                rows.remove(&event_id);
-                if rows.is_empty() {
-                    self.canonical_rows_by_room.remove(&room_id);
-                }
-            }
+            self.remove_canonical_row(&room_id, &event_id);
             if !self.canonical_rows_by_room.contains_key(&room_id)
                 && !self.hidden_event_ids_by_room.contains_key(&room_id)
             {
@@ -1082,7 +1158,7 @@ impl ActivityProjection {
         koushi_state::sort_activity_rows(&mut recent);
         koushi_state::sort_activity_rows(&mut unread);
 
-        let canonical_rows = self.canonical_row_ordinals.len();
+        let canonical_rows = self.canonical_row_count;
         let resolver_rows = self.resolution_rows_by_event_id.len();
         if canonical_rows > MAX_CANONICAL_ROWS_GLOBAL || resolver_rows > ACTIVITY_RECENT_MAX_ROWS {
             let effective_rows = self.effective_rows();

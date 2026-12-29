@@ -1138,3 +1138,33 @@ async fn queued_foreground_initial_history_withdraws_on_same_account_room_switch
     assert!(scheduler.active_kinds().is_empty());
     assert_eq!(scheduler.waiting_count(), 0);
 }
+
+/// #2795: only another account's tab hides an account.
+#[tokio::test]
+async fn an_account_is_hidden_only_while_another_tab_is_shown() {
+    let scheduler = AccountWorkScheduler::default();
+    let untabbed = scheduler.account_visibility();
+    let mut first = scheduler.for_account("a").account_visibility();
+    assert!(untabbed.is_shown() && first.is_shown(), "no tab chosen yet");
+
+    scheduler.set_selected_account(Some("b"));
+    first.changed().await;
+    assert!(!first.is_shown());
+    assert!(
+        untabbed.is_shown(),
+        "a runtime without tabs is always shown"
+    );
+
+    let shown = tokio::spawn(first.clone().shown());
+    scheduler.set_selected_account(Some("c"));
+    settle_ready_tasks().await;
+    assert!(!shown.is_finished(), "c's tab is not a's");
+    // Shutdown clears the selection. Held work must not start then.
+    scheduler.set_selected_account(None);
+    settle_ready_tasks().await;
+    assert!(!first.is_shown() && !shown.is_finished());
+
+    scheduler.set_selected_account(Some("a"));
+    shown.await.expect("the wait ends when the tab returns");
+    assert!(first.is_shown());
+}

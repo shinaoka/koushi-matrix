@@ -686,8 +686,8 @@ pub struct MatrixPersistedEventPage {
     pub events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
     /// Persisted chunk cursor for each entry in `events`, parallel to `events`.
     pub event_cursors: Vec<MatrixPersistedEventCursor>,
-    /// Pass to the next call. `None` when the store holds no older chunk, i.e.
-    /// the walk has reached the oldest chunk the local store has.
+    /// Continuation of the local walk. A validated page also returns `None`
+    /// when blocked by a gap. Check `gap_at` before declaring completion.
     pub next: Option<MatrixPersistedEventCursor>,
     /// How many events of this page are newer than the first gap chunk the walk
     /// crossed, i.e. the position at which continuity breaks.
@@ -787,6 +787,13 @@ fn micros(duration: std::time::Duration) -> u64 {
     duration.as_micros().min(u128::from(u64::MAX)) as u64
 }
 
+/// Files can use older local events immediately. The crawler must first
+/// repair any gap that could contain a redaction of those events.
+enum PageLimit {
+    AcrossGaps(usize),
+    UntilGap(usize),
+}
+
 async fn read_persisted_chunks_locked(
     guard: &matrix_sdk_base::event_cache::store::EventCacheStoreLockGuard,
     linked_chunk_id: matrix_sdk::linked_chunk::LinkedChunkId<'_>,
@@ -798,11 +805,14 @@ async fn read_persisted_chunks_locked(
     >,
     mut events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
     mut event_cursors: Vec<MatrixPersistedEventCursor>,
-    max_events: usize,
+    limit: PageLimit,
     work: &mut PageReadWork,
 ) -> Result<MatrixPersistedEventPage, MatrixSearchError> {
     use matrix_sdk::linked_chunk::{ChunkContent, RawChunk};
 
+    let max_events = match limit {
+        PageLimit::AcrossGaps(n) | PageLimit::UntilGap(n) => n,
+    };
     let mut next = None;
     let mut gap_at = None;
     let mut gap_position = None;
@@ -826,6 +836,9 @@ async fn read_persisted_chunks_locked(
                 if gap_at.is_none() {
                     gap_at = Some(events.len());
                     gap_position = Some(MatrixPersistedGapPosition(gap.token));
+                }
+                if matches!(limit, PageLimit::UntilGap(_)) {
+                    break;
                 }
             }
         }
@@ -925,7 +938,7 @@ pub async fn persisted_room_event_page(
         current,
         Vec::new(),
         Vec::new(),
-        max_events,
+        PageLimit::AcrossGaps(max_events),
         &mut work,
     )
     .await?;
@@ -945,6 +958,9 @@ pub async fn persisted_room_event_page(
 /// optional `(cursor, anchor_event_id)`, re-validating that the anchor event
 /// still resides in `cursor`'s chunk under the **same** store lock that reads
 /// the page (#2688).
+///
+/// Stop at the first unresolved gap, including one immediately after the
+/// anchor. Resume from the last consumed event after repairing the gap.
 ///
 /// When `expected_tail_event_id` is supplied alongside a cursor, this also
 /// checks under the same lock whether newer events or a sync gap now sit above
@@ -1032,7 +1048,22 @@ pub async fn persisted_room_event_page_validated(
                         .map(|(_, position)| *position)
                 });
                 let anchor_index = anchor_position.index();
-                let needs_metadata = anchor_index > 0 || parsed_expected_tail.is_some();
+                // A fresh indexed proof avoids walking a stable gap-free chain.
+                // Failure to prove it says nothing about the resume outcome.
+                let tail_proven = if let Some(position) = tail_position {
+                    work.statement_work = work.statement_work.saturating_add(1);
+                    guard
+                        .proves_gap_free_tail(
+                            linked_chunk_id,
+                            position.chunk_identifier(),
+                            u64::try_from(position.index()).unwrap_or(u64::MAX),
+                        )
+                        .await
+                        .map_err(|_| MatrixSearchError::Internal)?
+                } else {
+                    false
+                };
+                let needs_metadata = parsed_expected_tail.is_some() && !tail_proven;
                 let metadata = if needs_metadata {
                     work.statement_work = work.statement_work.saturating_add(1);
                     let rows = guard
@@ -1186,7 +1217,6 @@ pub async fn persisted_room_event_page_validated(
                 if anchor_index > 0 {
                     // The previous batch stopped mid-chunk: load only rows with a
                     // persisted position strictly older than the validated anchor.
-                    let cursor_meta = cursor_meta.expect("metadata loaded when anchor_index > 0");
                     work.statement_work = work.statement_work.saturating_add(1);
                     let chunk = guard
                         .load_chunk_events_before_position(
@@ -1199,6 +1229,7 @@ pub async fn persisted_room_event_page_validated(
                     let Some(RawChunk {
                         content: ChunkContent::Items(chunk_events),
                         identifier,
+                        previous,
                         ..
                     }) = chunk
                     else {
@@ -1211,7 +1242,7 @@ pub async fn persisted_room_event_page_validated(
                     events.extend(chunk_events.into_iter().rev());
                     event_cursors.extend(std::iter::repeat_n(cursor, count));
                     if events.len() >= max_events {
-                        let next = cursor_meta.previous.map(|_| cursor);
+                        let next = previous.map(|_| cursor);
                         return Ok(MatrixPersistedEventPageOutcome::Page(
                             MatrixPersistedEventPage {
                                 events,
@@ -1248,7 +1279,7 @@ pub async fn persisted_room_event_page_validated(
             current,
             events,
             event_cursors,
-            max_events,
+            PageLimit::UntilGap(max_events),
             &mut work,
         )
         .await?;
@@ -1401,6 +1432,35 @@ pub async fn validate_persisted_room_cursor(
         .any(|(_, position)| position.chunk_identifier() == cursor.0))
 }
 
+/// Whether the room's on-disk index has more than one committed segment.
+///
+/// `None` when the index directory cannot be inspected (for example an
+/// in-memory store); callers then use the SDK merge path.
+fn room_index_has_multiple_segments(
+    session: &MatrixClientSession,
+    room_id: &matrix_sdk::ruma::RoomId,
+) -> Option<bool> {
+    let room_dir = session.search_index_directory()?.join(room_id.as_str());
+    let entries = match std::fs::read_dir(room_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    let mut segments = 0usize;
+    for entry in entries {
+        let entry = entry.ok()?;
+        if entry
+            .path()
+            .extension()
+            .and_then(|extension| extension.to_str())
+            == Some("term")
+        {
+            segments += 1;
+        }
+    }
+    Some(segments > 1)
+}
+
 /// Merge a room's index into one segment, once its history is indexed (#2645).
 pub async fn merge_room_index(
     session: &MatrixClientSession,
@@ -1416,6 +1476,13 @@ pub async fn merge_room_index_for_origin(
     origin: HistoryOrigin,
 ) -> Result<(), MatrixSearchError> {
     let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| MatrixSearchError::Query)?;
+    // A completed room with zero or one segment is already merged. Avoid
+    // locking the index and constructing a Tantivy writer for a no-op merge
+    // (#2724 part 4). If the directory cannot be inspected, fall through to
+    // the SDK merge path.
+    if room_index_has_multiple_segments(session, &room_id) == Some(false) {
+        return Ok(());
+    }
     let client = session.client();
     let index = client.search_index();
     let wait_started = std::time::Instant::now();
@@ -1460,6 +1527,7 @@ mod index_write;
 pub(crate) use index_write::SearchMembershipRuntime;
 pub use index_write::{
     MatrixSearchMembershipDiagnostics, index_room_events_now, index_room_events_now_for_origin,
+    index_room_events_now_for_origin_committed,
 };
 
 #[cfg(test)]

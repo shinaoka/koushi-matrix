@@ -10,7 +10,7 @@ use koushi_sdk::{
     MatrixLiveTailRefreshCancellation, MatrixLiveTailRefreshResult, MatrixTimelineGapError,
     MatrixTimelineGapInspection, MatrixTimelineGapRepairResult,
 };
-use koushi_state::{AppAction, TimelineMediaGalleryItem};
+use koushi_state::{AppAction, ThreadRootAttention, TimelineMediaGalleryItem};
 
 use matrix_sdk::send_queue::{RoomSendQueueUpdate, SendHandle};
 use matrix_sdk_ui::timeline::Timeline;
@@ -18,7 +18,9 @@ use matrix_sdk_ui::timeline::Timeline;
 use matrix_sdk_ui::timeline::TimelineItem as SdkTimelineItem;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-use crate::account_work::{AccountWorkKind, AccountWorkScheduler, RoomRepairWaitOutcome};
+use crate::account_work::{
+    AccountVisibility, AccountWorkKind, AccountWorkScheduler, RoomRepairWaitOutcome,
+};
 #[cfg(test)]
 use crate::causal_projection::CausalProjectionId;
 use crate::executor;
@@ -38,6 +40,7 @@ use koushi_protocol::ids::{
 };
 
 // BEGIN GENERATED SIBLING IMPORTS
+use super::activity_index::CanonicalActivityIndex;
 use super::diagnostics::{
     event_cache_origin_trace_token, record_live_catchup_gate, record_subscribe_stage,
     record_timeline_gap_demand, record_timeline_gap_projection_boundary,
@@ -55,11 +58,11 @@ use super::gap_repair::{
 };
 use super::item_projection::{
     ReceiptObservationTarget, apply_link_previews_to_item, apply_timeline_item_visibility,
-    cache_sdk_item_media_source, carry_resolved_send_failures, emit_receipt_observation_actions,
-    has_readable_activity, live_event_receipts_from_sdk_items,
-    live_event_window_ids_from_sdk_items, receipt_scope_for_timeline_kind, receipts_by_row,
-    remember_local_echo, sdk_item_to_timeline_item, thread_auto_requestable_event_id,
-    timeline_item_event_id, timeline_room_id, withheld_update_should_publish,
+    cache_sdk_item_media_source, carry_resolved_send_failures, compact_receipt_summaries_by_row,
+    emit_compact_receipt_summary_actions, has_readable_activity,
+    live_event_window_ids_from_sdk_items, receipt_scope_for_timeline_kind, remember_local_echo,
+    sdk_item_to_timeline_item, thread_auto_requestable_event_id, timeline_item_event_id,
+    timeline_room_id, withheld_update_should_publish,
 };
 use super::manager::TimelineMessage;
 use super::media::{
@@ -69,8 +72,8 @@ use super::media::{
 use super::navigation::{
     ActivePaginationTask, INITIAL_EMPTY_ROOM_BACKFILL_EVENT_COUNT,
     INITIAL_EMPTY_ROOM_HYDRATION_MAX_ROUNDS, InitialItemsRequestIdentity, PaginationCompletion,
-    TimelineActorGenerationGate, activity_rows_from_timeline_items,
-    emit_initial_items_for_generation, emit_timeline_events_for_generation, send_generation_fenced,
+    TimelineActorGenerationGate, emit_initial_items_for_generation,
+    emit_timeline_events_for_generation, send_generation_fenced,
     should_hydrate_empty_initial_room_timeline,
 };
 use super::outbound_send::{
@@ -78,18 +81,20 @@ use super::outbound_send::{
     TimelineSendEnqueueContext, TimelineSendTerminalIngress, run_send_queue_monitor,
     thread_activity_observed_action, thread_attention_action,
 };
+use super::preview_projection::PreviewProjectionCache;
 use super::read_state::{ReadActorApplyKind, run_typing_notifications};
 use super::relay::{
-    RELAY_RESTART_BASE_DELAY, RELAY_RESTART_MAX_DELAY, RelayRestartBackoff, TimelineRelayBatch,
-    TimelineRelayControl, accepted_relay_batch, koushi_timeline_subscribe, run_diff_relay,
+    HistoryUndecryptableEvidence, RELAY_RESTART_BASE_DELAY, RELAY_RESTART_MAX_DELAY,
+    RelayRestartBackoff, TimelineRelayBatch, TimelineRelayControl, accepted_relay_batch,
+    koushi_timeline_subscribe, run_diff_relay,
 };
 use super::room_key_recovery::{
     DecryptRetryController, DecryptRetrySettledResult, KeyRequestUiState,
     decrypt_retry_settlement_operation,
 };
 use super::thread_projection::{
-    ThreadAttentionCounters, ThreadAttentionTracker, thread_root_item_with_authoritative_aggregate,
-    thread_summary_observations_for_windows,
+    RoomThreadActivityIndex, ThreadAttentionCounters, ThreadAttentionTracker,
+    thread_root_item_with_authoritative_aggregate, thread_summary_observations_for_windows,
 };
 // END GENERATED SIBLING IMPORTS
 #[cfg(test)]
@@ -228,6 +233,12 @@ impl ThreadSummaryProjectionIngress {
     }
 }
 
+enum ThreadUnreadRefresh {
+    Incremental,
+    Outstanding,
+    Root(String),
+}
+
 pub(super) enum TimelineActorMessage {
     PrepareColdRoomRelease(super::cold_room::ColdRoomFence),
     BindHistoryRecovery(mpsc::Sender<crate::room::RoomMessage>),
@@ -264,6 +275,10 @@ pub(super) enum TimelineActorMessage {
     /// #1259: re-overlay the room root items whose thread unread changed because a
     /// read marker advanced outside this actor.
     RefreshThreadUnread,
+    /// #2795: re-read one thread root's SDK unread after a specific thread read.
+    RefreshThreadUnreadRoot {
+        root_event_id: String,
+    },
     /// #2080: repaint this thread timeline's root row from the room timeline's
     /// reaction groups.
     RefreshThreadRootReactions,
@@ -555,6 +570,9 @@ pub(super) enum TimelineActorControl {
         cause_request_id: RequestId,
     },
     RefreshThreadUnread,
+    RefreshThreadUnreadRoot {
+        root_event_id: String,
+    },
     /// #2080: the room timeline reprojected this thread root's reaction groups.
     RefreshThreadRootReactions,
     StartLiveTailRefresh {
@@ -668,6 +686,9 @@ impl From<TimelineActorControl> for TimelineActorMessage {
                 }
             }
             TimelineActorControl::RefreshThreadUnread => Self::RefreshThreadUnread,
+            TimelineActorControl::RefreshThreadUnreadRoot { root_event_id } => {
+                Self::RefreshThreadUnreadRoot { root_event_id }
+            }
             TimelineActorControl::RefreshThreadRootReactions => Self::RefreshThreadRootReactions,
             TimelineActorControl::StartLiveTailRefresh {
                 epoch,
@@ -749,34 +770,6 @@ fn project_initial_items<'a>(
         .collect()
 }
 
-pub(super) fn canonical_activity_window_action(
-    key: &TimelineKey,
-    items: &[TimelineItem],
-) -> Option<AppAction> {
-    let TimelineKind::Room { room_id } = &key.kind else {
-        return None;
-    };
-    let mut redacted_event_ids = Vec::new();
-    let mut hidden_event_ids = Vec::new();
-    for item in items {
-        let TimelineItemId::Event { event_id } = &item.id else {
-            continue;
-        };
-        if item.is_redacted {
-            redacted_event_ids.push(event_id.clone());
-        }
-        if item.is_hidden {
-            hidden_event_ids.push(event_id.clone());
-        }
-    }
-    Some(AppAction::CanonicalActivityWindowReconciled {
-        room_id: room_id.clone(),
-        rows: activity_rows_from_timeline_items(key, items),
-        redacted_event_ids,
-        hidden_event_ids,
-    })
-}
-
 pub(super) async fn reserve_canonical_activity_action(
     action_tx: &mpsc::Sender<Vec<AppAction>>,
     key: &TimelineKey,
@@ -810,6 +803,60 @@ pub(super) struct TimelineActorHandle {
 
 fn text_len(text: &str) -> u64 {
     u64::try_from(text.len()).unwrap_or(u64::MAX)
+}
+
+fn position_index_text_bytes(item: &TimelineItem) -> u64 {
+    let mut bytes = 0_u64;
+    if let Some(body) = &item.body {
+        bytes = bytes.saturating_add(text_len(body));
+    }
+    if let Some(formatted) = &item.formatted {
+        bytes = bytes.saturating_add(text_len(&formatted.html));
+        bytes = bytes.saturating_add(text_len(&formatted.plain_text));
+    }
+    bytes
+}
+
+fn same_position_index_inputs(before: &TimelineItem, after: &TimelineItem) -> bool {
+    let before_id = match &before.id {
+        TimelineItemId::Event { event_id } => Some(event_id.as_str()),
+        _ => None,
+    };
+    let after_id = match &after.id {
+        TimelineItemId::Event { event_id } => Some(event_id.as_str()),
+        _ => None,
+    };
+    before_id == after_id
+        && position_index_text_bytes(before) == position_index_text_bytes(after)
+        && has_readable_activity(before) == has_readable_activity(after)
+        && before.body.is_some() == after.body.is_some()
+        && before.formatted.is_some() == after.formatted.is_some()
+        && before.media.is_some() == after.media.is_some()
+        && before.is_redacted == after.is_redacted
+        && before.thread_root == after.thread_root
+}
+
+/// Whether a committed batch can leave the position index (ranks, text totals,
+/// newest readable row, generation) untouched. Metadata-only `Set` batches
+/// (reactions, link previews, quote settlement, thread-summary overlay) skip
+/// rebuilding every rank and text total.
+pub(super) fn timeline_position_index_unchanged<'a>(
+    diffs: &[TimelineDiff],
+    replaced: &[TimelineItem],
+    added: impl IntoIterator<Item = &'a TimelineItem>,
+) -> bool {
+    if !diffs
+        .iter()
+        .all(|diff| matches!(diff, TimelineDiff::Set { .. }))
+    {
+        return false;
+    }
+    let added = added.into_iter().collect::<Vec<_>>();
+    replaced.len() == added.len()
+        && replaced
+            .iter()
+            .zip(added)
+            .all(|(before, after)| same_position_index_inputs(before, after))
 }
 
 pub(super) struct TimelinePositionIndex {
@@ -1062,6 +1109,8 @@ pub(super) struct LocalViewedBoundary {
 pub(super) struct TimelineActor {
     cold_room_fence: Option<super::cold_room::ColdRoomFence>,
     pub(super) history_recovery: Option<mpsc::Sender<crate::room::RoomMessage>>,
+    /// #2795: incremental UTD evidence for the room history-recovery report.
+    pub(super) history_undecryptable_evidence: HistoryUndecryptableEvidence,
     pub(super) key: TimelineKey,
     pub(super) timeline: Arc<Timeline>,
     pub(super) session: Arc<MatrixClientSession>,
@@ -1167,6 +1216,8 @@ pub(super) struct TimelineActor {
     pub(super) media_browser: Option<super::media_browser::MediaBrowser>,
     pub(super) next_media_browser_serial: u64,
     thread_unread_recheck: Option<(u32, executor::Instant)>,
+    // The actor is scoped to one room and retired on leave or session reset.
+    published_thread_attention: HashMap<String, ThreadRootAttention>,
     pub(super) fully_read_event_id: Option<String>,
     pub(super) server_confirmed_read_event_id: Option<String>,
     pub(super) local_viewed_boundary: Option<LocalViewedBoundary>,
@@ -1193,6 +1244,18 @@ pub(super) struct TimelineActor {
     /// Manager-owned bounded hydration state shared by replacement Room
     /// actors. This is not a `Timeline` and cannot paginate.
     pub(super) thread_root_projection_service: Arc<Mutex<ThreadRootProjectionService>>,
+    /// #2795: exact Activity/thread preview projections keyed by event identity
+    /// and content revision, shared by the actor's consumers and bounded here.
+    pub(super) preview_cache: PreviewProjectionCache,
+    /// #2795: the eligible rows of a Room timeline in Activity order, and the
+    /// window of them the runtime holds. `None` for other timelines.
+    pub(super) canonical_activity_index: Option<CanonicalActivityIndex>,
+    /// #2795: root/reply/canonical/redaction identity index for targeted
+    /// thread-root activity reconciliation, updated from each committed batch.
+    pub(super) thread_activity_index: RoomThreadActivityIndex,
+    /// #2795: reverse quote-target dependencies for canonical rows, updated from
+    /// each committed batch so edits/redactions reach only affected dependents.
+    pub(super) quote_dependency_index: super::reply_quote_hydration::QuoteDependencyIndex,
     pub(super) thread_summary_projection: ThreadSummaryProjectionIngress,
     thread_summary_projection_rx: watch::Receiver<BTreeMap<String, ThreadSummaryProjectionWake>>,
     /// #1110: the redaction display preference. It participates in the one
@@ -1245,6 +1308,8 @@ pub(super) struct TimelineActor {
     /// Application data directory for cached preview images.
     pub(super) data_dir: Option<std::path::PathBuf>,
     pub(super) account_work: AccountWorkScheduler,
+    /// #2795: automatic fetches wait while another account's tab is shown.
+    pub(super) account_visibility: AccountVisibility,
     /// Monotonically increasing counter, incremented at the start of every
     /// `handle_diff_batch` call (restore or not).
     pub(super) diff_batch_seq: u64,
@@ -1531,23 +1596,64 @@ impl TimelineActor {
     ///
     /// Returns the roots whose row was repainted.
     pub(super) async fn refresh_thread_unread_counts(&mut self, force: bool) -> Vec<String> {
+        if force {
+            self.refresh_thread_unread_counts_scope(ThreadUnreadRefresh::Outstanding)
+                .await
+        } else {
+            self.refresh_thread_unread_counts_scope(ThreadUnreadRefresh::Incremental)
+                .await
+        }
+    }
+
+    pub(super) async fn refresh_thread_unread_counts_for_root(
+        &mut self,
+        root_event_id: String,
+    ) -> Vec<String> {
+        self.refresh_thread_unread_counts_scope(ThreadUnreadRefresh::Root(root_event_id))
+            .await
+    }
+
+    async fn refresh_thread_unread_counts_scope(
+        &mut self,
+        scope: ThreadUnreadRefresh,
+    ) -> Vec<String> {
         if !matches!(self.key.kind, TimelineKind::Room { .. }) {
             return Vec::new();
         }
         let room_id = self.key.room_id().to_owned();
-        let candidates = if force {
-            self.thread_root_projection_service
+        let own_user_id = self.own_user_id.as_ref().map(|user_id| user_id.as_str());
+        let candidates = {
+            let service = self
+                .thread_root_projection_service
                 .lock()
-                .expect("thread-root projection service lock must not be poisoned")
-                .roots_forced_unread_refresh(&room_id, &self.navigation_items)
-        } else {
-            self.thread_root_projection_service
-                .lock()
-                .expect("thread-root projection service lock must not be poisoned")
-                .roots_needing_unread_refresh(&room_id, &self.navigation_items)
+                .expect("thread-root projection service lock must not be poisoned");
+            match scope {
+                ThreadUnreadRefresh::Incremental => service
+                    .roots_needing_unread_refresh_with_sender(&room_id, &self.navigation_items),
+                ThreadUnreadRefresh::Outstanding => service
+                    .roots_outstanding_unread_refresh_with_sender(
+                        &room_id,
+                        &self.navigation_items,
+                        own_user_id,
+                    ),
+                ThreadUnreadRefresh::Root(root_event_id) => {
+                    let window_item = self
+                        .position_tx
+                        .borrow()
+                        .ranks
+                        .get(&root_event_id)
+                        .copied()
+                        .and_then(|rank| usize::try_from(rank).ok())
+                        .and_then(|rank| self.navigation_items.get(rank));
+                    service
+                        .unread_refresh_candidate_for_root(&room_id, &root_event_id, window_item)
+                        .into_iter()
+                        .collect()
+                }
+            }
         };
         let mut refreshed = Vec::new();
-        for (root_event_id, signature) in candidates {
+        for (root_event_id, signature, latest_sender) in candidates {
             if let Some(attention) = super::thread_projection::sdk_thread_unread_counts(
                 &self.session,
                 &room_id,
@@ -1555,7 +1661,7 @@ impl TimelineActor {
             )
             .await
             {
-                refreshed.push((root_event_id, signature, attention));
+                refreshed.push((root_event_id, signature, latest_sender, attention));
             }
         }
         if refreshed.is_empty() {
@@ -1566,17 +1672,26 @@ impl TimelineActor {
                 .thread_root_projection_service
                 .lock()
                 .expect("thread-root projection service lock must not be poisoned");
-            for (root_event_id, signature, attention) in refreshed.iter() {
-                service.apply_thread_unread(&room_id, root_event_id, signature.clone(), *attention);
+            for (root_event_id, signature, latest_sender, attention) in refreshed.iter() {
+                service.apply_thread_unread_with_sender(
+                    &room_id,
+                    root_event_id,
+                    signature.clone(),
+                    *attention,
+                    latest_sender.clone(),
+                );
             }
         }
-        for (root_event_id, _, attention) in refreshed {
+        for (root_event_id, _, _, attention) in refreshed {
+            if self.published_thread_attention.get(&root_event_id) == Some(&attention) {
+                continue;
+            }
             // #1259/#1238: the Threads list is state-rendered, so mirror the value
             // there; the reducer also sums it into the room's thread badge fields.
             if !self
                 .emit_action_reliable(koushi_state::AppAction::ThreadUnreadObserved {
                     room_id: room_id.clone(),
-                    root_event_id,
+                    root_event_id: root_event_id.clone(),
                     unread: attention.unread,
                     highlight: attention.highlight,
                 })
@@ -1584,6 +1699,8 @@ impl TimelineActor {
             {
                 return Vec::new();
             }
+            self.published_thread_attention
+                .insert(root_event_id, attention);
         }
         let repainted = self.repaint_thread_unread();
         // #1634/#1636: a read that raced the receipt stored 0; arm the bounded
@@ -1602,19 +1719,16 @@ impl TimelineActor {
         const MAX_ATTEMPTS: u32 = 10;
         const INTERVAL: std::time::Duration = std::time::Duration::from_millis(1_000);
         self.thread_unread_recheck = (attempt <= MAX_ATTEMPTS
-            && (self.has_unread_thread_root() || self.has_root_awaiting_thread_receipt()))
+            && (self.has_unread_thread_root() || self.has_stored_root_awaiting_thread_receipt()))
         .then(|| (attempt, executor::Instant::now() + INTERVAL));
     }
 
-    /// #1634/#1636: a first read can race the thread receipt and store 0 for a reply
-    /// from someone else; keep re-reading (bounded) until the receipt shows up.
-    fn has_root_awaiting_thread_receipt(&self) -> bool {
+    fn has_stored_root_awaiting_thread_receipt(&self) -> bool {
         self.thread_root_projection_service
             .lock()
             .expect("thread-root projection service lock must not be poisoned")
-            .has_root_awaiting_thread_receipt(
+            .has_stored_root_awaiting_thread_receipt(
                 self.key.room_id(),
-                &self.navigation_items,
                 self.own_user_id.as_ref().map(|user_id| user_id.as_str()),
             )
     }
@@ -1852,6 +1966,8 @@ impl TimelineActor {
         });
     }
 
+    /// Send the runtime the whole published window. A replay may reach a runtime
+    /// that no longer holds this room's rows.
     async fn publish_current_canonical_activity(&self) {
         let Some(activity_permit) =
             reserve_canonical_activity_action(&self.action_tx, &self.key).await
@@ -1865,8 +1981,8 @@ impl TimelineActor {
             drop(activity_permit);
             return;
         };
-        if let Some(action) = canonical_activity_window_action(&self.key, &self.navigation_items) {
-            activity_permit.send(vec![action]);
+        if let Some(index) = &self.canonical_activity_index {
+            activity_permit.send(vec![index.window_action()]);
         }
         drop(commit_lease);
     }
@@ -2357,7 +2473,6 @@ impl TimelineActor {
         display_projection.replace_pending(pending_items, suppressed, &initial_display_context);
         let initial_media_gallery_items =
             media_gallery_items_from_timeline_items(&key, &initial_items);
-        let initial_receipts = live_event_receipts_from_sdk_items(initial_sdk_items.iter());
         let initial_receipt_scope = receipt_scope_for_timeline_kind(&key.kind);
         let initial_window_event_ids =
             live_event_window_ids_from_sdk_items(initial_sdk_items.iter());
@@ -2512,11 +2627,19 @@ impl TimelineActor {
             },
             Some(initial_items.len()),
         );
+        let mut preview_cache = PreviewProjectionCache::default();
+        let canonical_activity_index =
+            CanonicalActivityIndex::from_items(&key, &navigation_items, &mut preview_cache);
+        let thread_activity_index = RoomThreadActivityIndex::from_items(&navigation_items);
+        let mut history_undecryptable_evidence = HistoryUndecryptableEvidence::default();
+        history_undecryptable_evidence.rebuild_from_items(initial_sdk_items.iter());
+        let quote_dependency_index =
+            super::reply_quote_hydration::QuoteDependencyIndex::from_items(&navigation_items);
         if initial_emitted
             && let Some(activity_permit) = reserve_canonical_activity_action(&action_tx, &key).await
-            && let Some(action) = canonical_activity_window_action(&key, &navigation_items)
+            && let Some(index) = &canonical_activity_index
         {
-            activity_permit.send(vec![action]);
+            activity_permit.send(vec![index.window_action()]);
         }
         if initial_emitted
             && let Some(action) = thread_activity_observed_action(&key, &navigation_items)
@@ -2577,7 +2700,14 @@ impl TimelineActor {
             // snapshot has no receipt entries, so a retired actor's summaries
             // inside that window are removed instead of merged over.
             if initial_emitted && !initial_window_event_ids.is_empty() {
-                let _ = emit_receipt_observation_actions(
+                let summaries = compact_receipt_summaries_by_row(
+                    &display_projection,
+                    &receipt_endpoints,
+                    receipt_endpoints.endpoint_event_ids_with_readers(),
+                    own_user_id.as_deref(),
+                    &ignored_user_ids,
+                );
+                let _ = emit_compact_receipt_summary_actions(
                     session.as_ref(),
                     &action_tx,
                     &timeline_actor_generations,
@@ -2585,7 +2715,7 @@ impl TimelineActor {
                     actor_generation,
                     &room_id,
                     &ignored_user_ids,
-                    receipts_by_row(&display_projection, &receipt_endpoints, initial_receipts),
+                    summaries,
                     ReceiptObservationTarget::Live {
                         scope: initial_receipt_scope,
                         scoped_event_ids: initial_window_event_ids,
@@ -2673,6 +2803,7 @@ impl TimelineActor {
         let mut actor = TimelineActor {
             cold_room_fence: None,
             history_recovery: None,
+            history_undecryptable_evidence,
             key: key.clone(),
             timeline,
             session,
@@ -2729,6 +2860,7 @@ impl TimelineActor {
             media_browser: None,
             next_media_browser_serial: 0,
             thread_unread_recheck: None,
+            published_thread_attention: HashMap::new(),
             fully_read_event_id: initial_fully_read_event_id,
             server_confirmed_read_event_id: initial_server_confirmed_read_event_id,
             local_viewed_boundary,
@@ -2741,6 +2873,10 @@ impl TimelineActor {
             link_preview_fetches: HashMap::new(),
             reply_quote_tasks: HashMap::new(),
             thread_root_projection_service,
+            preview_cache,
+            canonical_activity_index,
+            thread_activity_index,
+            quote_dependency_index,
             thread_summary_projection: thread_summary_projection.clone(),
             thread_summary_projection_rx,
             hide_redacted,
@@ -2765,6 +2901,7 @@ impl TimelineActor {
             history_cap: Default::default(),
             next_pagination_serial: 0,
             data_dir,
+            account_visibility: account_work.account_visibility(),
             account_work,
             diff_batch_seq: 0,
             gap_repair,
@@ -2901,6 +3038,11 @@ impl TimelineActor {
                     let Some(control) = control else { break };
                     self.handle_msg(control.into()).await;
                 }
+                // Below control: a held refresh the manager already cancelled must
+                // not start because the tab returned.
+                _ = self.account_visibility.changed() => {
+                    Box::pin(self.handle_account_visibility_changed()).await;
+                }
                 control = self.relay_control_rx.recv() => {
                     let Some(control) = control else { break };
                     self.handle_relay_control(control).await;
@@ -2999,7 +3141,7 @@ impl TimelineActor {
         if cleanup.end_gap_demand_serial != self.last_end_gap_demand_cleanup_serial {
             self.last_end_gap_demand_cleanup_serial = cleanup.end_gap_demand_serial;
             self.foreground_gap_demand_active = false;
-            self.gap_repair.pending_trigger = None;
+            self.gap_repair.clear_pending();
         }
         if cleanup.cancel_network_serial != self.last_cancel_network_cleanup_serial {
             self.last_cancel_network_cleanup_serial = cleanup.cancel_network_serial;
@@ -3520,7 +3662,7 @@ impl TimelineActor {
                 // permit, and clearing demand + `pending_trigger` ensures its
                 // continuation inspection starts no further repair.
                 self.foreground_gap_demand_active = false;
-                self.gap_repair.pending_trigger = None;
+                self.gap_repair.clear_pending();
             }
             TimelineActorMessage::LoadMessageSource {
                 request_id,
@@ -3855,6 +3997,10 @@ impl TimelineActor {
                 Box::pin(self.refresh_thread_unread_counts(true)).await;
                 self.schedule_thread_unread_recheck(1);
             }
+            TimelineActorMessage::RefreshThreadUnreadRoot { root_event_id } => {
+                Box::pin(self.refresh_thread_unread_counts_for_root(root_event_id)).await;
+                self.schedule_thread_unread_recheck(1);
+            }
             TimelineActorMessage::RefreshThreadRootReactions => {
                 self.repaint_thread_root_reactions();
             }
@@ -4077,6 +4223,9 @@ mod issue_1892_tests;
 #[path = "actor/issue_2135_tests.rs"]
 mod issue_2135_tests;
 
+#[cfg(test)]
+#[path = "actor/activity_window_tests.rs"]
+mod activity_window_tests;
 #[cfg(test)]
 #[path = "actor/issue_1634_tests.rs"]
 mod issue_1634_tests;

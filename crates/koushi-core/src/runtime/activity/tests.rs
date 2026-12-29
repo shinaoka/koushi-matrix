@@ -294,6 +294,95 @@ fn canonical_activity_authority_hidden_reversal_and_redaction_tombstone_converge
     assert!(projection.effective_rows().is_empty());
 }
 
+/// #2795: the timeline sends the difference between two windows; the projection
+/// ends where a replacement of the whole window would have put it.
+#[test]
+fn a_window_change_converges_with_a_window_replacement() {
+    let room_id = "!room:example.invalid";
+    let row = |event: &str, preview: &str, timestamp_ms| {
+        ActivityRow::event(
+            room_id.to_owned(),
+            event.to_owned(),
+            Some("@sender:example.invalid".to_owned()),
+            String::new(),
+            None,
+            Some(preview.to_owned()),
+            timestamp_ms,
+            false,
+            false,
+        )
+    };
+    let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    let mut changed = ActivityProjection::default();
+    changed.reconcile_canonical_window(
+        room_id.to_owned(),
+        vec![
+            row("$kept", "kept", 5),
+            row("$edited", "before", 4),
+            row("$redacted", "secret", 3),
+            row("$hidden", "hidden", 2),
+        ],
+        Vec::new(),
+        ids(&["$shown"]),
+    );
+    changed.apply_canonical_window_change(
+        room_id.to_owned(),
+        vec![
+            row("$edited", "after", 4),
+            row("$shown", "shown", 1),
+            row("$promoted", "promoted", 0),
+        ],
+        ids(&["$redacted", "$hidden"]),
+        ids(&["$redacted"]),
+        ids(&["$hidden"]),
+        ids(&["$shown"]),
+    );
+
+    let mut replaced = ActivityProjection::default();
+    replaced.reconcile_canonical_window(
+        room_id.to_owned(),
+        vec![
+            row("$kept", "kept", 5),
+            row("$edited", "after", 4),
+            row("$shown", "shown", 1),
+            row("$promoted", "promoted", 0),
+        ],
+        ids(&["$redacted"]),
+        ids(&["$hidden"]),
+    );
+    assert!(changed.effective_rows() == replaced.effective_rows());
+    assert_eq!(changed.canonical_row_count, 4);
+    assert_eq!(changed.canonical_row_count, replaced.canonical_row_count);
+    assert_eq!(
+        changed.hidden_event_ids_by_room,
+        replaced.hidden_event_ids_by_room
+    );
+    assert_eq!(changed.redacted_event_ids, replaced.redacted_event_ids);
+
+    // A row that arrives after its redaction stays out.
+    changed.apply_canonical_window_change(
+        room_id.to_owned(),
+        vec![row("$redacted", "must not resurrect", 3)],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    assert_eq!(changed.canonical_row_count, 4);
+
+    changed.apply_canonical_window_change(
+        room_id.to_owned(),
+        Vec::new(),
+        ids(&["$kept", "$edited", "$shown", "$promoted"]),
+        Vec::new(),
+        Vec::new(),
+        ids(&["$hidden"]),
+    );
+    assert_eq!(changed.canonical_row_count, 0);
+    assert!(changed.canonical_rows_by_room.is_empty());
+    assert!(changed.room_ordinals.is_empty());
+}
+
 #[test]
 fn releasing_room_history_drops_the_activity_window_but_keeps_redaction_evidence() {
     let room_id = "!cold-room:example.invalid";
@@ -411,8 +500,13 @@ fn canonical_activity_provenance_enforces_every_reviewed_bound() {
             Vec::new(),
         );
     }
+    assert_eq!(global_bound.canonical_row_count, MAX_CANONICAL_ROWS_GLOBAL);
     assert_eq!(
-        global_bound.canonical_row_ordinals.len(),
+        global_bound
+            .canonical_rows_by_room
+            .values()
+            .map(BTreeMap::len)
+            .sum::<usize>(),
         MAX_CANONICAL_ROWS_GLOBAL
     );
 

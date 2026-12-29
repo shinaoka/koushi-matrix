@@ -2781,7 +2781,10 @@ is unchanged: an inactive room still has no timeline actor.
   unloaded, that recount keeps the previous counts and adds only the live
   events of the batch, so unread events of earlier chunks are not forgotten.
   A resident receipt (explicit or the user's own event) makes the counts
-  exact again. Edits, redactions and other
+  exact again. The counts come from an index of the resident events that the
+  room's event cache owns (#2724): it follows the linked chunk, unloads
+  included, and the stored events that resident ones refer to, and it is
+  dropped with the payload. Edits, redactions and other
   changes persist through the same path. Background traffic never admits a
   room.
 - **Restore.** The next write access to an unloaded room (subscribe, sync,
@@ -3855,6 +3858,122 @@ Malformed/expired/mismatched cursors return typed resync_required errors. Result
 expose snapshot time, bounded observed coverage, truncation, content availability
 and continuation. Exhaustion makes no claim of complete Matrix history. Restart
 invalidates cursors; fresh reads cannot recover evicted history.
+
+### Demand-driven timeline projections (#2795)
+
+A timeline actor owns the derived state its consumers read on demand; no
+derived preview or dependency cache is shared across accounts or persisted.
+
+- **Preview projections.** `PreviewProjectionCache` is keyed by event identity
+  and a deterministic digest of the preview inputs (body, formatted HTML/plain
+  text, spoiler spans, mentioned user ids, media filename). It is bounded
+  (`PREVIEW_PROJECTION_MAX_ENTRIES`) and FIFO-evicts only within the owning
+  actor. Activity rows and thread-root activity consume the same projection, so
+  an unchanged event is never re-parsed for an unrelated batch. Exact
+  eligibility uses a non-allocating predicate for a non-whitespace body and
+  falls back to the content work only for an empty/whitespace source with
+  spoilers or mentions. The last consumer is the timeline actor: drop or
+  recovery releases the cache, and recovery starts from a clean cache and a
+  fresh full rebuild.
+- **Canonical Activity window.** The Room actor's `CanonicalActivityIndex`
+  orders the eligible, hidden and redacted identities of the retained timeline
+  (newest first, then event id) and keeps the 120 newest eligible rows, which are
+  exactly the rows `AppActor` holds for the room; the rest is an identity-only
+  reserve. A committed batch feeds it the rows `BatchDelta` names. The index
+  looks at those rows only, formats a preview only when its row enters the window
+  or changes inside it, and takes the replacement of a removed, redacted or
+  hidden row from the reserve through the committed rank map. It publishes
+  `CanonicalActivityWindowChanged` with the entered, changed and removed rows and
+  the changed redaction and hidden identities, and publishes nothing when none
+  of these changed. Initial load, a visibility-policy change, a send-queue
+  resync and recovery rebuild the index and publish
+  `CanonicalActivityWindowReconciled`, the whole window; an initial-items replay
+  publishes the same whole window from the index without reading a timeline row.
+  The runtime's account-wide row bound may trim the window of the room that
+  changed longest ago; that room's next whole window restores it.
+- **Thread-root activity and unread indexes.** The Room actor's
+  `RoomThreadActivityIndex` records root-to-reply identities, canonical roots
+  and redacted event ids, updated from the committed batch's replaced and added
+  rows (`BatchDelta`). A live batch visits only affected roots' replies through
+  the committed rank map; initial/recovery loads rebuild the full bounded
+  window. The shared `ThreadRootProjectionService` keeps per-root summary
+  signatures, stored latest-sender identity and bounded records; a targeted
+  thread read refreshes only that root, the scheduled recheck refreshes only
+  outstanding roots (nonzero attention or a raced zero receipt), and a
+  confirmed room leave forgets the room's attention. Retired roots never reuse
+  a counter or identity.
+- **Reply-quote dependencies.** `QuoteDependencyIndex` maps an original event
+  id to the canonical rows quoting it and to the unresolved subset, updated at
+  the committed batch and on local quote overlay. Batch resolution derives
+  originals only for batch quote targets, changed originals and changed rows
+  that have dependents, looking canonical rows up through the committed rank
+  map. Republish visits only refreshed or unresolved dependents; an off-screen
+  original edited in a batch still reaches its visible dependents. The bounded
+  hydration ledger remains the failure/retry owner, and the ledger token fence
+  and stale-generation guards are unchanged.
+- **Position publication and recovery evidence.** A metadata-only committed
+  `Set` batch (reactions, link previews, quote settlement, thread-summary
+  overlay) leaves the position index's ranks, text totals and newest readable
+  row unchanged, so it skips rebuilding every rank. Room history-recovery
+  evidence tracks undecryptable event identities from the diff stream and only
+  scans the SDK timeline to rebuild on a removal while UTD evidence exists; a
+  no-UTD diff batch never scans the window, and resets/recovery snapshots
+  rebuild from the authoritative items.
+- **Account strip and renderer consumers.** `tabs_snapshot` derives each tab's
+  small summary under the connection's snapshot borrow instead of cloning the
+  whole account state, and a tab watcher wakes the strip only when its summary
+  projection changes. A timeline view checks `TimelineModel::applies_to` before
+  touching its list, viewport report or player set; relevant metadata-only
+  updates repaint without list operations, and profile fingerprinting runs only
+  for profile-changing Core events. Viewport link-preview planning skips the
+  whole-window stale scan when no requested row left the screen (and settlement
+  returns immediately with no outstanding requests), while keeping per-row
+  cancellation, redaction and retry semantics. Activity closed, MCP Recent
+  reads and visible rows still use the same projections and bounds.
+- **Compact read receipts.** Live receipt summaries derive each represented
+  display row's exact unique reader count and newest three readers directly
+  from the maintained `ReceiptReaderIndex` entries. A single endpoint reads
+  only the requested newest readers, plus at most one per ignored reader it
+  holds; policy-hidden partners merge by user in
+  one pass (newest timestamp, later source on a tie), own/ignored users are
+  excluded, and the full reader paging window keeps its own revision/epoch.
+- **Reducer bookkeeping.** `ComposerDraftStore` carries a unique local revision
+  token (not persisted, ignored by equality) advanced only by real mutations;
+  the AppActor compares that revision instead of cloning and comparing every
+  draft on each action, and `publish_state_change` skips the full draft compare
+  when the revision already differs. Thread badge room totals update from the
+  changed root's delta, and room-list replacement rebuilds all room totals in
+  one pass over `thread_unread`. An open scheduled-sends list recomposes only
+  when an action can affect its store, active Space, Space membership or room
+  list.
+- **Account demand.** The account whose tab is selected is the only one with a
+  reader. `AccountWorkScheduler` publishes the selected tab, and each timeline
+  actor and manager reads it as its `AccountVisibility`. While another account's
+  tab is shown, the fetches a timeline starts by itself wait: reply-quote
+  originals, thread roots and thread aggregates, gap inspection with the repair
+  that follows it, the live-tail refresh, the refill after a cache reset and the
+  thread delivery diagnostic. Running link-preview requests are cancelled. An
+  operation already on the network when the tab is hidden finishes its current
+  step and starts no next one.
+  Held work keeps its owner: the task, trigger or deferred start stays in the
+  slot it would run from, so a cancellation, a replacement, a room switch or an
+  unsubscribe drops it as it drops running work. When the tab returns, each held
+  item starts once; a reply quote's attempt timeout starts then too. A topology
+  snapshot is held beside the gap trigger and never replaces it.
+  These never wait: sync, sends, reads and receipts, local thread-unread counts
+  and badges, Activity rows, notifications, key recovery and automatic key
+  requests, a command of the user or of MCP, and the first opening of a restored
+  room. A hidden account's open room also goes on building its display
+  projection; it is bounded by the display window and needs no network. A
+  runtime without a tab, and every account before the first selection, counts as
+  shown. Shutdown clears the selection without showing any account.
+- **Room and viewport demand.** Within the shown account only the foreground
+  room has a room actor with demand. A room left behind retires its actor, and
+  what sync brings it is looked up when it is opened again. A pane that is not
+  drawn (covered by Activity, Invites, Explore or, in a narrow window, by the
+  thread) reports no viewport and withdraws its link-preview requests; it
+  measures and asks again when it is drawn. A row that scrolls out stops being
+  waited for, and is asked for again when it scrolls back while still pending.
 
 ## Memory-retention diagnostic sampling
 

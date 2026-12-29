@@ -44,19 +44,36 @@ pub struct PreviewPlan {
     pub load: Vec<String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static MODEL_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_model_visits() -> u64 {
+    MODEL_VISITS.with(|value| value.replace(0))
+}
+
 /// `visible` are the rows on screen, `all` the whole window, `requested` the
-/// events asked for and still pending.
+/// events asked for and still pending. With no outstanding requests (or all of
+/// them still visible) the whole window is not scanned.
 pub fn plan(
     visible: &[&TimelineItem],
     all: &[TimelineItem],
     requested: &HashSet<String>,
 ) -> PreviewPlan {
     let visible_ids: HashSet<&str> = visible.iter().filter_map(|i| event_id(i)).collect();
-    let stale = all.iter().any(|item| {
-        event_id(item).is_some_and(|id| {
-            requested.contains(id) && !visible_ids.contains(id) && has_pending(item)
-        })
-    });
+    let has_offscreen_request = requested
+        .iter()
+        .any(|id| !visible_ids.contains(id.as_str()));
+    let stale = has_offscreen_request
+        && all.iter().any(|item| {
+            #[cfg(test)]
+            MODEL_VISITS.with(|value| value.set(value.get() + 1));
+            event_id(item).is_some_and(|id| {
+                requested.contains(id) && !visible_ids.contains(id) && has_pending(item)
+            })
+        });
     let load = visible
         .iter()
         .filter(|item| has_pending(item))
@@ -72,10 +89,21 @@ pub fn plan(
 
 /// Events whose request is over (their previews are no longer pending).
 pub fn settled(all: &[TimelineItem], requested: &mut HashSet<String>) {
-    requested.retain(|id| {
-        all.iter()
-            .any(|item| event_id(item) == Some(id.as_str()) && has_pending(item))
-    });
+    if requested.is_empty() {
+        return;
+    }
+    let mut pending = HashSet::new();
+    for item in all {
+        #[cfg(test)]
+        MODEL_VISITS.with(|value| value.set(value.get() + 1));
+        if let Some(id) = event_id(item)
+            && requested.contains(id)
+            && has_pending(item)
+        {
+            pending.insert(id.to_owned());
+        }
+    }
+    requested.retain(|id| pending.contains(id));
 }
 
 fn shown(preview: &LinkPreview) -> bool {
@@ -241,5 +269,38 @@ mod tests {
         settled(&all, &mut requested);
         assert!(requested.is_empty());
         assert!(!shown(&all[1].link_previews.as_ref().expect("previews")[0]));
+    }
+
+    #[core::prelude::v1::test]
+    fn repeated_reports_with_no_pending_requests_do_not_scan_the_window() {
+        let all = vec![
+            item("$a", "ready"),
+            item("$b", "pending"),
+            item("$c", "ready"),
+        ];
+        let mut requested = HashSet::new();
+        let _ = take_model_visits();
+        settled(&all, &mut requested);
+        let next = plan(&[&all[0]], &all, &requested);
+        assert_eq!(next, PreviewPlan::default());
+        assert_eq!(
+            take_model_visits(),
+            0,
+            "empty requests must not scan all rows"
+        );
+
+        // A requested row that is still visible also needs no full-window scan.
+        requested.insert("$b".to_owned());
+        let _ = take_model_visits();
+        let next = plan(&[&all[1]], &all, &requested);
+        assert_eq!(next, PreviewPlan::default());
+        assert_eq!(take_model_visits(), 0);
+
+        // Once it leaves the screen, one bounded pass detects the stale request.
+        let _ = take_model_visits();
+        let next = plan(&[&all[0]], &all, &requested);
+        assert!(next.cancel);
+        assert!(next.load.is_empty());
+        assert!(take_model_visits() > 0);
     }
 }

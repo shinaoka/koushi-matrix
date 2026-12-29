@@ -12,6 +12,7 @@ use matrix_sdk_ui::timeline::{
 };
 use tokio::sync::mpsc;
 
+use crate::account_work::AccountVisibility;
 use crate::causal_projection::CausalProjectionId;
 use crate::event_projection::message_actions_for_timeline_item;
 use crate::executor;
@@ -30,16 +31,17 @@ use koushi_protocol::ids::{TimelineKey, TimelineKind};
 // BEGIN GENERATED SIBLING IMPORTS
 use super::actor::{ThreadSummaryProjectionWake, TimelineActor};
 use super::item_projection::{
-    MessageProjection, eligible_activity_preview, is_attention_eligible_event,
-    link_ranges_for_message_projection, mentioned_user_ids_from_event_json,
-    mentions_room_from_event_json, message_projection_from_msgtype, sticker_projection_from_body,
-    timeline_content_is_renderable, timeline_item_event_id,
+    MessageProjection, is_attention_eligible_event, link_ranges_for_message_projection,
+    mentioned_user_ids_from_event_json, mentions_room_from_event_json,
+    message_projection_from_msgtype, sticker_projection_from_body, timeline_content_is_renderable,
+    timeline_item_event_id,
 };
 use super::manager::{TimelineManagerActor, TimelineMessage};
 use super::navigation::TimelineActorGenerationGate;
 use super::outbound_send::{
     matching_remote_thread_reply_event_id, matching_thread_reply_event_id, thread_attention_action,
 };
+use super::preview_projection::PreviewProjectionCache;
 // END GENERATED SIBLING IMPORTS
 
 /// Manager-owned tasks for bounded root hydration and aggregate refresh.
@@ -268,6 +270,7 @@ impl TimelineManagerActor {
                     continue;
                 }
                 let task = spawn_thread_root_projection_fetch(
+                    self.account_work.account_visibility(),
                     session.clone(),
                     key.clone(),
                     actor_generation,
@@ -425,6 +428,7 @@ impl TimelineManagerActor {
             return;
         };
         let task = spawn_aggregate_refresh(
+            self.account_work.account_visibility(),
             session,
             key.clone(),
             actor_generation,
@@ -547,7 +551,12 @@ impl TimelineManagerActor {
 /// back to the owning manager. It intentionally has no access to the SDK
 /// `Timeline`, so backward pagination and anchor materialization are not
 /// possible from this path.
+///
+/// Like an aggregate refresh, it waits while the account's tab is hidden
+/// (#2795). The registry owns the waiting task, so a newer refresh, an
+/// unsubscribe and a replacement drop it as they drop a running one.
 fn spawn_thread_root_projection_fetch(
+    visibility: AccountVisibility,
     session: Arc<MatrixClientSession>,
     key: TimelineKey,
     actor_generation: u64,
@@ -556,6 +565,7 @@ fn spawn_thread_root_projection_fetch(
     activity: ThreadRootProjectionActivity,
 ) -> executor::JoinHandle<()> {
     executor::spawn(async move {
+        visibility.shown().await;
         let result =
             load_thread_root_projection_item(&session, &key, own_user_id.as_deref(), &activity)
                 .await
@@ -572,6 +582,7 @@ fn spawn_thread_root_projection_fetch(
 }
 
 fn spawn_aggregate_refresh(
+    visibility: AccountVisibility,
     session: Arc<MatrixClientSession>,
     key: TimelineKey,
     actor_generation: u64,
@@ -580,6 +591,7 @@ fn spawn_aggregate_refresh(
     refresh: AggregateRefresh,
 ) -> executor::JoinHandle<()> {
     executor::spawn(async move {
+        visibility.shown().await;
         let result =
             resolve_aggregate_refresh(&session, &key, own_user_id.as_deref(), &refresh).await;
         let _ = manager_tx
@@ -637,6 +649,97 @@ async fn resolve_aggregate_refresh(
         },
         None => ThreadRootProjectionRefreshResult::Aggregate(aggregate),
     })
+}
+
+/// Incremental dependency index for the Room thread-root activity projection.
+///
+/// It records only identities (root -> reply event ids, canonical roots, and
+/// redacted events), never item payloads. The owning actor updates it from the
+/// batch's replaced/added rows (`BatchDelta`), so a targeted update can find the
+/// affected roots' replies without walking the retained window.
+#[derive(Default)]
+pub(super) struct RoomThreadActivityIndex {
+    replies_by_root: HashMap<String, HashSet<String>>,
+    canonical_roots: HashSet<String>,
+    redacted_events: HashSet<String>,
+}
+
+impl RoomThreadActivityIndex {
+    pub(super) fn from_items(items: &[TimelineItem]) -> Self {
+        let mut index = Self::default();
+        for item in items {
+            index.add(item);
+        }
+        index
+    }
+
+    fn add(&mut self, item: &TimelineItem) {
+        let TimelineItemId::Event { event_id } = &item.id else {
+            return;
+        };
+        if item.is_redacted {
+            self.redacted_events.insert(event_id.clone());
+        }
+        if let Some(root_event_id) = item
+            .thread_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|root| !root.is_empty())
+        {
+            self.replies_by_root
+                .entry(root_event_id.to_owned())
+                .or_default()
+                .insert(event_id.clone());
+        } else if item.thread_summary.is_some() {
+            self.canonical_roots.insert(event_id.clone());
+        }
+    }
+
+    fn remove(&mut self, item: &TimelineItem) {
+        let TimelineItemId::Event { event_id } = &item.id else {
+            return;
+        };
+        self.redacted_events.remove(event_id);
+        if let Some(root_event_id) = item
+            .thread_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|root| !root.is_empty())
+            && let Some(replies) = self.replies_by_root.get_mut(root_event_id)
+        {
+            replies.remove(event_id);
+            if replies.is_empty() {
+                self.replies_by_root.remove(root_event_id);
+            }
+        } else if item.thread_summary.is_some() {
+            self.canonical_roots.remove(event_id);
+        }
+    }
+
+    pub(super) fn apply_batch<'a>(
+        &mut self,
+        replaced: impl IntoIterator<Item = &'a TimelineItem>,
+        added: impl IntoIterator<Item = &'a TimelineItem>,
+    ) {
+        for item in replaced {
+            self.remove(item);
+        }
+        for item in added {
+            self.add(item);
+        }
+    }
+
+    pub(super) fn replies_for_root(&self, root_event_id: &str) -> Option<&HashSet<String>> {
+        self.replies_by_root.get(root_event_id)
+    }
+
+    pub(super) fn is_canonical_root(&self, event_id: &str) -> bool {
+        self.canonical_roots.contains(event_id)
+    }
+
+    pub(super) fn is_redacted(&self, event_id: &str) -> bool {
+        self.redacted_events.contains(event_id)
+    }
 }
 
 struct PreparedThreadRootHydration {
@@ -699,7 +802,16 @@ async fn commit_prepared_thread_root_hydration_for_generation(
     let mut service_guard = service
         .lock()
         .expect("thread-root projection service lock must not be poisoned");
-    service_guard.set_canonical_root_event_ids(key.room_id(), &canonical_root_event_ids);
+    let full_window = refresh_root_event_ids.is_none();
+    if full_window {
+        service_guard.set_canonical_root_event_ids(key.room_id(), &canonical_root_event_ids);
+    } else if let Some(roots) = &refresh_root_event_ids {
+        service_guard.update_canonical_root_event_ids_for_roots(
+            key.room_id(),
+            roots,
+            &canonical_root_event_ids,
+        );
+    }
     for (root_event_id, previous_activity) in &previous_tracked_activities {
         if redacted_activity_event_ids.contains(&previous_activity.activity_event_id) {
             service_guard.invalidate_live_activity(
@@ -709,8 +821,11 @@ async fn commit_prepared_thread_root_hydration_for_generation(
             );
         }
     }
-    let changed_root_event_ids =
-        service_guard.reconcile_room_activities(key.room_id(), &current_activities);
+    let changed_root_event_ids = service_guard.reconcile_room_activities_incremental(
+        key.room_id(),
+        &current_activities,
+        refresh_root_event_ids.as_ref(),
+    );
     for activity in current_activities.values() {
         let was_tracked = previous_tracked_activities.contains_key(&activity.root_event_id);
         let decision = service_guard.observe(activity.clone());
@@ -1368,31 +1483,74 @@ fn root_raw_with_edit(
     Some(edited)
 }
 
+/// Build the latest Activity projection for only the affected roots, using the
+/// committed rank map and the incremental reply index. Work follows the
+/// affected roots' replies, never the retained window length.
+pub(super) fn targeted_thread_root_activities(
+    room_id: &str,
+    navigation_items: &[TimelineItem],
+    ranks: &HashMap<String, u64>,
+    index: &RoomThreadActivityIndex,
+    affected_roots: &HashSet<String>,
+    cache: &mut PreviewProjectionCache,
+) -> HashMap<String, ThreadRootProjectionActivity> {
+    let mut activities_by_root = HashMap::new();
+    for root_event_id in affected_roots {
+        let Some(replies) = index.replies_for_root(root_event_id) else {
+            continue;
+        };
+        let winner = replies
+            .iter()
+            .filter_map(|event_id| {
+                let rank = usize::try_from(*ranks.get(event_id)?).ok()?;
+                let item = navigation_items.get(rank)?;
+                is_attention_eligible_event(item).then_some((item.timestamp_ms, event_id, item))
+            })
+            .max_by_key(|(timestamp, event_id, _)| (*timestamp, *event_id));
+        if let Some((_, _, item)) = winner
+            && let Some(activity) =
+                thread_root_projection_activity_from_item_with_cache(room_id, item, cache)
+        {
+            activities_by_root.insert(activity.root_event_id.clone(), activity);
+        }
+    }
+    activities_by_root
+}
+
 fn thread_root_projection_activity_from_item(
     room_id: &str,
     item: &TimelineItem,
 ) -> Option<ThreadRootProjectionActivity> {
-    if !is_attention_eligible_event(item) {
+    let mut cache = PreviewProjectionCache::default();
+    thread_root_projection_activity_from_item_with_cache(room_id, item, &mut cache)
+}
+
+fn thread_root_projection_activity_from_item_with_cache(
+    room_id: &str,
+    item: &TimelineItem,
+    cache: &mut PreviewProjectionCache,
+) -> Option<ThreadRootProjectionActivity> {
+    if !matches!(item.id, TimelineItemId::Event { .. }) || item.is_redacted || item.is_hidden {
         return None;
     }
     let TimelineItemId::Event { event_id } = &item.id else {
         return None;
     };
-    let root_event_id = item.thread_root.as_ref()?.trim();
-    (!root_event_id.is_empty()).then(|| ThreadRootProjectionActivity {
-        activity_preview_formulas: super::preview_formulas(
-            thread_root_activity_preview(item)
-                .as_deref()
-                .unwrap_or_default(),
-            item.formatted.as_ref().map(|body| body.html.as_str()),
-        ),
+    let root_event_id = item.thread_root.as_deref()?.trim();
+    if root_event_id.is_empty() {
+        return None;
+    }
+    let projection = cache.activity_preview(item);
+    let preview = projection.preview?;
+    Some(ThreadRootProjectionActivity {
+        activity_preview_formulas: projection.formulas,
         room_id: room_id.to_owned(),
         root_event_id: root_event_id.to_owned(),
         activity_event_id: event_id.clone(),
         activity_timestamp_ms: item.timestamp_ms,
         activity_sender: item.sender.clone(),
         activity_sender_label: item.sender_label.clone(),
-        activity_body_preview: thread_root_activity_preview(item),
+        activity_body_preview: Some(preview),
     })
 }
 
@@ -1423,7 +1581,8 @@ pub(super) fn thread_summary_affected_root_event_ids<'a>(
                 let root_event_id = item
                     .thread_root
                     .as_deref()
-                    .filter(|root| !root.trim().is_empty())
+                    .map(str::trim)
+                    .filter(|root| !root.is_empty())
                     .map(str::to_owned)
                     .or_else(|| item.thread_summary.as_ref().map(|_| event_id.clone()))?;
                 Some((event_id, (root_event_id, item)))
@@ -1528,10 +1687,6 @@ pub(super) fn thread_summary_observations_for_windows<'a>(
 /// window. It may therefore contain a latest reply that was not rendered. A
 /// replay-known root must be reconciled against this context, never the whole
 /// navigation cache, or an unrelated cached reply can clear the visible root.
-fn thread_root_activity_preview(item: &TimelineItem) -> Option<String> {
-    eligible_activity_preview(item)
-}
-
 /// Deserializes the public cache/network event just far enough to use the
 /// same content-to-rendering functions as a canonical SDK timeline item. The
 /// SDK's `EventTimelineItem` constructor is private, so deliberately do not
@@ -2243,38 +2398,101 @@ impl TimelineActor {
             return;
         }
 
-        let activities_by_root = self
-            .navigation_items
-            .iter()
-            .filter_map(|item| thread_root_projection_activity_from_item(self.key.room_id(), item))
-            .fold(HashMap::new(), |mut selected, activity| {
-                let should_replace = selected
-                    .get(&activity.root_event_id)
-                    .is_none_or(|existing| activity_is_newer(&activity, existing));
-                if should_replace {
-                    selected.insert(activity.root_event_id.clone(), activity);
-                }
-                selected
-            });
-        let missing_activities = activities_by_root
-            .values()
-            .filter(|activity| !self.timeline_contains_event_id(&activity.root_event_id))
-            .cloned()
-            .collect();
-        let canonical_root_event_ids = self
-            .navigation_items
-            .iter()
-            .filter(|item| item.thread_root.is_none() && item.thread_summary.is_some())
-            .filter_map(timeline_item_event_id)
-            .map(ToOwned::to_owned)
-            .collect();
-        let redacted_activity_event_ids = self
-            .navigation_items
-            .iter()
-            .filter(|item| item.is_redacted)
-            .filter_map(timeline_item_event_id)
-            .map(ToOwned::to_owned)
-            .collect();
+        let (
+            activities_by_root,
+            missing_activities,
+            canonical_root_event_ids,
+            redacted_activity_event_ids,
+        ) = if let Some(affected_roots) = refresh_root_event_ids.as_ref() {
+            // Targeted update: visit only replies belonging to the changed
+            // roots. The index and rank map are both maintained from the
+            // committed batch, so unrelated history is never scanned.
+            let activities_by_root = {
+                let position = self.position_tx.borrow();
+                targeted_thread_root_activities(
+                    self.key.room_id(),
+                    &self.navigation_items,
+                    &position.ranks,
+                    &self.thread_activity_index,
+                    affected_roots,
+                    &mut self.preview_cache,
+                )
+            };
+            let canonical_root_event_ids = affected_roots
+                .iter()
+                .filter(|root| self.thread_activity_index.is_canonical_root(root))
+                .cloned()
+                .collect();
+            let missing_activities = activities_by_root
+                .values()
+                .filter(|activity| !self.timeline_contains_event_id(&activity.root_event_id))
+                .cloned()
+                .collect();
+            let tracked = self
+                .thread_root_projection_service
+                .lock()
+                .expect("thread-root projection service lock must not be poisoned")
+                .active_activities(self.key.room_id());
+            let redacted_activity_event_ids = tracked
+                .values()
+                .map(|activity| activity.activity_event_id.as_str())
+                .filter(|event_id| self.thread_activity_index.is_redacted(event_id))
+                .map(ToOwned::to_owned)
+                .collect();
+            (
+                activities_by_root,
+                missing_activities,
+                canonical_root_event_ids,
+                redacted_activity_event_ids,
+            )
+        } else {
+            let activities_by_root = self
+                .navigation_items
+                .iter()
+                .filter_map(|item| {
+                    thread_root_projection_activity_from_item_with_cache(
+                        self.key.room_id(),
+                        item,
+                        &mut self.preview_cache,
+                    )
+                })
+                .fold(HashMap::new(), |mut selected, activity| {
+                    let should_replace = selected.get(&activity.root_event_id).is_none_or(
+                        |existing: &ThreadRootProjectionActivity| {
+                            activity_is_newer(&activity, existing)
+                        },
+                    );
+                    if should_replace {
+                        selected.insert(activity.root_event_id.clone(), activity);
+                    }
+                    selected
+                });
+            let missing_activities = activities_by_root
+                .values()
+                .filter(|activity| !self.timeline_contains_event_id(&activity.root_event_id))
+                .cloned()
+                .collect();
+            let canonical_root_event_ids = self
+                .navigation_items
+                .iter()
+                .filter(|item| item.thread_root.is_none() && item.thread_summary.is_some())
+                .filter_map(timeline_item_event_id)
+                .map(ToOwned::to_owned)
+                .collect();
+            let redacted_activity_event_ids = self
+                .navigation_items
+                .iter()
+                .filter(|item| item.is_redacted)
+                .filter_map(timeline_item_event_id)
+                .map(ToOwned::to_owned)
+                .collect();
+            (
+                activities_by_root,
+                missing_activities,
+                canonical_root_event_ids,
+                redacted_activity_event_ids,
+            )
+        };
         let committed = commit_prepared_thread_root_hydration_for_generation(
             &self.thread_root_projection_service,
             &self.timeline_actor_generations,

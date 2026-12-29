@@ -1,6 +1,7 @@
 //! Small pieces the settings pages share.
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -208,8 +209,14 @@ pub fn details(rows: impl IntoIterator<Item = (SharedString, SharedString)>, cx:
                 .when(index > 0, |this| {
                     this.border_t_1().border_color(theme.border)
                 })
-                .child(div().text_sm().font_weight(FontWeight::BOLD).child(name))
-                .child(crate::ui::muted(value, cx))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .child(name.clone())
+                        .test_text(name),
+                )
+                .child(crate::ui::muted(value.clone(), cx).test_text(value))
         }))
 }
 

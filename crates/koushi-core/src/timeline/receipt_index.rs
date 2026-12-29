@@ -107,6 +107,10 @@ impl ReceiptReaderIndex {
         self.receipts = after;
     }
 
+    pub(super) fn contains(&self, user: &UserId) -> bool {
+        self.receipts.get(user).is_some()
+    }
+
     pub(super) fn total(&self, own_user: Option<&UserId>) -> usize {
         self.order.len()
             - usize::from(own_user.is_some_and(|user| self.receipts.get(user).is_some()))

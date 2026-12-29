@@ -332,10 +332,16 @@ impl SessionView {
         card: Div,
         state: &AppState,
         error: Option<SharedString>,
+        show_duplicate_otk: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let muted = cx.theme().muted_foreground;
-        let head = |title, copy| heading(title, copy, error.clone(), muted);
+        let head = |card: Div, title, copy| {
+            card.child(heading(title, copy, error.clone(), muted))
+                .when(show_duplicate_otk, |card| {
+                    card.child(duplicate_one_time_key_alert(cx))
+                })
+        };
         // Back to where the questions began.
         let start = if self.element.found {
             Some(LostKey::Element)
@@ -343,8 +349,7 @@ impl SessionView {
             None
         };
         match step {
-            LostKey::Element => card
-                .child(head(t("gate.elementTitle"), t("gate.elementCopy")))
+            LostKey::Element => head(card, t("gate.elementTitle"), t("gate.elementCopy"))
                 .child(
                     Button::new("take-element-keys")
                         .primary()
@@ -367,11 +372,9 @@ impl SessionView {
                     self.step_button("lost-key-back", "action.back", None, cx)
                         .ghost(),
                 ),
-            LostKey::TakingKeys => card
-                .child(head(t("gate.elementTaking"), t("gate.elementTakingCopy")))
+            LostKey::TakingKeys => head(card, t("gate.elementTaking"), t("gate.elementTakingCopy"))
                 .child(Spinner::new().small()),
-            LostKey::Question => card
-                .child(head(t("gate.keepQuestion"), SharedString::default()))
+            LostKey::Question => head(card, t("gate.keepQuestion"), SharedString::default())
                 .child(
                     self.step_button(
                         "nothing-to-keep",
@@ -394,8 +397,7 @@ impl SessionView {
                     self.step_button("lost-key-back", "action.back", start, cx)
                         .ghost(),
                 ),
-            LostKey::OtherApp => card
-                .child(head(t("gate.otherAppQuestion"), t("gate.otherAppCopy")))
+            LostKey::OtherApp => head(card, t("gate.otherAppQuestion"), t("gate.otherAppCopy"))
                 .child(
                     self.step_button("have-new-key", "gate.otherAppHaveKey", None, cx)
                         .primary(),
@@ -445,7 +447,7 @@ impl SessionView {
                 } else {
                     start.primary()
                 };
-                card.child(head(t("gate.startOverTitle"), t("gate.startOverCopy")))
+                head(card, t("gate.startOverTitle"), t("gate.startOverCopy"))
                     .when_some(taken, |card, count| {
                         card.child(
                             div()
@@ -482,22 +484,23 @@ impl SessionView {
         in_browser: bool,
         card: Div,
         error: Option<SharedString>,
+        show_duplicate_otk: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let muted = cx.theme().muted_foreground;
+        let head = |card: Div, title, copy| {
+            card.child(heading(title, copy, error.clone(), muted))
+                .when(show_duplicate_otk, |card| {
+                    card.child(duplicate_one_time_key_alert(cx))
+                })
+        };
         let cancel = Button::new("cancel-start-over")
             .ghost()
             .w_full()
             .label(t("action.cancel"))
             .on_click(cx.listener(|this, _, _, cx| this.cancel_reset(cx)));
         if !in_browser {
-            return card
-                .child(heading(
-                    t("gate.startOverTitle"),
-                    t("gate.startOverPassword"),
-                    error,
-                    muted,
-                ))
+            return head(card, t("gate.startOverTitle"), t("gate.startOverPassword"))
                 .child(Self::field_of(
                     t("auth.password"),
                     &self.password,
@@ -534,7 +537,7 @@ impl SessionView {
                 }
                 this.approve(cx);
             }));
-        card.child(heading(t("gate.startOverBrowserTitle"), copy, error, muted))
+        head(card, t("gate.startOverBrowserTitle"), copy)
             // It can be opened again when the first one was closed.
             .child(if waiting {
                 open.outline()

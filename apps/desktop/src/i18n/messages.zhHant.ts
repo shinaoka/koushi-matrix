@@ -1276,6 +1276,7 @@ export const zhHant: Catalog = {
   "settings.notificationDeliveryResultTransport": "無法連線至服務。",
   "settings.notificationsOs": "作業系統通知",
   "settings.notificationsOsDescription": "由作業系統在此裝置上顯示的提醒。",
+  "settings.notificationsOsUnsupported": "此平台目前尚未提供橫幅、音效與徽章。",
   "settings.notificationsHomeserver": "主伺服器通知",
   "settings.notificationHomeserverSource": "這些通知由您的主伺服器傳送，並套用至此帳號的所有裝置。",
   "settings.notificationDeliveryKeywordsHint": "關鍵字儲存在您的主伺服器上，並與您的其他用戶端共用。符合關鍵字的訊息會以提及的形式送達，因此此開關或「提及與回覆」任一開啟都會傳送。",

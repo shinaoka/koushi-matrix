@@ -1267,6 +1267,7 @@ export type MessageId =
   | "settings.notificationHomeserverSource"
   | "settings.notificationsOs"
   | "settings.notificationsOsDescription"
+  | "settings.notificationsOsUnsupported"
   | "settings.notificationsHomeserver"
   | "settings.notificationDeliveryKeywordsHint"
   | "settings.notificationDeliveryWatchedPick"
@@ -4108,6 +4109,7 @@ const en: Catalog = {
   // line who sends it.
   "settings.notificationsOs": "OS notifications",
   "settings.notificationsOsDescription": "Alerts your operating system shows on this device.",
+  "settings.notificationsOsUnsupported": "Banners, sounds and the badge are not available on this platform yet.",
   "settings.notificationsHomeserver": "Homeserver notifications",
   "settings.notificationHomeserverSource":
     "Your homeserver sends these, and they apply to every device on the account.",
@@ -6924,6 +6926,7 @@ const ja: Catalog = {
   "settings.notificationDeliveryResultTransport": "サービスに接続できませんでした。",
   "settings.notificationsOs": "OS通知",
   "settings.notificationsOsDescription": "この端末でOSが表示する通知です。",
+  "settings.notificationsOsUnsupported": "バナー、サウンド、バッジはこのプラットフォームではまだ利用できません。",
   "settings.notificationsHomeserver": "ホームサーバーの通知",
   "settings.notificationHomeserverSource":
     "これらはホームサーバーが送信し、アカウントのすべての端末に適用されます。",
