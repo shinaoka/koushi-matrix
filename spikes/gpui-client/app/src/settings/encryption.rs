@@ -124,9 +124,7 @@ fn key_backup_shown(
     gate: &SecureBackupGateState,
     signed_in: bool,
 ) -> SharedString {
-    // #2086: the same truth as the send-blocked notice. A session check can
-    // predate a failed inspection, so the gate decides while it is not usable.
-    if signed_in && !gate.backup_is_ready() {
+    if super::sessions::gate_marks_backup_not_ready(signed_in, gate) {
         return t("sessionStatus.backupNotReady");
     }
     match (session, &trust.key_backup) {
@@ -734,7 +732,10 @@ impl Render for EncryptionPage {
                         },
                     )
                     .when(
-                        !matches!(gate, SecureBackupGateState::Ready) && reveal.is_none(),
+                        !matches!(
+                            gate,
+                            SecureBackupGateState::Ready | SecureBackupGateState::Checking
+                        ) && reveal.is_none(),
                         |this| {
                             let text = t("settings.recoveryKeyGateBlocks");
                             this.child(crate::ui::muted(text.clone(), cx).test_text(text))
@@ -1078,6 +1079,10 @@ mod credential_store_tests {
         );
         assert_eq!(
             key_backup_shown(&trust, &session, &SecureBackupGateState::Ready, true),
+            t("sessionStatus.backupReady")
+        );
+        assert_eq!(
+            key_backup_shown(&trust, &session, &SecureBackupGateState::Checking, true),
             t("sessionStatus.backupReady")
         );
     }

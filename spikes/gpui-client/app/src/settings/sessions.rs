@@ -37,6 +37,20 @@ use crate::{
     store::Store,
 };
 
+/// #2086: mirrors desktop's `secureBackupFocusRecheckDue`: only ask Core to
+/// re-inspect when the gate is not operational and holds a retryable failure.
+/// A healthy (`Ready`), uploading, checking, or non-retryable gate is left
+/// alone so opening Settings never drops a working gate to `Checking`.
+fn should_recheck_secure_backup_on_open(gate: &SecureBackupGateState) -> bool {
+    if gate.backup_is_ready() {
+        return false;
+    }
+    match gate.failure() {
+        Some((kind, detail)) => secure_backup_failure_is_retryable(kind, detail),
+        None => false,
+    }
+}
+
 /// Asks Core for what the Sessions page shows. Called when Settings opens.
 pub fn refresh(store: &Entity<Store>, cx: &mut App) {
     ui::send(store, cx, t("sessionStatus.recheck"), |request_id| {
@@ -48,10 +62,14 @@ pub fn refresh(store: &Entity<Store>, cx: &mut App) {
     ui::send(store, cx, t("sessionStatus.recheck"), |request_id| {
         CoreCommand::Account(AccountCommand::LoadAccountManagementCapabilities { request_id })
     });
-    // The Encryption page shows what Core last inspected; ask again.
-    ui::send(store, cx, t("sessionStatus.recheck"), |request_id| {
-        CoreCommand::Account(AccountCommand::RetrySecureBackupInspection { request_id })
-    });
+    let gate = store.read(cx).state().secure_backup_gate.clone();
+    if should_recheck_secure_backup_on_open(&gate) {
+        // The Encryption page shows what Core last inspected; ask again only
+        // when a retryable failure might have cleared.
+        ui::send(store, cx, t("sessionStatus.recheck"), |request_id| {
+            CoreCommand::Account(AccountCommand::RetrySecureBackupInspection { request_id })
+        });
+    }
     ui::send(store, cx, t("sessionStatus.recheck"), |request_id| {
         CoreCommand::Account(AccountCommand::RetryCurrentDeviceTrustDiscovery { request_id })
     });
@@ -81,13 +99,18 @@ fn current_session_failure_text(kind: CurrentSessionStatusFailureKind) -> Shared
 }
 
 /// #2086: the same truth as the send-blocked notice. A session check can
-/// predate a failed inspection, so the gate decides while it is not usable.
+/// predate a failed inspection, so the gate decides while it is neither
+/// operational nor merely checking.
+pub(super) fn gate_marks_backup_not_ready(signed_in: bool, gate: &SecureBackupGateState) -> bool {
+    signed_in && !gate.backup_is_ready() && !matches!(gate, SecureBackupGateState::Checking)
+}
+
 fn key_backup_value(
     signed_in: bool,
     gate: &SecureBackupGateState,
     details: Option<&CurrentSessionStatusDetails>,
 ) -> SharedString {
-    if signed_in && !gate.backup_is_ready() {
+    if gate_marks_backup_not_ready(signed_in, gate) {
         return t("sessionStatus.backupNotReady");
     }
     details.map_or_else(
@@ -127,7 +150,10 @@ fn runtime_alerts(state: &AppState) -> Vec<RuntimeAlert> {
     let mut alerts = Vec::new();
     let secure_backup_degraded = matches!(state.session, SessionState::Ready(_))
         && state.conversation_access().readable
-        && state.secure_backup_gate != SecureBackupGateState::Ready;
+        && !matches!(
+            state.secure_backup_gate,
+            SecureBackupGateState::Ready | SecureBackupGateState::Checking
+        );
     if secure_backup_degraded {
         let failure = state.secure_backup_gate.failure();
         let retry_can_help = match failure {
@@ -249,6 +275,7 @@ pub struct SessionsPage {
     store: Entity<Store>,
     uia: Entity<uia::UiaPrompt>,
     token: Entity<access_token::AccessTokenSection>,
+    retrying_secure_backup: Option<Task<()>>,
     _observe: Subscription,
 }
 
@@ -261,6 +288,7 @@ impl SessionsPage {
             store,
             uia,
             token,
+            retrying_secure_backup: None,
             _observe: observe,
         }
     }
@@ -268,6 +296,32 @@ impl SessionsPage {
     /// Called when the page is left: a shown access token is hidden.
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         self.token.update(cx, |token, cx| token.hide(cx));
+    }
+
+    fn retry_secure_backup(&mut self, cx: &mut Context<Self>) {
+        if self.retrying_secure_backup.is_some()
+            || matches!(
+                self.store.read(cx).state().secure_backup_gate,
+                SecureBackupGateState::Checking
+            )
+        {
+            return;
+        }
+        ui::send(&self.store, cx, t("gate.secureBackupRetry"), |request_id| {
+            CoreCommand::Account(AccountCommand::RetrySecureBackupInspection { request_id })
+        });
+        // A second command would make Core discard the look that is settling.
+        self.retrying_secure_backup = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(3))
+                .await;
+            this.update(cx, |this, cx| {
+                this.retrying_secure_backup = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     fn verify(&mut self, device: &DeviceTrustSummary, cx: &mut Context<Self>) {
@@ -501,6 +555,8 @@ impl Render for SessionsPage {
         };
         let failed = failure.is_some();
         let alerts = runtime_alerts(&state);
+        let retrying_secure_backup = self.retrying_secure_backup.is_some()
+            || matches!(state.secure_backup_gate, SecureBackupGateState::Checking);
         let device_id = match &state.session {
             SessionState::Ready(info) | SessionState::Locked(info) => info.device_id.clone(),
             _ => String::new(),
@@ -565,24 +621,17 @@ impl Render for SessionsPage {
                                         .when(alert.retry_secure_backup, |col| {
                                             col.child(
                                                 h_flex().child(
-                                                    Button::new("runtime-alert-retry-secure-backup")
-                                                        .outline()
-                                                        .small()
-                                                        .label(t("gate.secureBackupRetry"))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            ui::send(
-                                                                &this.store,
-                                                                cx,
-                                                                t("gate.secureBackupRetry"),
-                                                                |request_id| {
-                                                                    CoreCommand::Account(
-                                                                        AccountCommand::RetrySecureBackupInspection {
-                                                                            request_id,
-                                                                        },
-                                                                    )
-                                                                },
-                                                            );
-                                                        })),
+                                                    Button::new(
+                                                        "runtime-alert-retry-secure-backup",
+                                                    )
+                                                    .outline()
+                                                    .small()
+                                                    .label(t("gate.secureBackupRetry"))
+                                                    .loading(retrying_secure_backup)
+                                                    .disabled(retrying_secure_backup)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.retry_secure_backup(cx);
+                                                    })),
                                                 ),
                                             )
                                         })
@@ -826,13 +875,24 @@ impl SignOutDialog {
             )
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn take_submit_payload(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Vec<String>, Option<String>)> {
         let needs_password = self.needs_password(cx);
         let password = needs_password.then(|| ui::take(&self.password, window, cx));
         if password.as_ref().is_some_and(|p| p.is_empty()) {
-            return;
+            return None;
         }
-        let device_ids: Vec<String> = self.devices.iter().map(|d| d.device_id.clone()).collect();
+        let device_ids = self.devices.iter().map(|d| d.device_id.clone()).collect();
+        Some((device_ids, password))
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((device_ids, password)) = self.take_submit_payload(window, cx) else {
+            return;
+        };
         self.baseline_request_id =
             account_management_request_id(&self.store.read(cx).state().account_management);
         self.started = true;
@@ -902,9 +962,27 @@ impl Render for SignOutDialog {
             )
             .child(crate::ui::muted(t("ownSessions.signOutConsequence"), cx))
             .child(if needs_password {
-                ui::labelled(t("ownSessions.signOutPassword"), &self.password, working)
+                let label = t("ownSessions.signOutPassword");
+                v_flex()
+                    .id("sign-out-password-field")
+                    .test_support()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label.clone())
+                            .test_text(label),
+                    )
+                    .child(div().id("sign-out-password-input").test_support().child(
+                        gpui_kit::component::input::Input::new(&self.password).disabled(working),
+                    ))
+                    .into_any_element()
             } else {
-                crate::ui::muted(t("ownSessions.signOutNoPassword"), cx)
+                let text = t("ownSessions.signOutNoPassword");
+                crate::ui::muted(text.clone(), cx)
+                    .test_text(text)
+                    .into_any_element()
             })
             .when_some(failed, |this, text| {
                 this.child(crate::ui::problem(text.clone(), cx).test_text(text))
@@ -927,6 +1005,9 @@ impl Render for SignOutDialog {
 
 #[cfg(test)]
 mod tests {
+    // `gpui_kit` has a `test` of its own.
+    use core::prelude::v1::test;
+
     use super::*;
 
     fn device(id: &str, trust: DeviceTrustLevel, current: bool) -> DeviceTrustSummary {
@@ -1007,9 +1088,59 @@ mod tests {
             t("sessionStatus.backupReady")
         );
         assert_eq!(
+            key_backup_value(true, &SecureBackupGateState::Checking, Some(&ready)),
+            t("sessionStatus.backupReady")
+        );
+        assert_eq!(
             key_backup_value(false, &SecureBackupGateState::Inactive, None),
             t("sessionStatus.unavailable")
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn should_recheck_secure_backup_on_open_matches_focus_recheck_rules() {
+        use koushi_gpui_bridge::state::{PendingKeyCountBucket, SecureBackupGateFailureKind};
+
+        assert!(!should_recheck_secure_backup_on_open(
+            &SecureBackupGateState::Ready
+        ));
+        assert!(!should_recheck_secure_backup_on_open(
+            &SecureBackupGateState::UploadingExistingKeys {
+                pending: PendingKeyCountBucket::Zero,
+            }
+        ));
+        assert!(!should_recheck_secure_backup_on_open(
+            &SecureBackupGateState::DegradedRetrying {
+                failure: SecureBackupGateFailureKind::Timeout,
+                detail: None,
+            }
+        ));
+        assert!(!should_recheck_secure_backup_on_open(
+            &SecureBackupGateState::Checking
+        ));
+        assert!(!should_recheck_secure_backup_on_open(
+            &SecureBackupGateState::Inactive
+        ));
+        assert!(!should_recheck_secure_backup_on_open(
+            &SecureBackupGateState::BlockedFailed {
+                failure: SecureBackupGateFailureKind::Unauthorized,
+                detail: None,
+            }
+        ));
+        assert!(!should_recheck_secure_backup_on_open(
+            &SecureBackupGateState::ExistingBackupNeedsRecovery { failure: None }
+        ));
+        assert!(!should_recheck_secure_backup_on_open(
+            &SecureBackupGateState::ExistingBackupNeedsRecovery {
+                failure: Some(SecureBackupGateFailureKind::InvalidRecoveryKey),
+            }
+        ));
+        assert!(should_recheck_secure_backup_on_open(
+            &SecureBackupGateState::BlockedFailed {
+                failure: SecureBackupGateFailureKind::Timeout,
+                detail: None,
+            }
+        ));
     }
 
     #[core::prelude::v1::test]
@@ -1083,5 +1214,110 @@ mod tests {
         };
         let alerts = runtime_alerts(&state);
         assert_eq!(alerts[2].title, t("sessionStatus.failed"));
+    }
+
+    #[core::prelude::v1::test]
+    fn checking_gate_produces_no_backup_runtime_alert_on_healthy_session() {
+        let mut state = AppState::default();
+        state.session = SessionState::Ready(koushi_gpui_bridge::state::SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: "@member:example.invalid".into(),
+            device_id: "DEV".into(),
+            authentication_method: SessionAuthenticationMethod::Password,
+        });
+        state.secure_backup_gate = SecureBackupGateState::Checking;
+        assert!(runtime_alerts(&state).is_empty());
+    }
+
+    #[gpui::test]
+    fn sign_out_dialog_requires_and_carries_password_after_forbidden(cx: &mut TestAppContext) {
+        use std::sync::Arc;
+
+        use koushi_gpui_bridge::{Bridge, BridgeMsg, state::SessionInfo};
+
+        let mut state = AppState::default();
+        state.session = SessionState::Ready(SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: "@member:example.invalid".into(),
+            device_id: "CURRENT".into(),
+            authentication_method: SessionAuthenticationMethod::Sso,
+        });
+        state
+            .account_management_capabilities
+            .sign_out_other_sessions = OtherSessionsSignOutCapability::Enabled {
+            auth: OtherSessionsSignOutAuth::NoPassword,
+        };
+        let target = device("OTHER1", DeviceTrustLevel::Unverified, false);
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let dir =
+            std::env::temp_dir().join(format!("koushi-gpui-signout-unit-{}", std::process::id()));
+        let (bridge, rx) = Bridge::start(dir).unwrap();
+        drop(rx);
+        let (tx, msgs) = futures::channel::mpsc::unbounded();
+        tx.unbounded_send(BridgeMsg::State(Arc::new(state.clone())))
+            .unwrap();
+        let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+        let (dialog, cx) = cx.add_window_view(|window, cx| {
+            SignOutDialog::new(store.clone(), vec![target], window, cx)
+        });
+        cx.run_until_parked();
+
+        let initial =
+            cx.update(|window, cx| dialog.update(cx, |d, cx| d.take_submit_payload(window, cx)));
+        assert_eq!(initial, Some((vec!["OTHER1".to_string()], None)));
+
+        cx.update(|window, cx| dialog.update(cx, |d, cx| d.submit(window, cx)));
+        cx.run_until_parked();
+
+        state.account_management = AccountManagementState::Failed {
+            request_id: 10,
+            operation: AccountManagementOperation::SignOutOtherSessions,
+            kind: AuthFailureKind::Forbidden,
+        };
+        tx.unbounded_send(BridgeMsg::State(Arc::new(state)))
+            .unwrap();
+        cx.run_until_parked();
+
+        dialog.read_with(cx, |d, cx| {
+            assert!(d.server_asked_password);
+            assert!(d.needs_password(cx));
+        });
+
+        let empty_retry =
+            cx.update(|window, cx| dialog.update(cx, |d, cx| d.take_submit_payload(window, cx)));
+        assert_eq!(empty_retry, None, "empty password must not be submitted");
+
+        cx.update(|window, cx| {
+            let input = dialog.read(cx).password.clone();
+            input.update(cx, |input, cx| {
+                input.set_value("synthetic-retry-password", window, cx)
+            });
+        });
+        let retry_payload =
+            cx.update(|window, cx| dialog.update(cx, |d, cx| d.take_submit_payload(window, cx)));
+        assert_eq!(
+            retry_payload,
+            Some((
+                vec!["OTHER1".to_string()],
+                Some("synthetic-retry-password".to_string()),
+            ))
+        );
+        dialog.read_with(cx, |d, cx| {
+            assert!(d.password.read(cx).value().is_empty());
+        });
+
+        cx.update(|window, cx| {
+            let input = dialog.read(cx).password.clone();
+            input.update(cx, |input, cx| {
+                input.set_value("synthetic-retry-password", window, cx)
+            });
+            dialog.update(cx, |d, cx| d.submit(window, cx));
+        });
+        dialog.read_with(cx, |d, cx| {
+            assert!(d.sent_password);
+            assert!(d.password.read(cx).value().is_empty());
+        });
     }
 }
