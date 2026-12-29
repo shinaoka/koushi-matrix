@@ -463,6 +463,49 @@ async fn replay_of_held_root_picks_up_an_unindexed_cached_edit() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stable_cursor_validation_does_not_walk_newer_history() {
+    use koushi_sdk::{MatrixPersistedEventPageOutcome, persisted_room_event_page_validated};
+
+    let room_id = room_id!("!bounded-cursor:example.invalid");
+    for size in [200, 600, 1800] {
+        let (_server, _client, session, _index_dir, _sdk_dir, _cache_dir) =
+            setup_persisted_room(room_id, size, "bounded cursor").await;
+        let head = koushi_sdk::persisted_room_event_page(
+            &session,
+            room_id.as_str(),
+            None,
+            size,
+            HistoryOrigin::Crawler,
+        )
+        .await
+        .unwrap();
+        let tail = head.events.first().unwrap().event_id().unwrap();
+        let anchor_index = head.events.len() - 65;
+        let anchor = head.events[anchor_index].event_id().unwrap();
+        let cursor = head.event_cursors[anchor_index];
+        let MatrixPersistedEventPageOutcome::Page(page) = persisted_room_event_page_validated(
+            &session,
+            room_id.as_str(),
+            Some((cursor, anchor.as_str())),
+            Some(tail.as_str()),
+            1,
+            HistoryOrigin::Crawler,
+        )
+        .await
+        .unwrap() else {
+            panic!("stable cursor must remain valid");
+        };
+        assert!(!page.events.is_empty());
+        assert_eq!(page.diagnostics.metadata_rows, 0, "history size {size}");
+        assert!(page.diagnostics.chain_hops <= 2, "history size {size}");
+        assert!(
+            page.diagnostics.decoded_bodies <= 128,
+            "history size {size}"
+        );
+    }
+}
+
 /// Reproducible synthetic history-origin fixture for #2724 part 1 before numbers.
 ///
 /// Run explicitly with `--ignored --nocapture --test-threads=1`.
