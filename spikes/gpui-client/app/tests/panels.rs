@@ -374,7 +374,7 @@ mod navigation {
             })
         }
 
-        fn dispatched(&self) -> Vec<String> {
+        fn dispatched(&self) -> Vec<koushi_gpui_client::store::DispatchedCommand> {
             self.store
                 .read_with(self.vcx, |store, _| store.dispatched_commands().to_vec())
         }
@@ -866,7 +866,7 @@ mod navigation {
     fn invite_history_change_reopening_room_info_and_return_preserve_workflow(
         cx: &mut TestAppContext,
     ) {
-        use koushi_gpui_client::panels::Panel;
+        use koushi_gpui_client::{panels::Panel, store::DispatchedCommand};
         const QUERY: &str = "search-term-keep";
 
         let mut h = Harness::open(
@@ -889,12 +889,11 @@ mod navigation {
 
         h.click("invite-history-change");
         assert!(!h.shown("invite-send"), "invite dialog closed on change");
-        assert!(h.shown("room-info"), "Room Info opened");
+        assert!(h.shown("info-people"), "Room Info opened");
         assert!(h.shown("return-to-invite"), "Return to invite is shown");
         assert!(
             !h.dispatched()
-                .iter()
-                .any(|cmd| cmd.contains("CloseInviteWorkflow")),
+                .contains(&DispatchedCommand::CloseInviteWorkflow),
             "clicking history change must keep invite workflow open: {:?}",
             h.dispatched()
         );
@@ -903,28 +902,25 @@ mod navigation {
         h.open_panel(Panel::RoomInfo {
             room_id: ROOM_A1.into(),
         });
-        assert!(h.shown("room-info"));
+        assert!(h.shown("info-people"));
         assert!(h.shown("return-to-invite"));
         assert!(
             !h.dispatched()
-                .iter()
-                .any(|cmd| cmd.contains("CloseInviteWorkflow")),
+                .contains(&DispatchedCommand::CloseInviteWorkflow),
             "re-opening Room Info via open_panel closed the invite workflow: {:?}",
             h.dispatched()
         );
 
         // Clicking the room header access pill must also keep the workflow open.
-        if h.shown("room-access") {
-            h.click("room-access");
-            assert!(h.shown("return-to-invite"));
-            assert!(
-                !h.dispatched()
-                    .iter()
-                    .any(|cmd| cmd.contains("CloseInviteWorkflow")),
-                "clicking access pill closed the invite workflow: {:?}",
-                h.dispatched()
-            );
-        }
+        assert!(h.shown("room-access"), "room access pill is shown");
+        h.click("room-access");
+        assert!(h.shown("return-to-invite"));
+        assert!(
+            !h.dispatched()
+                .contains(&DispatchedCommand::CloseInviteWorkflow),
+            "clicking access pill closed the invite workflow: {:?}",
+            h.dispatched()
+        );
 
         // Clicking Return to invite reloads room settings, closes Room Info without CloseInviteWorkflow,
         // and re-opens InviteDialog with the kept query and selected target.
@@ -943,15 +939,19 @@ mod navigation {
         );
         let cmds = h.dispatched();
         assert!(
-            !cmds.iter().any(|cmd| cmd.contains("CloseInviteWorkflow")),
+            !cmds.contains(&DispatchedCommand::CloseInviteWorkflow),
             "Return to invite must not send CloseInviteWorkflow: {cmds:?}"
         );
         assert!(
-            cmds.iter().any(|cmd| cmd.contains("LoadRoomSettings")),
+            cmds.contains(&DispatchedCommand::LoadRoomSettings {
+                room_id: ROOM_A1.into(),
+            }),
             "Return to invite should dispatch LoadRoomSettings: {cmds:?}"
         );
         assert!(
-            cmds.iter().any(|cmd| cmd.contains("OpenInviteWorkflow")),
+            cmds.contains(&DispatchedCommand::OpenInviteWorkflow {
+                room_id: ROOM_A1.into(),
+            }),
             "Return to invite should dispatch OpenInviteWorkflow: {cmds:?}"
         );
     }
@@ -960,7 +960,7 @@ mod navigation {
     fn invite_people_from_room_info_preserves_same_room_workflow_and_plain_close_ends_it(
         cx: &mut TestAppContext,
     ) {
-        use koushi_gpui_client::{i18n::t, panels::Panel};
+        use koushi_gpui_client::{i18n::t, panels::Panel, store::DispatchedCommand};
         const QUERY: &str = "search-term-menu";
 
         let mut h = Harness::open(
@@ -976,7 +976,7 @@ mod navigation {
             room_id: ROOM_A1.into(),
         });
         h.click("invite-history-change");
-        assert!(h.shown("room-info"));
+        assert!(h.shown("info-people"));
         assert!(h.shown("return-to-invite"));
         h.clear_dispatched();
 
@@ -997,13 +997,13 @@ mod navigation {
         );
         let cmds = h.dispatched();
         assert!(
-            !cmds.iter().any(|cmd| cmd.contains("CloseInviteWorkflow")),
+            !cmds.contains(&DispatchedCommand::CloseInviteWorkflow),
             "same-room Invite people from Room Info must not send CloseInviteWorkflow: {cmds:?}"
         );
 
         // Return to Room Info via "change", then perform a plain close of Room Info.
         h.click("invite-history-change");
-        assert!(h.shown("room-info"));
+        assert!(h.shown("info-people"));
         h.clear_dispatched();
 
         h.click("close-panel");
@@ -1011,7 +1011,7 @@ mod navigation {
         let close_count = h
             .dispatched()
             .iter()
-            .filter(|cmd| cmd.contains("CloseInviteWorkflow"))
+            .filter(|cmd| **cmd == DispatchedCommand::CloseInviteWorkflow)
             .count();
         assert_eq!(
             close_count,
@@ -1044,7 +1044,7 @@ mod navigation {
     fn replacing_room_info_with_different_room_invite_closes_previous_workflow_first(
         cx: &mut TestAppContext,
     ) {
-        use koushi_gpui_client::panels::Panel;
+        use koushi_gpui_client::{panels::Panel, store::DispatchedCommand};
         const QUERY: &str = "search-term-other";
 
         let mut h = Harness::open(
@@ -1069,12 +1069,16 @@ mod navigation {
         let cmds = h.dispatched();
         let close_idx = cmds
             .iter()
-            .position(|cmd| cmd.contains("CloseInviteWorkflow"))
+            .position(|cmd| *cmd == DispatchedCommand::CloseInviteWorkflow)
             .unwrap_or_else(|| panic!("expected CloseInviteWorkflow in {cmds:?}"));
         let open_idx = cmds
             .iter()
-            .position(|cmd| cmd.contains("OpenInviteWorkflow"))
-            .unwrap_or_else(|| panic!("expected OpenInviteWorkflow in {cmds:?}"));
+            .position(|cmd| {
+                *cmd == DispatchedCommand::OpenInviteWorkflow {
+                    room_id: ROOM_A2.into(),
+                }
+            })
+            .unwrap_or_else(|| panic!("expected OpenInviteWorkflow for ROOM_A2 in {cmds:?}"));
         assert!(
             close_idx < open_idx,
             "CloseInviteWorkflow must precede OpenInviteWorkflow: {cmds:?}"

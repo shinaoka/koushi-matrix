@@ -800,9 +800,12 @@ fn message_alias_dialog_renders_title_and_original_name_for_set_and_edit(cx: &mu
         .store
         .read_with(vcx, |store, _| store.dispatched_commands().to_vec());
     assert!(
-        cmds.iter().any(|cmd| cmd.contains("SetLocalUserAlias")
-            && cmd.contains("@member:example.invalid")
-            && cmd.contains("Some(\"Team Lead\")")),
+        cmds.contains(
+            &koushi_gpui_client::store::DispatchedCommand::SetLocalUserAlias {
+                user_id: "@member:example.invalid".into(),
+                alias: Some("Team Lead".into()),
+            }
+        ),
         "expected SetLocalUserAlias with trimmed alias, got {cmds:?}"
     );
 
@@ -824,9 +827,12 @@ fn message_alias_dialog_renders_title_and_original_name_for_set_and_edit(cx: &mu
         .store
         .read_with(vcx, |store, _| store.dispatched_commands().to_vec());
     assert!(
-        cmds.iter().any(|cmd| cmd.contains("SetLocalUserAlias")
-            && cmd.contains("@member:example.invalid")
-            && cmd.contains("alias: None")),
+        cmds.contains(
+            &koushi_gpui_client::store::DispatchedCommand::SetLocalUserAlias {
+                user_id: "@member:example.invalid".into(),
+                alias: None,
+            }
+        ),
         "expected SetLocalUserAlias with alias: None, got {cmds:?}"
     );
 }

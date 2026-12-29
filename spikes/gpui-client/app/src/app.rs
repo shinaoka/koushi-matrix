@@ -1595,6 +1595,7 @@ impl KoushiApp {
                 access.label.clone(),
                 access.description.clone(),
             )
+            .test_support()
             .cursor_pointer()
             .on_click(
                 cx.listener(move |this, _, window, cx| this.open_panel(info.clone(), window, cx)),

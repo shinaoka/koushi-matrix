@@ -96,7 +96,7 @@ pub fn dispatch(
             let command = build(request_id);
             #[cfg(feature = "local-qa")]
             {
-                recorded = Some(format!("{command:?}"));
+                recorded = Some(crate::store::DispatchedCommand::from_core(&command));
             }
             command
         });

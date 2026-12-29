@@ -982,7 +982,7 @@ fn room_info_release_hook_closes_active_invite_workflow(cx: &mut TestAppContext)
 
     let cmds = store.read_with(vcx, |store, _| store.dispatched_commands().to_vec());
     assert!(
-        cmds.iter().any(|cmd| cmd.contains("CloseInviteWorkflow")),
+        cmds.contains(&koushi_gpui_client::store::DispatchedCommand::CloseInviteWorkflow),
         "dropping RoomInfoPanel without returning must dispatch CloseInviteWorkflow: {cmds:?}"
     );
 }
