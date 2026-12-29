@@ -12,6 +12,7 @@ use std::{
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -138,13 +139,14 @@ pub fn open_created_link_failed(
         room_name,
         reason,
     });
-    open(
-        t("spaceAddRooms.createdLinkFailedTitle"),
-        view,
-        440.,
-        window,
-        cx,
-    );
+    let title = t("spaceAddRooms.createdLinkFailedTitle");
+    window.open_dialog(cx, move |dialog, _, _| {
+        dialog
+            .title(div().child(title.clone()).test_text(title.clone()))
+            .w(px(440.))
+            .on_ok(|_, _, _| false)
+            .child(view.clone())
+    });
 }
 
 struct CreatedLinkFailedDialog {
@@ -159,13 +161,18 @@ impl Render for CreatedLinkFailedDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.clone();
         let space_id = self.space_id.clone();
+        let body = created_link_failed_text(&self.room_name, &self.space_name, self.reason);
         v_flex()
             .w_full()
             .min_w_0()
             .gap_4()
-            .child(div().text_sm().text_color(cx.theme().foreground).child(
-                created_link_failed_text(&self.room_name, &self.space_name, self.reason),
-            ))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().foreground)
+                    .child(body.clone())
+                    .test_text(body),
+            )
             .child(
                 h_flex()
                     .justify_end()
@@ -182,7 +189,7 @@ impl Render for CreatedLinkFailedDialog {
                             .on_click(move |_, window, cx| {
                                 let (store, space_id) = (store.clone(), space_id.clone());
                                 crate::ui::close_dialog(window, cx);
-                                cx.defer_in(window, move |_, window, cx| {
+                                window.defer(cx, move |window, cx| {
                                     crate::spaces::open_add_existing(store, space_id, window, cx)
                                 });
                             }),
@@ -444,7 +451,7 @@ impl CreateRoomDialog {
                 {
                     let store = self.store.clone();
                     let room_name = pending.room_name;
-                    cx.defer_in(window, move |_, window, cx| {
+                    window.defer(cx, move |window, cx| {
                         open_created_link_failed(
                             store, space_id, space_name, room_name, reason, window, cx,
                         )
@@ -811,15 +818,17 @@ impl CreateRoomDialog {
                                 },
                                 cx,
                             ))
-                            .child(
+                            .child({
+                                let about = t("dialog.roomAddressAbout");
                                 div().flex().child(
                                     Button::new("create-address-about")
                                         .link()
                                         .xsmall()
-                                        .label(t("dialog.roomAddressAbout"))
-                                        .on_click(|_, _, cx| cx.open_url(ROOM_ADDRESS_ABOUT_URL)),
-                                ),
-                            ),
+                                        .label(about.clone())
+                                        .on_click(|_, _, cx| cx.open_url(ROOM_ADDRESS_ABOUT_URL))
+                                        .test_text(about),
+                                )
+                            }),
                     )
                     .child(ui::muted(
                         match (&address.full_alias, address.error) {
@@ -865,7 +874,8 @@ impl CreateRoomDialog {
                     .into_any_element()
             })
             .when_some(active_conflict, |this, conflict| {
-                this.child(ui::problem(address_conflict_text(&conflict), cx))
+                let text = address_conflict_text(&conflict);
+                this.child(ui::problem(text.clone(), cx).test_text(text))
             })
             .when_some(availability, |this, (message, suggestion)| {
                 this.when_some(message, |this, message| this.child(ui::muted(message, cx)))

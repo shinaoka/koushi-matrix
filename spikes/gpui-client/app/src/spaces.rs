@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, VirtualListScrollHandle, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -278,7 +279,10 @@ impl Render for AddExisting {
                                                             .child(room.display_name.clone()),
                                                     )
                                                     .when_some(failure, |this, text| {
-                                                        this.child(ui::problem(text, cx))
+                                                        this.child(
+                                                            ui::problem(text.clone(), cx)
+                                                                .test_text(text),
+                                                        )
                                                     }),
                                             )
                                             .child(

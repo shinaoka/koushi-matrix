@@ -5,6 +5,7 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariant, ButtonVariants as _},
@@ -272,6 +273,7 @@ impl SpaceMembers {
         let query = self.invite_search.read(cx).value().trim().to_owned();
         let room_id = self.space_id.clone();
         self.invite_search_failed = false;
+        let has_query = !query.is_empty();
         let request_id = self.store.read(cx).bridge().send(|request_id| {
             CoreCommand::App(AppCommand::SearchInviteTargets {
                 request_id,
@@ -279,7 +281,7 @@ impl SpaceMembers {
                 query,
             })
         });
-        self.search_request = Some(request_id);
+        self.search_request = has_query.then_some(request_id);
         cx.notify();
     }
 
@@ -587,7 +589,8 @@ impl SpaceMembers {
             .gap_2()
             .child(ui::muted(t("dialog.inviteSearchHelp"), cx))
             .when(self.invite_search_failed, |this| {
-                this.child(ui::problem(t("dialog.inviteSearchFailed"), cx))
+                let text = t("dialog.inviteSearchFailed");
+                this.child(ui::problem(text.clone(), cx).test_text(text))
             })
             .when(failed, |this| {
                 this.child(ui::problem(t("spaceMembers.inviteFailed"), cx))

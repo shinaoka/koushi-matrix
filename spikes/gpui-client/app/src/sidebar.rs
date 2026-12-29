@@ -9,6 +9,7 @@ use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Icon, IconName, Sizable as _, VirtualListScrollHandle,
         button::{Button, ButtonVariants as _},
@@ -1416,20 +1417,22 @@ impl Render for Sidebar {
                                 .child(topic),
                         )
                         .when(expandable || expanded, |this| {
+                            let label = t(if expanded {
+                                "space.descriptionShowLess"
+                            } else {
+                                "space.descriptionShowMore"
+                            });
                             this.child(
                                 div().flex().child(
                                     Button::new("space-description-toggle")
                                         .link()
                                         .xsmall()
-                                        .label(t(if expanded {
-                                            "space.descriptionShowLess"
-                                        } else {
-                                            "space.descriptionShowMore"
-                                        }))
+                                        .label(label.clone())
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.description_expanded = !this.description_expanded;
                                             cx.notify();
-                                        })),
+                                        }))
+                                        .test_text(label),
                                 ),
                             )
                         }),
@@ -1457,7 +1460,8 @@ impl Render for Sidebar {
                         .pb_1()
                         .text_xs()
                         .text_color(muted)
-                        .child(text),
+                        .child(text.clone())
+                        .test_text(text),
                 )
             })
             .child(

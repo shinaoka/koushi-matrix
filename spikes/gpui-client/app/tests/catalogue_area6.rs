@@ -27,7 +27,6 @@ use koushi_gpui_bridge::{
     },
 };
 use koushi_gpui_client::{
-    explore,
     i18n::{self, t, tf, tf_in},
     room_dialogs::{
         AddressConflict, CreateRoomDialog, address_conflict_text, created_link_failed_text,
@@ -147,7 +146,7 @@ fn sample_room(
 
 #[test]
 fn all_twenty_area6_ids_have_real_translations_in_all_five_languages() {
-    let _guard = LOCALE_LOCK.lock().unwrap();
+    let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ids: &[(&str, &[(&str, &str)])] = &[
         ("dialog.inviteSearchFailed", &[]),
         ("dialog.roomAddressAbout", &[]),
@@ -236,7 +235,7 @@ fn all_twenty_area6_ids_have_real_translations_in_all_five_languages() {
 
 #[test]
 fn unread_breakdown_list_status_and_conflict_helpers_cover_all_variants() {
-    let _guard = LOCALE_LOCK.lock().unwrap();
+    let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = i18n::set_locale(&Default::default());
 
     let make_item = |low_priority: bool, is_muted: bool| -> RoomListItem {
@@ -245,7 +244,7 @@ fn unread_breakdown_list_status_and_conflict_helpers_cover_all_variants() {
             "display_name": ROOM_NAME,
             "avatar": null,
             "tags": {
-                "low_priority": if low_priority { Some(0.5) } else { None::<f64> },
+                "low_priority": if low_priority { Some(serde_json::json!({ "order": "0.5" })) } else { None },
             },
             "unread_count": 5,
             "highlight_count": 0,
@@ -315,7 +314,7 @@ fn unread_breakdown_list_status_and_conflict_helpers_cover_all_variants() {
         )
     );
 
-    let net = explore::failure_text(OperationFailureKind::Network);
+    let net = t("directory.failureNetwork");
     assert_eq!(
         add_room_failure_text(OperationFailureKind::Forbidden),
         t("spaceAddRooms.failedForbidden")
@@ -366,7 +365,7 @@ fn unread_breakdown_list_status_and_conflict_helpers_cover_all_variants() {
     );
 
     state.room_list.readiness = RoomListReadiness::Failed {
-        source: RoomListSource::SlidingSync,
+        source: RoomListSource::Live,
         generation: 1,
         kind: koushi_gpui_bridge::state::RoomListFailureKind::Connectivity,
     };
@@ -385,7 +384,7 @@ fn unread_breakdown_list_status_and_conflict_helpers_cover_all_variants() {
     );
 
     state.room_list.readiness = RoomListReadiness::Loading {
-        source: RoomListSource::CachedStore,
+        source: RoomListSource::Cache,
         generation: 1,
     };
     let model = compose_sidebar_for_state(&state);
@@ -400,7 +399,7 @@ fn unread_breakdown_list_status_and_conflict_helpers_cover_all_variants() {
 
 #[gpui::test]
 fn add_existing_rooms_dialog_renders_per_row_failure_reasons(cx: &mut TestAppContext) {
-    let _guard = LOCALE_LOCK.lock().unwrap();
+    let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = i18n::set_locale(&Default::default());
     cx.update(gpui_kit::init);
     cx.executor().allow_parking();
@@ -448,7 +447,7 @@ fn add_existing_rooms_dialog_renders_per_row_failure_reasons(cx: &mut TestAppCon
 
     let shown = painted(vcx);
     let forbidden = t("spaceAddRooms.failedForbidden");
-    let net_reason = explore::failure_text(OperationFailureKind::Network);
+    let net_reason = t("directory.failureNetwork");
     let network = tf("spaceAddRooms.failed", &[("reason", net_reason.as_ref())]);
     assert!(
         contains_text(&shown, forbidden.as_ref()),
@@ -464,7 +463,7 @@ fn add_existing_rooms_dialog_renders_per_row_failure_reasons(cx: &mut TestAppCon
 fn create_room_dialog_renders_about_link_and_post_create_link_failure_modal(
     cx: &mut TestAppContext,
 ) {
-    let _guard = LOCALE_LOCK.lock().unwrap();
+    let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = i18n::set_locale(&Default::default());
     cx.update(gpui_kit::init);
     cx.executor().allow_parking();
@@ -522,7 +521,7 @@ fn create_room_dialog_renders_about_link_and_post_create_link_failure_modal(
 
     let shown = painted(vcx);
     let title = t("spaceAddRooms.createdLinkFailedTitle");
-    let net_reason = explore::failure_text(OperationFailureKind::Network);
+    let net_reason = t("directory.failureNetwork");
     let body = tf(
         "spaceAddRooms.createdLinkFailedUnnamed",
         &[("spaceName", SPACE_NAME), ("reason", net_reason.as_ref())],
@@ -535,7 +534,14 @@ fn create_room_dialog_renders_about_link_and_post_create_link_failure_modal(
         contains_text(&shown, body.as_ref()),
         "missing modal body {body:?} in {shown:?}"
     );
-    vcx.update(|window, cx| window.click("created-link-failed-done", cx));
+    // Clicking "Add existing room" closes the failure modal and opens AddExisting.
+    vcx.update(|window, cx| window.click("created-link-failed-add-existing", cx));
+    settle(vcx);
+    assert!(
+        vcx.update(|window, _| window.try_find("created-link-failed-done").is_none()),
+        "post-create failure modal should close after clicking Add existing room"
+    );
+    vcx.update(koushi_gpui_client::ui::close_dialog);
     settle(vcx);
 
     // 2. Verify all remaining modal body variants paint via open_created_link_failed.
@@ -567,7 +573,16 @@ fn create_room_dialog_renders_about_link_and_post_create_link_failure_modal(
     }
 
     // 3. Verify CreateRoomDialog shows dialog.roomAddressAbout when editing a
-    // public room address.
+    // public room address (a public Space defaults the dialog to Public).
+    let mut public_state = AppState::default();
+    let mut public_space = sample_space(None);
+    public_space.join_rule = Some(koushi_gpui_bridge::state::RoomJoinRule::Public);
+    public_state.spaces = vec![public_space];
+    public_state.navigation.active_space_id = Some(SPACE_ID.into());
+    tx.unbounded_send(BridgeMsg::State(Arc::new(public_state)))
+        .unwrap();
+    settle(vcx);
+
     let (_root2, vcx2) = cx.add_window_view(|window, cx| {
         let dialog = cx.new(|cx| CreateRoomDialog::new(store.clone(), window, cx));
         let frame = cx.new(|_| Frame(dialog, 520., 760.));
@@ -575,39 +590,19 @@ fn create_room_dialog_renders_about_link_and_post_create_link_failure_modal(
     });
     vcx2.simulate_resize(size(px(520.), px(760.)));
     settle(vcx2);
-    // Select the Public radio choice (index 2 inside a space without knock:
-    // Restricted=0, Invite=1, Public=2).
-    let public_label = t("dialog.createJoinPublic");
-    vcx2.update(|window, cx| {
-        let radio = window
-            .find_all(gpui_kit::SharedString::from("create-access-2"))
-            .into_iter()
-            .next();
-        if let Some(el) = radio {
-            el.click(cx);
-        }
-    });
+    vcx2.update(|window, cx| window.click("create-address-change", cx));
     settle(vcx2);
     let shown = painted(vcx2);
+    let about = t("dialog.roomAddressAbout");
     assert!(
-        contains_text(&shown, public_label.as_ref()),
-        "public choice missing: {shown:?}"
+        contains_text(&shown, about.as_ref()),
+        "missing {about:?} in {shown:?}"
     );
-    if vcx2.update(|window, _| window.try_find("create-address-change").is_some()) {
-        vcx2.update(|window, cx| window.click("create-address-change", cx));
-        settle(vcx2);
-        let shown = painted(vcx2);
-        let about = t("dialog.roomAddressAbout");
-        assert!(
-            contains_text(&shown, about.as_ref()),
-            "missing {about:?} in {shown:?}"
-        );
-    }
 }
 
 #[gpui::test]
 fn space_members_renders_invite_search_failed_inline(cx: &mut TestAppContext) {
-    let _guard = LOCALE_LOCK.lock().unwrap();
+    let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = i18n::set_locale(&Default::default());
     cx.update(gpui_kit::init);
     cx.executor().allow_parking();
@@ -658,14 +653,16 @@ fn space_members_renders_invite_search_failed_inline(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn sidebar_renders_space_description_toggle_banners_and_manual_unread(cx: &mut TestAppContext) {
-    let _guard = LOCALE_LOCK.lock().unwrap();
+    let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = i18n::set_locale(&Default::default());
     cx.update(gpui_kit::init);
     cx.executor().allow_parking();
 
     let long_topic = "Line one of the synthetic space description.\nLine two gives more context.\nLine three explains room norms.\nLine four overflows the clamp so the toggle shows.";
     let mut state = AppState::default();
-    state.spaces = vec![sample_space(Some(long_topic))];
+    let mut space = sample_space(Some(long_topic));
+    space.child_room_ids = vec![ROOM_ID.into(), "!manual:example.invalid".into()];
+    state.spaces = vec![space];
     state.navigation.active_space_id = Some(SPACE_ID.into());
     state.rooms = vec![
         sample_room(ROOM_ID, ROOM_NAME, 3, false, &[SPACE_ID]),
@@ -679,7 +676,7 @@ fn sidebar_renders_space_description_toggle_banners_and_manual_unread(cx: &mut T
     ]
     .into();
     state.room_list.readiness = RoomListReadiness::Loading {
-        source: RoomListSource::CachedStore,
+        source: RoomListSource::Cache,
         generation: 1,
     };
 
@@ -727,11 +724,27 @@ fn sidebar_renders_space_description_toggle_banners_and_manual_unread(cx: &mut T
         "missing {show_more:?} after collapsing in {collapsed:?}"
     );
 
+    // Short Space description omits the toggle.
+    let mut short_desc_state = state.clone();
+    short_desc_state.spaces[0].topic = Some("Short summary.".into());
+    tx.unbounded_send(BridgeMsg::State(Arc::new(short_desc_state)))
+        .unwrap();
+    settle(vcx);
+    assert!(
+        vcx.update(|window, _| window.try_find("space-description-toggle").is_none()),
+        "short description should not render a toggle"
+    );
+
+    // Restore long description for the remaining sidebar assertions.
+    tx.unbounded_send(BridgeMsg::State(Arc::new(state.clone())))
+        .unwrap();
+    settle(vcx);
+
     // Verify unread badge and manual-unread dot + accessible label exist.
     let manual_unread = t("room.manuallyMarkedUnread");
     let has_manual_label = vcx.update(|window, _| {
         let row = window.find("room-rooms-!manual:example.invalid");
-        row.aria_label()
+        row.label()
             .is_some_and(|label| label.contains(manual_unread.as_ref()))
     });
     assert!(has_manual_label, "manual unread label missing on row");
@@ -739,7 +752,7 @@ fn sidebar_renders_space_description_toggle_banners_and_manual_unread(cx: &mut T
     // Failed empty room list shows roomList.failed.
     let mut failed_empty = AppState::default();
     failed_empty.room_list.readiness = RoomListReadiness::Failed {
-        source: RoomListSource::SlidingSync,
+        source: RoomListSource::Live,
         generation: 2,
         kind: koushi_gpui_bridge::state::RoomListFailureKind::Connectivity,
     };
