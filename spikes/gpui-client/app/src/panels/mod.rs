@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 pub mod activity;
 pub mod document;
-mod files;
+pub mod files;
 mod lists;
 pub mod member;
 mod people;

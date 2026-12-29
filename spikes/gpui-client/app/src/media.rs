@@ -101,7 +101,7 @@ pub fn default_save_filename(
         return sanitized;
     };
     let formatted = stamp
-        .to_zoned(jiff::tz::TimeZone::UTC)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
         .strftime("%Y%m%d_%H%M%S")
         .to_string();
     let prefix = safe_save_filename(&t("timeline.downloadDefaultImageName"));

@@ -345,7 +345,8 @@ fn divider(label: String, cx: &App) -> Div {
                 .text_size(px(11.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(cx.theme().muted_foreground)
-                .child(label),
+                .child(label.clone())
+                .test_text(label),
         )
         .child(line())
 }
@@ -384,7 +385,6 @@ pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement 
             .id(SharedString::from(format!("{id}:read-marker")))
             .debug_selector(|| "read-marker".to_owned())
             .test_support()
-            .role(Role::Separator)
             .aria_label(label)
     });
     let row = if is_notice_row(item) {
@@ -941,7 +941,12 @@ fn send_actions(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<An
     let txn = transaction_id.clone();
     match item.send_state.as_ref()? {
         TimelineSendState::NotSent { reason } => {
-            let can_write = env.store.read(cx).state().conversation_access().send_admitted;
+            let can_write = env
+                .store
+                .read(cx)
+                .state()
+                .conversation_access()
+                .send_admitted;
             let recoverable = *reason == TimelineSendFailureReason::Recoverable && can_write;
             let (retry_env, cancel_env) = (env.clone(), env.clone());
             let (retry_txn, cancel_txn) = (txn.clone(), txn);

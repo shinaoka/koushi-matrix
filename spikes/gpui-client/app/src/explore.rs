@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
@@ -637,6 +638,7 @@ impl Render for Explore {
                     ),
             )
             .when_some(failure, |this, kind| {
+                let text = tf("directory.searchFailed", &[("reason", &failure_text(kind))]);
                 this.child(
                     div()
                         .debug_selector(|| "directory-failure".to_owned())
@@ -644,10 +646,8 @@ impl Render for Explore {
                         .py(px(8.))
                         .text_sm()
                         .text_color(muted)
-                        .child(tf(
-                            "directory.searchFailed",
-                            &[("reason", &failure_text(kind))],
-                        )),
+                        .child(text.clone())
+                        .test_text(text),
                 )
             })
             .child(

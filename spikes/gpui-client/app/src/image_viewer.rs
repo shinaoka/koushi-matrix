@@ -10,13 +10,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        menu::{DropdownMenu as _, PopupMenuItem},
+        popover::{Popover, PopoverState},
         spinner::Spinner,
         v_flex,
     },
@@ -1003,65 +1004,104 @@ impl Render for Viewer {
             };
             let event_id = self.current.clone();
             Some(
-                Button::new("viewer-actions")
-                    .debug_selector(|| "viewer-actions".to_owned())
-                    .ghost()
-                    .small()
-                    .icon(Icon::empty().path("icons/ellipsis.svg"))
-                    .accessibility_label(t("timeline.messageActions"))
-                    .tooltip(t("timeline.messageActions"))
-                    .dropdown_menu(move |mut menu, _, _| {
-                        if can_forward {
-                            let (env, event_id) = (env.clone(), event_id.clone());
-                            menu = menu.item(
-                                PopupMenuItem::new(t("timeline.forwardMessage"))
-                                    .icon(Icon::empty().path("icons/forward.svg"))
-                                    .on_click(move |_, window, cx| {
-                                        let (env, event_id) = (env.clone(), event_id.clone());
-                                        crate::ui::close_dialog(window, cx);
-                                        window.defer(cx, move |window, cx| {
-                                            crate::row::actions::open_forward(
-                                                &env, &event_id, window, cx,
-                                            );
-                                        });
-                                    }),
-                            );
-                        }
-                        if can_view_source {
-                            let (env, event_id) = (env.clone(), event_id.clone());
-                            menu = menu.item(
-                                PopupMenuItem::new(t("timeline.viewSource"))
-                                    .icon(Icon::empty().path("icons/code.svg"))
-                                    .on_click(move |_, window, cx| {
-                                        let (env, event_id) = (env.clone(), event_id.clone());
-                                        crate::ui::close_dialog(window, cx);
-                                        window.defer(cx, move |window, cx| {
-                                            crate::row::actions::open_source(
-                                                &env, &event_id, window, cx,
-                                            );
-                                        });
-                                    }),
-                            );
-                        }
-                        if can_redact {
-                            let (env, event_id) = (env.clone(), event_id.clone());
-                            menu = menu.item(
-                                PopupMenuItem::new(t("timeline.removeMessage"))
-                                    .icon(IconName::Delete)
-                                    .danger()
-                                    .on_click(move |_, window, cx| {
-                                        let (env, event_id) = (env.clone(), event_id.clone());
-                                        crate::ui::close_dialog(window, cx);
-                                        window.defer(cx, move |window, cx| {
-                                            crate::row::toolbar::confirm_delete(
-                                                &env, &event_id, window, cx,
-                                            );
-                                        });
-                                    }),
-                            );
-                        }
-                        menu
-                    }),
+                Popover::new("viewer-actions-menu")
+                    .anchor(Anchor::BottomRight)
+                    .trigger(
+                        Button::new("viewer-actions")
+                            .debug_selector(|| "viewer-actions".to_owned())
+                            .ghost()
+                            .small()
+                            .icon(Icon::empty().path("icons/ellipsis.svg"))
+                            .accessibility_label(t("timeline.messageActions"))
+                            .tooltip(t("timeline.messageActions")),
+                    )
+                    .content(
+                        move |_: &mut PopoverState,
+                              _: &mut Window,
+                              cx: &mut Context<PopoverState>| {
+                            let popover = cx.entity();
+                            let mut items = v_flex()
+                                .id("viewer-actions-popover")
+                                .debug_selector(|| "viewer-actions-popover".to_owned())
+                                .min_w(px(180.))
+                                .gap_1();
+                            if can_forward {
+                                let (env, event_id, popover) =
+                                    (env.clone(), event_id.clone(), popover.clone());
+                                let label = t("timeline.forwardMessage");
+                                items = items.child(
+                                    Button::new("viewer-action-forward")
+                                        .ghost()
+                                        .small()
+                                        .w_full()
+                                        .justify_start()
+                                        .icon(Icon::empty().path("icons/forward.svg"))
+                                        .child(div().child(label.clone()).test_text(label))
+                                        .on_click(move |_, window, cx| {
+                                            let (env, event_id) = (env.clone(), event_id.clone());
+                                            popover.update(cx, |s, cx| s.dismiss(window, cx));
+                                            crate::ui::close_dialog(window, cx);
+                                            window.defer(cx, move |window, cx| {
+                                                crate::row::actions::open_forward(
+                                                    &env, &event_id, window, cx,
+                                                );
+                                            });
+                                        }),
+                                );
+                            }
+                            if can_view_source {
+                                let (env, event_id, popover) =
+                                    (env.clone(), event_id.clone(), popover.clone());
+                                let label = t("timeline.viewSource");
+                                items = items.child(
+                                    Button::new("viewer-action-source")
+                                        .ghost()
+                                        .small()
+                                        .w_full()
+                                        .justify_start()
+                                        .icon(Icon::empty().path("icons/code.svg"))
+                                        .child(div().child(label.clone()).test_text(label))
+                                        .on_click(move |_, window, cx| {
+                                            let (env, event_id) = (env.clone(), event_id.clone());
+                                            popover.update(cx, |s, cx| s.dismiss(window, cx));
+                                            crate::ui::close_dialog(window, cx);
+                                            window.defer(cx, move |window, cx| {
+                                                crate::row::actions::open_source(
+                                                    &env, &event_id, window, cx,
+                                                );
+                                            });
+                                        }),
+                                );
+                            }
+                            if can_redact {
+                                let (env, event_id, popover) =
+                                    (env.clone(), event_id.clone(), popover.clone());
+                                let label = t("timeline.removeMessage");
+                                items = items.child(
+                                    Button::new("viewer-action-remove")
+                                        .debug_selector(|| "viewer-action-remove".to_owned())
+                                        .danger()
+                                        .ghost()
+                                        .small()
+                                        .w_full()
+                                        .justify_start()
+                                        .icon(IconName::Delete)
+                                        .child(div().child(label.clone()).test_text(label))
+                                        .on_click(move |_, window, cx| {
+                                            let (env, event_id) = (env.clone(), event_id.clone());
+                                            popover.update(cx, |s, cx| s.dismiss(window, cx));
+                                            crate::ui::close_dialog(window, cx);
+                                            window.defer(cx, move |window, cx| {
+                                                crate::row::toolbar::confirm_delete(
+                                                    &env, &event_id, window, cx,
+                                                );
+                                            });
+                                        }),
+                                );
+                            }
+                            items
+                        },
+                    ),
             )
         });
 

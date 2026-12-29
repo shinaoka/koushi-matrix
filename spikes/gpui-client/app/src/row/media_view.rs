@@ -1,5 +1,6 @@
 //! Pictures and attachment cards inside a row.
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
@@ -262,7 +263,8 @@ fn media_details_overlay(media: &TimelineMedia, id: &str, cx: &App) -> AnyElemen
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.muted_foreground)
-                                            .child(title),
+                                            .child(title.clone())
+                                            .test_text(title),
                                     )
                                     .child(
                                         Button::new(SharedString::from(format!(
@@ -274,11 +276,13 @@ fn media_details_overlay(media: &TimelineMedia, id: &str, cx: &App) -> AnyElemen
                                         .icon(IconName::Close)
                                         .accessibility_label(close_label.clone())
                                         .tooltip(close_label)
-                                        .on_click(move |_, window, cx| {
-                                            popover.update(cx, |state, cx| {
-                                                state.dismiss(window, cx);
-                                            });
-                                        }),
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                popover.update(cx, |state, cx| {
+                                                    state.dismiss(window, cx);
+                                                });
+                                            },
+                                        ),
                                     ),
                             )
                             .child(

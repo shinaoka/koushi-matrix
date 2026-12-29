@@ -18,21 +18,23 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
     protocol::{
-        AccountKey, CoreFailure, RequestId, TimelineEvent, TimelineGeneration, TimelineItem,
-        TimelineItemId, TimelineKey, TimelineNavigationSnapshot, TimelineSendState,
+        AccountKey, CoreFailure, RequestId, RuntimeConnectionId, TimelineEvent, TimelineGeneration,
+        TimelineItem, TimelineItemId, TimelineKey, TimelineNavigationSnapshot,
+        TimelineReadStateSync, TimelineSendState, TimelineUnreadPosition,
     },
     state::{
-        AppError, AppState, AttachmentKind, AttachmentResult, AttachmentScope, DirectoryViewState,
-        FilesViewState, OperationFailureKind, PresenceKind, SearchMatchField, SearchMatchKind,
-        SearchResult, SearchState, SessionInfo, SessionState, ThreadOpenIntent, ThreadPaneState,
-        TimelineMediaGalleryItem,
+        AppError, AppState, AttachmentFilter, AttachmentKind, AttachmentResult, AttachmentScope,
+        AttachmentSort, DirectoryQuery, DirectoryQueryState, FilesViewState, LocaleSettings,
+        OperationFailureKind, PresenceKind, SearchMatchField, SearchMatchKind, SearchResult,
+        SearchScope, SearchState, SecureBackupGateState, SessionInfo, SessionState,
+        ThreadOpenIntent, ThreadPaneState, TimelineMediaGalleryItem,
     },
 };
 use koushi_gpui_client::{
     app::{KoushiApp, pinned_messages_banner, thread_failure_text},
     composer::{Composer, SCHEDULED_SEND_PERSISTENCE_FAILED_CODE},
     explore::{Explore, failure_text as directory_failure_text},
-    i18n::{self, t, tf},
+    i18n::{self, t, tf, tf_in},
     image_viewer::{Picture, Viewer},
     media::{MediaCache, default_save_filename},
     panels::files::FilesPanel,
@@ -74,17 +76,18 @@ impl Render for BannerHost {
 }
 
 fn set_lang(lang: &str) {
-    let profile = koushi_gpui_bridge::state::LocaleProfile {
-        language_tag: lang.to_owned(),
+    let settings = LocaleSettings {
+        language_tag: Some(lang.to_owned()),
         ..Default::default()
     };
-    let _ = i18n::set_locale(&profile);
+    let _ = i18n::set_locale(&settings);
 }
 
 fn settle(cx: &mut VisualTestContext) {
     for _ in 0..4 {
         cx.run_until_parked();
         cx.update(|window, cx| {
+            window.refresh();
             window.draw(cx).clear(cx);
         });
     }
@@ -114,7 +117,7 @@ fn ready_session_state(locked: bool) -> AppState {
         homeserver: "https://example.invalid".into(),
         user_id: ME.into(),
         device_id: "DEV1".into(),
-        display_name: Some("Me".into()),
+        authentication_method: Default::default(),
     };
     let mut state = AppState::default();
     state.session = if locked {
@@ -123,7 +126,7 @@ fn ready_session_state(locked: bool) -> AppState {
         SessionState::Ready(info)
     };
     if !locked {
-        state.secure_backup.state = koushi_gpui_bridge::state::SecureBackupGateState::Ready;
+        state.secure_backup_gate = SecureBackupGateState::Ready;
     }
     state
 }
@@ -135,7 +138,9 @@ fn room_key() -> TimelineKey {
 fn initial_items_event(key: &TimelineKey, items: Vec<TimelineItem>) -> BridgeMsg {
     BridgeMsg::Timeline(TimelineEvent::InitialItems {
         request_id: None,
+        cause_request_id: None,
         key: key.clone(),
+        actor_generation: 1,
         generation: TimelineGeneration(1),
         items,
     })
@@ -149,10 +154,19 @@ fn nav_event(
     BridgeMsg::Timeline(TimelineEvent::NavigationUpdated {
         key: key.clone(),
         snapshot: Box::new(TimelineNavigationSnapshot {
+            display_window: None,
+            pending_send_transactions: Vec::new(),
             read_marker_event_id: read_marker_display_event_id.map(str::to_owned),
             read_marker_display_event_id: read_marker_display_event_id.map(str::to_owned),
+            first_unread_event_id: first_unread_display_event_id.map(str::to_owned),
             first_unread_display_event_id: first_unread_display_event_id.map(str::to_owned),
-            ..Default::default()
+            unread_event_count: 0,
+            unread_position: TimelineUnreadPosition::None,
+            newer_event_count: 0,
+            can_jump_to_bottom: true,
+            local_viewed_event_id: None,
+            server_confirmed_read_event_id: None,
+            read_state_sync: TimelineReadStateSync::NotRequested,
         }),
     })
 }
@@ -176,28 +190,52 @@ fn sample_message(id: &str, sender: &str, body: &str, extra: serde_json::Value) 
 #[test]
 fn area8_catalogue_entries_and_default_save_filename_in_all_languages() {
     let _guard = LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let ids = [
-        "directory.failureTooLarge",
-        "mediaGallery.encrypted",
-        "scheduled.persistenceFailed",
-        "search.matchAttachmentFileName",
-        "timeline.closeMediaDetails",
-        "timeline.downloadDefaultImageName",
-        "timeline.keyRequestToast",
-        "timeline.mediaDetails",
-        "timeline.mediaDetailsTitle",
-        "timeline.openReplacementRoom",
-        "timeline.pinnedMessagesCount",
-        "timeline.presenceAway",
-        "timeline.presenceOffline",
-        "timeline.presenceOnline",
-        "timeline.readMarker",
-        "timeline.removeMessage",
-        "timeline.sendWaiting",
-        "timeline.threadRootNotVisible",
+    let ids: &[(&str, &[(&str, &str)], bool)] = &[
+        ("directory.failureTooLarge", &[], true),
+        ("mediaGallery.encrypted", &[], true),
+        ("scheduled.persistenceFailed", &[], true),
+        ("search.matchAttachmentFileName", &[], true),
+        ("timeline.closeMediaDetails", &[], true),
+        // Product filename prefix stays "Koushi_Image" in all five languages.
+        ("timeline.downloadDefaultImageName", &[], false),
+        ("timeline.keyRequestToast", &[], true),
+        ("timeline.mediaDetails", &[("filename", "photo.png")], true),
+        ("timeline.mediaDetailsTitle", &[], true),
+        ("timeline.openReplacementRoom", &[], true),
+        ("timeline.pinnedMessagesCount", &[("count", "3")], true),
+        ("timeline.presenceAway", &[], true),
+        ("timeline.presenceOffline", &[], true),
+        ("timeline.presenceOnline", &[], true),
+        ("timeline.readMarker", &[], true),
+        ("timeline.removeMessage", &[], true),
+        ("timeline.sendWaiting", &[], true),
+        ("timeline.threadRootNotVisible", &[], true),
     ];
-    for id in ids {
-        i18n::assert_in_every_catalogue(id);
+    assert_eq!(ids.len(), 18);
+    for (id, args, expect_localized) in ids {
+        let en = tf_in("en", id, args);
+        assert!(
+            !en.trim().is_empty() && en.as_ref() != *id,
+            "en missing {id}"
+        );
+        for locale in ["ja", "ko", "zh-Hans", "zh-Hant"] {
+            let localized = tf_in(locale, id, args);
+            assert!(
+                !localized.trim().is_empty() && localized.as_ref() != *id,
+                "{locale} missing {id}"
+            );
+            if *expect_localized {
+                assert_ne!(
+                    localized.as_ref(),
+                    en.as_ref(),
+                    "{locale} fell back to English for {id}"
+                );
+            }
+            assert!(
+                !localized.contains('{') && !localized.contains('}'),
+                "{locale} uninterpolated placeholder in {id}: {localized}"
+            );
+        }
     }
 
     // 2026-01-02 03:04:05 UTC = 1_767_323_045_000 ms
@@ -227,18 +265,21 @@ fn area8_catalogue_entries_and_default_save_filename_in_all_languages() {
             default_save_filename("image.pdf", false, Some(TS_MS), 0),
             "image.pdf"
         );
-        assert_eq!(default_save_filename("image.png", true, None, 0), "image.png");
+        assert_eq!(
+            default_save_filename("image.png", true, None, 0),
+            "image.png"
+        );
 
         assert_eq!(
             directory_failure_text(OperationFailureKind::TooLarge),
             t("directory.failureTooLarge")
         );
         assert_eq!(
-            match_field_label(SearchMatchField::AttachmentFileName),
+            match_field_label(&SearchMatchField::AttachmentFileName),
             t("search.matchAttachmentFileName")
         );
         assert_eq!(
-            match_field_label(SearchMatchField::MessageBody),
+            match_field_label(&SearchMatchField::MessageBody),
             t("search.matchMessage")
         );
         assert_eq!(
@@ -259,7 +300,12 @@ fn area8_catalogue_entries_and_default_save_filename_in_all_languages() {
 
 #[test]
 fn effective_read_marker_advances_over_date_dividers_and_own_sending_rows() {
-    let e1 = sample_message("$e1:example.invalid", "@bob:example.invalid", "Hello", serde_json::json!({}));
+    let e1 = sample_message(
+        "$e1:example.invalid",
+        "@bob:example.invalid",
+        "Hello",
+        serde_json::json!({}),
+    );
     let date_divider: TimelineItem = serde_json::from_value(serde_json::json!({
         "id": TimelineItemId::Synthetic { synthetic_id: "date-divider-1".into() },
         "timestamp_ms": 1_700_000_060_000u64,
@@ -274,7 +320,12 @@ fn effective_read_marker_advances_over_date_dividers_and_own_sending_rows() {
         "send_state": TimelineSendState::Sending,
     }))
     .unwrap();
-    let other = sample_message("$e2:example.invalid", "@bob:example.invalid", "After", serde_json::json!({}));
+    let other = sample_message(
+        "$e2:example.invalid",
+        "@bob:example.invalid",
+        "After",
+        serde_json::json!({}),
+    );
 
     let items = vec![e1, date_divider, own_sending, other];
     assert_eq!(
@@ -359,7 +410,7 @@ fn timeline_replacement_room_presence_read_marker_locked_send_and_key_toast(
         "",
         serde_json::json!({
             "unable_to_decrypt": {
-                "reason": "missing_session",
+                "reason": "missingRoomKey",
                 "can_request_keys": true,
             }
         }),
@@ -410,11 +461,8 @@ fn timeline_replacement_room_presence_read_marker_locked_send_and_key_toast(
         !contains_text(&toast_before, &t("timeline.keyRequestToast")),
         "key request toast must stay hidden before clicking Request keys"
     );
-    let req_bounds = vcx.update(|window, _| {
-        window
-            .find("$e-utd:example.invalid:request-keys")
-            .bounds()
-    });
+    let req_bounds =
+        vcx.update(|window, _| window.find("$e-utd:example.invalid:request-keys").bounds());
     vcx.simulate_click(req_bounds.center(), Default::default());
     settle(vcx);
 
@@ -422,7 +470,15 @@ fn timeline_replacement_room_presence_read_marker_locked_send_and_key_toast(
         set_lang(lang);
         // Trigger a fresh key request toast in the active language so its
         // translated text is verified in every locale.
-        timeline.update(vcx, |view, cx| view.show_key_request_toast(RequestId(99), cx));
+        timeline.update(vcx, |view, cx| {
+            view.show_key_request_toast(
+                RequestId {
+                    connection_id: RuntimeConnectionId(1),
+                    sequence: 99,
+                },
+                cx,
+            )
+        });
         settle(vcx);
 
         let shown = painted(vcx);
@@ -461,12 +517,23 @@ fn timeline_replacement_room_presence_read_marker_locked_send_and_key_toast(
                     .find("$e-offline:example.invalid:presence")
                     .label()
                     .map(str::to_owned),
-                window.try_find("$e-none:example.invalid:presence").is_some(),
+                window
+                    .try_find("$e-none:example.invalid:presence")
+                    .is_some(),
             )
         });
-        assert_eq!(online_lbl.as_deref(), Some(t("timeline.presenceOnline").as_ref()));
-        assert_eq!(away_lbl.as_deref(), Some(t("timeline.presenceAway").as_ref()));
-        assert_eq!(offline_lbl.as_deref(), Some(t("timeline.presenceOffline").as_ref()));
+        assert_eq!(
+            online_lbl.as_deref(),
+            Some(t("timeline.presenceOnline").as_ref())
+        );
+        assert_eq!(
+            away_lbl.as_deref(),
+            Some(t("timeline.presenceAway").as_ref())
+        );
+        assert_eq!(
+            offline_lbl.as_deref(),
+            Some(t("timeline.presenceOffline").as_ref())
+        );
         assert!(
             !has_unknown,
             "{lang}: sender without presence must not render a presence dot"
@@ -476,7 +543,10 @@ fn timeline_replacement_room_presence_read_marker_locked_send_and_key_toast(
 
     // Failed RequestRoomKey clears the key-request toast immediately.
     tx.unbounded_send(BridgeMsg::Failed {
-        request_id: RequestId(99),
+        request_id: RequestId {
+            connection_id: RuntimeConnectionId(1),
+            sequence: 99,
+        },
         failure: CoreFailure::StoreUnavailable,
     })
     .unwrap();
@@ -497,7 +567,7 @@ fn timeline_replacement_room_presence_read_marker_locked_send_and_key_toast(
         "message_kind": "notice",
         "body": "Topic changed.",
         "timestamp_ms": 1_700_000_000_000u64,
-        "notice_i18n": { "key": "timeline.notice.topicChanged", "value": "News" }
+        "notice_i18n": { "key": "timeline.notice.roomTopicChanged", "value": "News" }
     }))
     .unwrap();
     let sending_again: TimelineItem = serde_json::from_value(serde_json::json!({
@@ -567,7 +637,10 @@ fn timeline_media_details_popover_opens_closes_and_is_hidden_on_stickers(cx: &mu
 
     // Closed by default: title and close button are hidden; trigger has localized label.
     assert!(vcx.debug_bounds("media-details-popover").is_none());
-    assert!(!contains_text(&painted(vcx), &t("timeline.mediaDetailsTitle")));
+    assert!(!contains_text(
+        &painted(vcx),
+        &t("timeline.mediaDetailsTitle")
+    ));
 
     // Open popover by clicking trigger.
     let trigger_bounds = vcx
@@ -656,9 +729,12 @@ fn files_panel_encrypted_badge_search_attachment_label_composer_persistence_and_
         let make_state = |encrypted: bool| {
             let mut state = ready_session_state(false);
             state.files_view = FilesViewState::Open {
+                request_id: 1,
                 scope: AttachmentScope::Room {
                     room_id: ROOM_ID.into(),
                 },
+                filter: AttachmentFilter::default(),
+                sort: AttachmentSort::NewestFirst,
                 items: vec![AttachmentResult {
                     room_id: ROOM_ID.into(),
                     event_id: "$f1:example.invalid".into(),
@@ -669,12 +745,16 @@ fn files_panel_encrypted_badge_search_attachment_label_composer_persistence_and_
                     filename: "report.pdf".into(),
                     mimetype: Some("application/pdf".into()),
                     size: Some(4096),
+                    source_mxc: "mxc://example.invalid/report".into(),
                     width: None,
                     height: None,
                     thumbnail_mxc: None,
+                    thread_root: None,
                     encrypted,
+                    encryption_version: encrypted.then(|| "v2".into()),
+                    is_edited: false,
                 }],
-                has_more: false,
+                selected_event_id: None,
             };
             state
         };
@@ -721,7 +801,8 @@ fn files_panel_encrypted_badge_search_attachment_label_composer_persistence_and_
         let store = cx.new(|cx| Store::new(bridge, msgs, cx));
         let key = room_key();
         let (_root, vcx) = cx.add_window_view(|window, cx| {
-            let composer = cx.new(|cx| Composer::new(store.clone(), key, "Message".into(), window, cx));
+            let composer =
+                cx.new(|cx| Composer::new(store.clone(), key, "Message".into(), window, cx));
             let frame = cx.new(|_| Frame(composer, 640., 240.));
             Root::new(frame, window, cx)
         });
@@ -741,7 +822,10 @@ fn files_panel_encrypted_badge_search_attachment_label_composer_persistence_and_
         tx.unbounded_send(BridgeMsg::State(Arc::new(ready_session_state(false))))
             .unwrap();
         settle(vcx);
-        assert!(!contains_text(&painted(vcx), &t("scheduled.persistenceFailed")));
+        assert!(!contains_text(
+            &painted(vcx),
+            &t("scheduled.persistenceFailed")
+        ));
     }
 
     // 3. SearchDialog: search.matchAttachmentFileName shown only for AttachmentFileName hits.
@@ -751,14 +835,16 @@ fn files_panel_encrypted_badge_search_attachment_label_composer_persistence_and_
         let (tx, msgs) = futures::channel::mpsc::unbounded();
         let make_search_state = |match_field: SearchMatchField| {
             let mut state = ready_session_state(false);
-            state.search = SearchState {
+            state.search = SearchState::Results {
+                request_id: 1,
                 query: "budget".into(),
-                pending: false,
+                scope: SearchScope::AllRooms,
                 results: vec![SearchResult {
                     room_id: ROOM_ID.into(),
                     event_id: "$s1:example.invalid".into(),
                     sender: "@alice:example.invalid".into(),
                     timestamp_ms: 1_700_000_000_000,
+                    score_millis: 1000,
                     snippet: "budget.xlsx".into(),
                     snippet_formulas: Vec::new(),
                     highlights: Vec::new(),
@@ -766,7 +852,6 @@ fn files_panel_encrypted_badge_search_attachment_label_composer_persistence_and_
                     match_kind: SearchMatchKind::Exact,
                     context_label: Some("General".into()),
                 }],
-                ..Default::default()
             };
             state
         };
@@ -777,7 +862,7 @@ fn files_panel_encrypted_badge_search_attachment_label_composer_persistence_and_
         let store = cx.new(|cx| Store::new(bridge, msgs, cx));
         let (_root, vcx) = cx.add_window_view(|window, cx| {
             let dialog = cx.new(|cx| SearchDialog::new(store.clone(), None, window, cx));
-            dialog.read(cx).set_query("budget", window, cx);
+            dialog.update(cx, |dialog, cx| dialog.set_query("budget", window, cx));
             let frame = cx.new(|_| Frame(dialog, 560., 480.));
             Root::new(frame, window, cx)
         });
@@ -799,7 +884,10 @@ fn files_panel_encrypted_badge_search_attachment_label_composer_persistence_and_
         ))))
         .unwrap();
         settle(vcx);
-        assert!(!contains_text(&painted(vcx), &t("search.matchAttachmentFileName")));
+        assert!(!contains_text(
+            &painted(vcx),
+            &t("search.matchAttachmentFileName")
+        ));
     }
 
     // 4. Explore: directory.failureTooLarge rendered on directory search failure.
@@ -808,8 +896,14 @@ fn files_panel_encrypted_badge_search_attachment_label_composer_persistence_and_
         drop(rx);
         let (tx, msgs) = futures::channel::mpsc::unbounded();
         let mut failed_state = ready_session_state(false);
-        failed_state.directory.view = DirectoryViewState::Failed {
-            request_id: RequestId(7),
+        failed_state.directory.query = DirectoryQueryState::Failed {
+            request_id: 7,
+            query: DirectoryQuery {
+                server_name: Some("example.invalid".into()),
+                term: Some("test".into()),
+                limit: Some(20),
+                since: None,
+            },
             kind: OperationFailureKind::TooLarge,
         };
         tx.unbounded_send(BridgeMsg::State(Arc::new(failed_state)))
@@ -836,7 +930,10 @@ fn files_panel_encrypted_badge_search_attachment_label_composer_persistence_and_
         tx.unbounded_send(BridgeMsg::State(Arc::new(ready_session_state(false))))
             .unwrap();
         settle(vcx);
-        assert!(!contains_text(&painted(vcx), &t("directory.failureTooLarge")));
+        assert!(!contains_text(
+            &painted(vcx),
+            &t("directory.failureTooLarge")
+        ));
     }
 }
 
@@ -965,7 +1062,12 @@ fn pinned_banner_thread_root_not_visible_and_viewer_remove_action(cx: &mut TestA
             "image.png",
             serde_json::json!({
                 "can_redact": true,
-                "actions": { "can_forward": false, "can_view_source": false }
+                "actions": {
+                    "can_copy": false,
+                    "can_forward": false,
+                    "can_permalink": false,
+                    "can_view_source": false
+                }
             }),
         );
         tx.unbounded_send(BridgeMsg::State(Arc::new(make_state(false))))
@@ -975,7 +1077,8 @@ fn pinned_banner_thread_root_not_visible_and_viewer_remove_action(cx: &mut TestA
 
         let store = cx.new(|cx| Store::new(bridge, msgs, cx));
         let media = cx.new(|_| MediaCache::new(store.clone()));
-        let timeline = cx.new(|cx| TimelineView::new(store.clone(), media.clone(), key.clone(), cx));
+        let timeline =
+            cx.new(|cx| TimelineView::new(store.clone(), media.clone(), key.clone(), cx));
         let (_root, vcx) = cx.add_window_view(|window, cx| {
             let viewer = cx.new(|cx| {
                 Viewer::new(
@@ -999,24 +1102,26 @@ fn pinned_banner_thread_root_not_visible_and_viewer_remove_action(cx: &mut TestA
         });
         settle(vcx);
 
+        let menu_btn = vcx
+            .debug_bounds("viewer-actions")
+            .expect("viewer actions menu should render when can_redact");
+        vcx.simulate_click(menu_btn.center(), Default::default());
+        settle(vcx);
+
         for lang in LOCALES {
             set_lang(lang);
-            settle(vcx);
-            let menu_btn = vcx
-                .debug_bounds("viewer-actions")
-                .expect("viewer actions menu should render when can_redact");
-            vcx.simulate_click(menu_btn.center(), Default::default());
             settle(vcx);
             let shown = painted(vcx);
             assert!(
                 contains_text(&shown, &t("timeline.removeMessage")),
                 "{lang}: missing timeline.removeMessage in viewer menu {shown:?}"
             );
-            // Close dropdown before switching locale.
-            vcx.update(|window, cx| window.press("escape", cx));
-            settle(vcx);
         }
         set_lang("en");
+        // Clicking the trigger again closes the menu.
+        vcx.simulate_click(menu_btn.center(), Default::default());
+        settle(vcx);
+        assert!(vcx.debug_bounds("viewer-actions-popover").is_none());
 
         // When locked (send_admitted == false) and can_view_source == false, menu is hidden.
         tx.unbounded_send(BridgeMsg::State(Arc::new(make_state(true))))

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
@@ -40,7 +41,7 @@ pub enum SearchEvent {
 }
 
 /// The catalogue label for which part of a message matched a search hit.
-pub fn match_field_label(field: SearchMatchField) -> SharedString {
+pub fn match_field_label(field: &SearchMatchField) -> SharedString {
     t(match field {
         SearchMatchField::MessageBody => "search.matchMessage",
         SearchMatchField::AttachmentFileName => "search.matchAttachmentFileName",
@@ -487,7 +488,7 @@ impl Render for SearchDialog {
                         .clone()
                         .unwrap_or_else(|| self.room_name(&result.room_id, cx));
                     let sender = self.sender_name(&result.room_id, &result.sender, cx);
-                    let match_label = match_field_label(result.match_field);
+                    let match_label = match_field_label(&result.match_field);
                     let snippet = if result.snippet_formulas.is_empty() {
                         let highlights: Vec<_> = result
                             .highlights
@@ -543,16 +544,18 @@ impl Render for SearchDialog {
                                                 .text_color(muted)
                                                 .child(format!("in {room}")),
                                         )
-                                        .child(
+                                        .child({
+                                            let meta = format!(
+                                                "{} · {}",
+                                                format::moment(result.timestamp_ms),
+                                                match_label
+                                            );
                                             div()
                                                 .flex_none()
                                                 .text_color(muted)
-                                                .child(format!(
-                                                    "{} · {}",
-                                                    format::moment(result.timestamp_ms),
-                                                    match_label
-                                                )),
-                                        ),
+                                                .child(meta.clone())
+                                                .test_text(meta)
+                                        }),
                                 )
                                 .child(
                                     div()

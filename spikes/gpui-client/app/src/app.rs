@@ -1,5 +1,6 @@
 //! The window: session screens, or sidebar + room + thread.
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
@@ -1801,7 +1802,8 @@ impl KoushiApp {
                         div()
                             .debug_selector(|| "thread-load-error".to_owned())
                             .text_center()
-                            .child(failure_text),
+                            .child(failure_text.clone())
+                            .test_text(failure_text),
                     )
                     .child(
                         Button::new("retry-thread")
@@ -1916,7 +1918,10 @@ pub fn pinned_messages_banner(room_id: String, count: usize, cx: &App) -> Option
         return None;
     }
     let theme = cx.theme();
-    let label = i18n::tf("timeline.pinnedMessagesCount", &[("count", &count.to_string())]);
+    let label = i18n::tf(
+        "timeline.pinnedMessagesCount",
+        &[("count", &count.to_string())],
+    );
     Some(
         h_flex()
             .id("pinned-messages-entry")
@@ -1944,7 +1949,7 @@ pub fn pinned_messages_banner(room_id: String, count: usize, cx: &App) -> Option
                     .size(px(13.))
                     .text_color(theme.muted_foreground),
             )
-            .child(label)
+            .child(div().child(label.clone()).test_text(label))
             .on_click(move |_, _, cx| {
                 crate::panels::open(
                     Panel::Pinned {

@@ -48,6 +48,7 @@ use koushi_gpui_bridge::{
     },
 };
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 
 pub use field::Format;
@@ -1767,6 +1768,7 @@ impl Render for Composer {
                             .child(text)
                     }))
                     .when(scheduled_persistence_failed, |this| {
+                        let warning = t("scheduled.persistenceFailed");
                         this.child(
                             div()
                                 .id("composer-scheduled-persistence-failed")
@@ -1778,7 +1780,8 @@ impl Render for Composer {
                                 .border_color(theme.border)
                                 .text_xs()
                                 .text_color(danger)
-                                .child(t("scheduled.persistenceFailed")),
+                                .child(warning.clone())
+                                .test_text(warning),
                         )
                     })
                     .children(backup_actions)

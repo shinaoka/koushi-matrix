@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
@@ -1140,7 +1141,8 @@ impl Render for TimelineView {
                                         .bg(theme.background)
                                         .text_xs()
                                         .text_color(theme.foreground)
-                                        .child(text),
+                                        .child(text.clone())
+                                        .test_text(text),
                                 )
                             }),
                     )

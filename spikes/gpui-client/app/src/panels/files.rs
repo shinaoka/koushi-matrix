@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
@@ -300,7 +301,14 @@ impl FilesPanel {
                         .truncate()
                         .child(item.filename.clone()),
                 )
-                .child(div().text_xs().text_color(muted).truncate().child(meta)),
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .truncate()
+                        .child(meta.clone())
+                        .test_text(meta),
+                ),
         )
         .child(
             Button::new(SharedString::from(format!("file-save-{}", item.event_id)))

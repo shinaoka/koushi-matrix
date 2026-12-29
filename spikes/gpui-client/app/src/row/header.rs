@@ -2,6 +2,7 @@
 //! `MessageMeta` puts beside them.
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{ActiveTheme as _, h_flex, tooltip::Tooltip},
     prelude::FluentBuilder as _,
     *,
@@ -21,7 +22,7 @@ enum Tone {
 }
 
 /// `.message-edited` and `.message-send-state`: a small outlined pill.
-fn pill(label: SharedString, tone: Tone, cx: &App) -> Div {
+fn pill(label: SharedString, tone: Tone, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let (border, text, back) = match tone {
         Tone::Quiet => (theme.border, theme.muted_foreground, theme.background),
@@ -47,7 +48,8 @@ fn pill(label: SharedString, tone: Tone, cx: &App) -> Div {
         .text_size(px(11.))
         .line_height(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(label)
+        .child(label.clone())
+        .test_text(label)
 }
 
 /// Catalogue label for a sender's presence state.
@@ -219,9 +221,16 @@ pub(crate) fn render(
             })
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
     });
-    let can_write = env.store.read(cx).state().conversation_access().send_admitted;
+    let can_write = env
+        .store
+        .read(cx)
+        .state()
+        .conversation_access()
+        .send_admitted;
     let state = match &item.send_state {
-        Some(TimelineSendState::Sending) if !can_write => Some(("timeline.sendWaiting", Tone::Quiet)),
+        Some(TimelineSendState::Sending) if !can_write => {
+            Some(("timeline.sendWaiting", Tone::Quiet))
+        }
         Some(TimelineSendState::Sending) => Some(("timeline.sending", Tone::Quiet)),
         Some(TimelineSendState::NotSent { .. }) => Some(("timeline.notSent", Tone::Danger)),
         Some(TimelineSendState::Cancelled) => Some(("timeline.cancelledSend", Tone::Quiet)),
