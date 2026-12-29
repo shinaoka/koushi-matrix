@@ -26,6 +26,10 @@ use std::{
     task::Poll,
 };
 
+use koushi_diagnostics::{
+    HistoryMetric, HistoryOrigin, increment_history_metric, process_cpu_nanos,
+    record_history_metric,
+};
 use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     event_cache::RoomEventCache,
@@ -68,7 +72,50 @@ pub async fn index_room_events_now(
     room_id: &str,
     events: Vec<TimelineEvent>,
 ) -> Result<(), MatrixSearchError> {
-    index_room_events_fast(session, room_id, events).await
+    index_room_events_now_for_origin(session, room_id, events, HistoryOrigin::Crawler).await
+}
+
+/// Index events with an explicit history origin for shared instrumentation.
+pub async fn index_room_events_now_for_origin(
+    session: &MatrixClientSession,
+    room_id: &str,
+    events: Vec<TimelineEvent>,
+    origin: HistoryOrigin,
+) -> Result<(), MatrixSearchError> {
+    index_room_events_fast(session, room_id, events, origin).await
+}
+
+fn micros(duration: std::time::Duration) -> u64 {
+    duration.as_micros().min(u128::from(u64::MAX)) as u64
+}
+
+async fn lock_index(
+    index: &SearchIndex,
+    origin: HistoryOrigin,
+    metric: HistoryMetric,
+) -> SearchIndexGuard<'_> {
+    let started = std::time::Instant::now();
+    let guard = index.lock().await;
+    record_history_metric(origin, metric, micros(started.elapsed()));
+    guard
+}
+
+async fn membership_blocking<T>(
+    origin: HistoryOrigin,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, tokio::task::JoinError>
+where
+    T: Send + 'static,
+{
+    let started = std::time::Instant::now();
+    let result = tokio::task::spawn_blocking(job).await;
+    record_history_metric(
+        origin,
+        HistoryMetric::ElapsedMicros,
+        micros(started.elapsed()),
+    );
+    increment_history_metric(origin, HistoryMetric::StatementWork);
+    result
 }
 
 /// Production crawler write path using narrow authenticated local membership
@@ -79,6 +126,7 @@ async fn index_room_events_fast(
     session: &MatrixClientSession,
     room_id: &str,
     events: Vec<TimelineEvent>,
+    origin: HistoryOrigin,
 ) -> Result<(), MatrixSearchError> {
     if events.is_empty() {
         return Ok(());
@@ -166,7 +214,10 @@ async fn index_room_events_fast(
     // Phase 1: optimistic narrow lookup before acquiring the writer lock,
     // accepted only if `meta.json` is byte-for-byte unchanged once locked.
     let (mut guard, missing) = if roots.is_empty() {
-        (index.lock().await, Some(events.clone()))
+        (
+            lock_index(index, origin, HistoryMetric::WriterCommitWaitMicros).await,
+            Some(events.clone()),
+        )
     } else if let (Some(room_dir), Some(record)) = (room_dir.as_ref(), record.as_ref()) {
         match read_record(record) {
             Ok(None) => {
@@ -179,7 +230,7 @@ async fn index_room_events_fast(
                     &HashSet::new(),
                 )
                 .await?;
-                let guard = index.lock().await;
+                let guard = lock_index(index, origin, HistoryMetric::WriterCommitWaitMicros).await;
                 let unchanged = read_record(record).ok() == Some(None);
                 if unchanged {
                     session
@@ -197,7 +248,7 @@ async fn index_room_events_fast(
                 let key = session.search_index_key().cloned();
                 let roots_owned = roots.clone();
                 let before_for_task = before_bytes.clone();
-                let optimistic = tokio::task::spawn_blocking(move || {
+                let optimistic = membership_blocking(origin, move || {
                     membership::lookup_optimistic(
                         &runtime,
                         &room_dir_owned,
@@ -214,7 +265,8 @@ async fn index_room_events_fast(
                         let computed =
                             unindexed_events(&room, &room_cache, &redaction_rules, &events, &held)
                                 .await?;
-                        let guard = index.lock().await;
+                        let guard =
+                            lock_index(index, origin, HistoryMetric::WriterCommitWaitMicros).await;
                         let unchanged =
                             read_record(record).ok().as_ref() == Some(&Some(before_bytes));
                         if unchanged {
@@ -226,13 +278,22 @@ async fn index_room_events_fast(
                             (guard, None)
                         }
                     }
-                    membership::OptimisticLookupResult::NeedsSync => (index.lock().await, None),
+                    membership::OptimisticLookupResult::NeedsSync => (
+                        lock_index(index, origin, HistoryMetric::WriterCommitWaitMicros).await,
+                        None,
+                    ),
                 }
             }
-            Err(_) => (index.lock().await, None),
+            Err(_) => (
+                lock_index(index, origin, HistoryMetric::WriterCommitWaitMicros).await,
+                None,
+            ),
         }
     } else {
-        (index.lock().await, None)
+        (
+            lock_index(index, origin, HistoryMetric::WriterCommitWaitMicros).await,
+            None,
+        )
     };
 
     // Phase 2: locked resolution when optimistic lookup was missing, stale, or
@@ -259,7 +320,7 @@ async fn index_room_events_fast(
                         let room_id_str = room_id.to_string();
                         let key = session.search_index_key().cloned();
                         let roots_owned = roots.clone();
-                        let locked = tokio::task::spawn_blocking(move || {
+                        let locked = membership_blocking(origin, move || {
                             membership::sync_and_lookup_locked(
                                 &runtime,
                                 &room_dir_owned,
@@ -299,7 +360,7 @@ async fn index_room_events_fast(
                     // falling back; `search_then_lock` releases it immediately anyway.
                     drop(guard);
                     fallback_diag_before = Some(index.diagnostics().await);
-                    guard = index.lock().await;
+                    guard = lock_index(index, origin, HistoryMetric::WriterCommitWaitMicros).await;
                     let held;
                     (guard, held) = search_then_lock(index, guard, record.as_deref(), || {
                         held_documents_fallback(session, &room, query)
@@ -344,10 +405,31 @@ async fn index_room_events_fast(
         .await);
     }
     let written_count = events.len() as u64;
-    guard
+    let commit_bytes = events
+        .iter()
+        .map(|event| event.kind.raw().json().get().len() as u64)
+        .sum::<u64>();
+    let commit_started = std::time::Instant::now();
+    let commit_cpu_started = process_cpu_nanos();
+    let commit_result = guard
         .bulk_handle_timeline_event(events.into_iter(), &room_cache, &room_id, &redaction_rules)
-        .await
-        .map_err(|error| matrix_search_error_from_index(&error))?;
+        .await;
+    record_history_metric(
+        origin,
+        HistoryMetric::WriterCommitElapsedMicros,
+        micros(commit_started.elapsed()),
+    );
+    record_history_metric(
+        origin,
+        HistoryMetric::WriterCommitCpuMicros,
+        process_cpu_nanos()
+            .saturating_sub(commit_cpu_started)
+            .saturating_div(1_000),
+    );
+    commit_result.map_err(|error| matrix_search_error_from_index(&error))?;
+    record_history_metric(origin, HistoryMetric::WriterCommitBatches, 1);
+    record_history_metric(origin, HistoryMetric::WriterCommitEvents, written_count);
+    record_history_metric(origin, HistoryMetric::WriterCommitBytes, commit_bytes);
     session
         .search_membership()
         .record_effective_write(session.diagnostic_counters(), written_count);
@@ -362,7 +444,7 @@ async fn index_room_events_fast(
         let runtime = session.search_membership_arc();
         let room_id_str = room_id.to_string();
         let key = session.search_index_key().cloned();
-        if let Ok(Some(stats)) = tokio::task::spawn_blocking(move || {
+        if let Ok(Some(stats)) = membership_blocking(origin, move || {
             membership::sync_after_commit_locked(
                 &runtime,
                 &room_dir,

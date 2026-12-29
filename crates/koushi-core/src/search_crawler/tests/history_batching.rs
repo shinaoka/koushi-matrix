@@ -2459,9 +2459,15 @@ async fn resume_cursor_anchor_must_lie_in_the_named_chunk() {
     let room_id = room_id!("!anchor-chunk:example.invalid");
     let (_server, _client, session, _index_dir, _sdk_dir, _cache_dir) =
         setup_persisted_room(room_id, 600, "anchorcheck payload").await;
-    let page = koushi_sdk::persisted_room_event_page(&session, room_id.as_str(), None, 100)
-        .await
-        .unwrap();
+    let page = koushi_sdk::persisted_room_event_page(
+        &session,
+        room_id.as_str(),
+        None,
+        100,
+        koushi_diagnostics::HistoryOrigin::Crawler,
+    )
+    .await
+    .unwrap();
     let cursor = page.next.expect("older chunks remain");
     let anchor = page.events.last().unwrap().event_id().unwrap().to_string();
     let validate = |anchor: String| {
@@ -4090,10 +4096,16 @@ async fn duplicate_delivery_after_receipt_eviction_commits_nothing() {
     let room_id = room_id!("!evicted-receipt:example.invalid");
     let (server, client, session, index_dir, _sdk_dir, _cache_dir) =
         setup_persisted_room(room_id, 300, "evictionword").await;
-    let events = koushi_sdk::persisted_room_event_page(&session, room_id.as_str(), None, 300)
-        .await
-        .unwrap()
-        .events;
+    let events = koushi_sdk::persisted_room_event_page(
+        &session,
+        room_id.as_str(),
+        None,
+        300,
+        koushi_diagnostics::HistoryOrigin::Crawler,
+    )
+    .await
+    .unwrap()
+    .events;
     assert_eq!(events.len(), 300);
     let duplicate = EventFactory::new()
         .room(room_id)
@@ -4425,10 +4437,16 @@ async fn replay_overtaken_by_other_commits_writes_only_the_missing_documents() {
     };
     let (_server, client, session, index_dir, _sdk_dir, _cache_dir) =
         setup_persisted_room_in(room_id, 300, "contendedword", store).await;
-    let mut events = koushi_sdk::persisted_room_event_page(&session, room_id.as_str(), None, 300)
-        .await
-        .unwrap()
-        .events;
+    let mut events = koushi_sdk::persisted_room_event_page(
+        &session,
+        room_id.as_str(),
+        None,
+        300,
+        koushi_diagnostics::HistoryOrigin::Crawler,
+    )
+    .await
+    .unwrap()
+    .events;
     assert_eq!(events.len(), 300);
     koushi_sdk::index_room_events_now(&session, room_id.as_str(), events.clone())
         .await

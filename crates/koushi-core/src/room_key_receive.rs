@@ -168,6 +168,10 @@ pub fn record_room_key_receive_summary(
 /// Record a bounded local late-decryption retry outcome.
 pub fn record_late_decryption_retry(session_ids: usize, requested: bool) {
     koushi_diagnostics::increment_counter("late_decryption_explicit_retries");
+    koushi_diagnostics::increment_history_metric(
+        koushi_diagnostics::HistoryOrigin::LateDecryption,
+        koushi_diagnostics::HistoryMetric::LateDecryptionRetryRequests,
+    );
     record(
         DiagnosticEvent::new(DiagnosticLevel::Info, "core.room_key_receive", "retry")
             .field(DiagnosticField::count("session_ids", session_ids as u64))
@@ -277,7 +281,15 @@ mod tests {
     fn retry_outcome_record_is_closed() {
         let _diagnostic_lock = koushi_diagnostics::test_support::lock();
         reset_late_decryption_counters();
+        let retry_metric = || {
+            koushi_diagnostics::history_metric_value(
+                koushi_diagnostics::HistoryOrigin::LateDecryption,
+                koushi_diagnostics::HistoryMetric::LateDecryptionRetryRequests,
+            )
+        };
+        let before = retry_metric();
         record_late_decryption_retry(2, true);
+        assert!(retry_metric() > before);
         let snapshot = snapshot();
         let retry = snapshot
             .records

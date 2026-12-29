@@ -216,15 +216,16 @@ pub use retention::{
 
 pub use search::{
     MatrixLiteralCandidate, MatrixLiteralSearchPager, MatrixPersistedEventCursor,
-    MatrixPersistedEventPage, MatrixPersistedEventPageOutcome, MatrixPersistedEventReadDiagnostics,
-    MatrixPersistedGapPosition, MatrixResolvedMessage, MatrixSearchCandidate, MatrixSearchCursor,
-    MatrixSearchError, MatrixSearchIndexKey, MatrixSearchIndexStoreConfig,
-    MatrixSearchMembershipDiagnostics, MatrixSearchScope, cached_invalid_replacement_ids,
-    cached_redacted_event_ids, index_room_events_now, live_search_batch_delay, merge_room_index,
-    persisted_event_read_diagnostics, persisted_room_event_page,
-    persisted_room_event_page_validated, resolve_cached_message, search_message_candidates,
-    search_message_candidates_blocking, search_message_candidates_scoped,
-    validate_persisted_room_cursor,
+    MatrixPersistedEventPage, MatrixPersistedEventPageDiagnostics, MatrixPersistedEventPageOutcome,
+    MatrixPersistedEventReadDiagnostics, MatrixPersistedGapPosition, MatrixResolvedMessage,
+    MatrixSearchCandidate, MatrixSearchCursor, MatrixSearchError, MatrixSearchIndexKey,
+    MatrixSearchIndexStoreConfig, MatrixSearchMembershipDiagnostics, MatrixSearchScope,
+    cached_invalid_replacement_ids, cached_redacted_event_ids, index_room_events_now,
+    index_room_events_now_for_origin, live_search_batch_delay, merge_room_index,
+    merge_room_index_for_origin, persisted_event_read_diagnostics, persisted_read_sample,
+    persisted_room_event_page, persisted_room_event_page_validated, record_persisted_read_delta,
+    resolve_cached_message, search_message_candidates, search_message_candidates_blocking,
+    search_message_candidates_scoped, validate_persisted_room_cursor,
 };
 
 pub use sync::{

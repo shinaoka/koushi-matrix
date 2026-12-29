@@ -25,11 +25,14 @@
 //! Media file bytes are never fetched; only MXC URIs, filenames, captions and
 //! metadata are indexed. This keeps the crawler a text-only backfill worker.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel, record};
+use koushi_diagnostics::{
+    DiagnosticEvent, DiagnosticField, DiagnosticLevel, HistoryMetric, HistoryOrigin,
+    increment_history_metric, record,
+};
 use koushi_search::{AttachmentDocument, SensitiveString};
 use koushi_state::{
     AttachmentKind, SearchCrawlerFailureKind, SearchCrawlerSettings, SearchCrawlerSpeed,
@@ -136,6 +139,8 @@ pub(crate) struct HistoryCrawlCheckpoint {
     pub settings: SearchCrawlerSettings,
     pub settings_generation: u64,
     pub manual: bool,
+    /// Origin attributed to this crawl's shared persisted reads and index work.
+    pub read_origin: HistoryOrigin,
     /// True until the crawl's first page has run.
     pub first_page: bool,
     /// Catch-up crawl of a completed room (#996): the latest event id recorded
@@ -226,6 +231,7 @@ impl HistoryCrawlCheckpoint {
             settings,
             settings_generation,
             manual,
+            read_origin: HistoryOrigin::Crawler,
             first_page: true,
             catch_up_after: None,
             latest_event_id_at_start: None,
@@ -375,6 +381,83 @@ fn reset_invalidated_persisted_cursor(checkpoint: &mut HistoryCrawlCheckpoint) {
     checkpoint.gap_position = None;
 }
 
+const RECENT_CURSOR_READS: usize = 64;
+
+pub(crate) type CursorReadKey = (u64, u64, u64);
+
+static RECENT_CURSOR_READS_LEDGER: std::sync::OnceLock<std::sync::Mutex<VecDeque<CursorReadKey>>> =
+    std::sync::OnceLock::new();
+
+fn hash_optional(value: Option<&str>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn cursor_read_key(
+    room_id: &str,
+    cursor: Option<koushi_sdk::MatrixPersistedEventCursor>,
+    anchor: Option<&str>,
+) -> CursorReadKey {
+    let room = hash_optional(Some(room_id));
+    let cursor_id = cursor
+        .map(|cursor| hash_optional(Some(&cursor.as_stable_id())))
+        .unwrap_or(u64::MAX);
+    (room, cursor_id, hash_optional(anchor))
+}
+
+/// Record one cursor read in `recent`, returning whether it repeated a key
+/// still in the bounded ring.
+fn note_crawler_cursor_read_in(
+    recent: &mut VecDeque<CursorReadKey>,
+    room_id: &str,
+    cursor: Option<koushi_sdk::MatrixPersistedEventCursor>,
+    anchor: Option<&str>,
+) -> bool {
+    let key = cursor_read_key(room_id, cursor, anchor);
+    if recent.contains(&key) {
+        return true;
+    }
+    if recent.len() >= RECENT_CURSOR_READS {
+        recent.pop_front();
+    }
+    recent.push_back(key);
+    false
+}
+
+fn note_crawler_cursor_read(
+    room_id: &str,
+    cursor: Option<koushi_sdk::MatrixPersistedEventCursor>,
+    anchor: Option<&str>,
+) {
+    let ledger = RECENT_CURSOR_READS_LEDGER.get_or_init(|| std::sync::Mutex::new(VecDeque::new()));
+    let mut recent = ledger.lock().unwrap_or_else(|poison| poison.into_inner());
+    if note_crawler_cursor_read_in(&mut recent, room_id, cursor, anchor) {
+        increment_history_metric(
+            HistoryOrigin::Crawler,
+            HistoryMetric::CrawlerRepeatedCursorReads,
+        );
+    }
+}
+
+/// Deterministic repeat-detection entry point over a local ring and ledger.
+#[cfg(test)]
+pub(crate) fn note_crawler_cursor_read_in_for_test(
+    recent: &mut VecDeque<CursorReadKey>,
+    ledger: &koushi_diagnostics::HistoryCounterLedger,
+    room_id: &str,
+    cursor: Option<koushi_sdk::MatrixPersistedEventCursor>,
+    anchor: Option<&str>,
+) {
+    if note_crawler_cursor_read_in(recent, room_id, cursor, anchor) {
+        ledger.increment(
+            HistoryOrigin::Crawler,
+            HistoryMetric::CrawlerRepeatedCursorReads,
+        );
+    }
+}
+
 fn trace_crawler_page(
     level: DiagnosticLevel,
     outcome: &'static str,
@@ -420,6 +503,7 @@ async fn run_history_crawl_page(
             work_permit: None,
         };
     }
+    increment_history_metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerAttempts);
 
     let parsed_room_id = match checkpoint.room_id.parse::<matrix_sdk::ruma::OwnedRoomId>() {
         Ok(id) => id,
@@ -457,6 +541,10 @@ async fn run_history_crawl_page(
         && (checkpoint.persisted_cursor.is_none()
             || checkpoint.persisted_cursor_anchor_event_id.is_none())
     {
+        increment_history_metric(
+            HistoryOrigin::Crawler,
+            HistoryMetric::CrawlerResumeUnvalidatedResets,
+        );
         reset_invalidated_persisted_cursor(&mut checkpoint);
         return HistoryCrawlPageResult::Success {
             checkpoint,
@@ -537,6 +625,7 @@ async fn run_history_crawl_page(
             // uncommitted pages advance progress or hold the permit across a
             // Tantivy commit.
             _ = work_permit.cancelled() => {
+                increment_history_metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerRetries);
                 startup_trace::trace_crawler_preempted();
                 return HistoryCrawlPageResult::Preempted {
                     checkpoint: committed_checkpoint,
@@ -553,11 +642,25 @@ async fn run_history_crawl_page(
                         .room(room.room_id())
                         .await
                         .map_err(|_| ())?;
-                    let outcome = event_cache
+                    let gap_started = std::time::Instant::now();
+                    let gap_before = koushi_sdk::persisted_read_sample(&session).await;
+                    let gap_result = event_cache
                         .pagination()
                         .run_backwards_once(batch_size as u16)
-                        .await
-                        .map_err(|_| ())?;
+                        .await;
+                    let gap_after = koushi_sdk::persisted_read_sample(&session).await;
+                    let gap_events = gap_result
+                        .as_ref()
+                        .map(|outcome| outcome.events.len() as u64)
+                        .unwrap_or(0);
+                    koushi_sdk::record_persisted_read_delta(
+                        HistoryOrigin::GapRepair,
+                        gap_before,
+                        gap_after,
+                        gap_started.elapsed(),
+                        gap_events,
+                    );
+                    let outcome = gap_result.map_err(|_| ())?;
                     gap_fetch = Some(GapFetch {
                         empty: outcome.events.is_empty(),
                         reached_start: outcome.reached_start,
@@ -565,6 +668,11 @@ async fn run_history_crawl_page(
                 }
                 // Re-validate the cursor against its anchor under the exact
                 // same store lock that reads the page (#2688).
+                note_crawler_cursor_read(
+                    &checkpoint.room_id,
+                    persisted_cursor,
+                    persisted_anchor.as_deref(),
+                );
                 let validated_cursor = match (persisted_cursor, persisted_anchor.as_deref()) {
                     (Some(cursor), Some(anchor)) => Some((cursor, anchor)),
                     (Some(_), None) => {
@@ -578,6 +686,7 @@ async fn run_history_crawl_page(
                     validated_cursor,
                     expected_tail.as_deref(),
                     batch_size as usize,
+                    checkpoint.read_origin,
                 )
                 .await
                 .map_err(|_| ())?;
@@ -608,6 +717,10 @@ async fn run_history_crawl_page(
                 page
             }
             Ok(CrawlPageOutcome::TailAdvanced { newest_event_id }) => {
+                increment_history_metric(
+                    HistoryOrigin::Crawler,
+                    HistoryMetric::CrawlerTailAdvanced,
+                );
                 // Newer events or a sync gap arrived above the committed
                 // cursor/tail (e.g. while stopped). Catch up from the current
                 // tail down to the prior tail boundary — repairing any sync gap
@@ -665,6 +778,10 @@ async fn run_history_crawl_page(
                 };
             }
             Ok(CrawlPageOutcome::CursorInvalidated) => {
+                increment_history_metric(
+                    HistoryOrigin::Crawler,
+                    HistoryMetric::CrawlerCursorInvalidations,
+                );
                 // Do not commit a partial pre-reset batch and do not record
                 // `backfill_complete`: reset to a fresh scan from newest.
                 reset_invalidated_persisted_cursor(&mut checkpoint);
@@ -684,6 +801,7 @@ async fn run_history_crawl_page(
                 };
             }
             Err(_) => {
+                increment_history_metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerRetries);
                 trace_crawler_page(
                     DiagnosticLevel::Warn,
                     "failed",
@@ -916,6 +1034,11 @@ async fn run_history_crawl_page(
                 || (fetch.empty && checkpoint.gap_position == committed_checkpoint.gap_position)
         })
     {
+        increment_history_metric(
+            HistoryOrigin::Crawler,
+            HistoryMetric::CrawlerEmptyPageFailures,
+        );
+        increment_history_metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerRetries);
         trace_crawler_page(
             DiagnosticLevel::Warn,
             "empty_page",
@@ -943,7 +1066,15 @@ async fn run_history_crawl_page(
     // batch. The SDK's own indexing runs in a background subscriber that can
     // lag or drop failures, so advancing without this acknowledgement can lose
     // history for search permanently.
-    if let Err(error) = index_page_events(&session, &checkpoint.room_id, index_events, limits).await
+    let crawl_had_index_events = !index_events.is_empty();
+    if let Err(error) = index_page_events(
+        &session,
+        &checkpoint.room_id,
+        index_events,
+        limits,
+        checkpoint.read_origin,
+    )
+    .await
     {
         if matches!(error, koushi_sdk::MatrixSearchError::IndexingDisabled) {
             // Disabled after the read: the history is not in the index, so the
@@ -965,14 +1096,21 @@ async fn run_history_crawl_page(
             kind: map_search_error(error),
         };
     }
+    if crawl_had_index_events {
+        increment_history_metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerCommits);
+    }
     // The room's history is indexed: leave one segment for searches to open
     // (#2645). A catch-up only added a few events, and rewriting the room for
     // them would cost more than it saves.
     if completed
         && catch_up_after.is_none()
-        && koushi_sdk::merge_room_index(&session, &checkpoint.room_id)
-            .await
-            .is_err()
+        && koushi_sdk::merge_room_index_for_origin(
+            &session,
+            &checkpoint.room_id,
+            checkpoint.read_origin,
+        )
+        .await
+        .is_err()
     {
         // The events are committed and searchable all the same.
         trace_crawler_page(
@@ -1045,6 +1183,7 @@ async fn index_page_events(
     room_id: &str,
     events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
     limits: HistoryCommitLimits,
+    origin: HistoryOrigin,
 ) -> Result<(), koushi_sdk::MatrixSearchError> {
     if events.is_empty() {
         return Ok(());
@@ -1062,14 +1201,15 @@ async fn index_page_events(
         {
             let to_commit = std::mem::take(&mut batch);
             batch_bytes = 0;
-            koushi_sdk::index_room_events_now(session, room_id, to_commit).await?;
+            koushi_sdk::index_room_events_now_for_origin(session, room_id, to_commit, origin)
+                .await?;
         }
         batch_bytes = batch_bytes.saturating_add(event_bytes);
         batch.push(event);
     }
 
     if !batch.is_empty() {
-        koushi_sdk::index_room_events_now(session, room_id, batch).await?;
+        koushi_sdk::index_room_events_now_for_origin(session, room_id, batch, origin).await?;
     }
     Ok(())
 }

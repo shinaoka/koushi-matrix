@@ -154,7 +154,18 @@ impl SearchActor {
         self.apply_index_message(message)
     }
 
-    pub(super) async fn handle_index(&mut self, mut message: SearchIndexMessage) {
+    #[cfg(test)]
+    pub(super) async fn handle_index(&mut self, message: SearchIndexMessage) {
+        self.handle_index_for_origin(message, HistoryOrigin::LiveIndexing)
+            .await;
+    }
+
+    pub(super) async fn handle_index_for_origin(
+        &mut self,
+        mut message: SearchIndexMessage,
+        origin: HistoryOrigin,
+    ) {
+        record_history_metric(origin, HistoryMetric::EventCacheRows, 1);
         message.drop_text();
         if message_room_is_disabled(&message, &self.disabled_indexing_rooms) {
             return;

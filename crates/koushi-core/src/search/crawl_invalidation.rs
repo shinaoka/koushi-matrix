@@ -969,7 +969,9 @@ async fn interrupted_reread_resumes_after_its_committed_batch() {
     );
     actor.handle_rooms_available_for_test(notice()).await;
     actor.crawl_delay_elapsed = false;
-    actor.mark_room_needs_reread(RESTART_ROOM).await;
+    actor
+        .mark_room_needs_reread(RESTART_ROOM, HistoryOrigin::Crawler)
+        .await;
     let mut checkpoint = actor
         .pop_crawl_checkpoint_for_test()
         .expect("queued reread");
