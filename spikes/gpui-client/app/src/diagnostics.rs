@@ -213,7 +213,7 @@ impl Render for Diagnostics {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .when_some(status_text, |this, text| {
-                        this.child(text.clone()).test_text(text)
+                        this.child(div().child(text.clone()).test_text(text))
                     }),
             )
             .child(

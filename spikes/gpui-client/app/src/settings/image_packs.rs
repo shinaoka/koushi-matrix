@@ -216,10 +216,9 @@ impl ImagePacksSection {
             return Some(ImagePackScope::Account);
         }
         let state_key = self.state_key.read(cx).value().trim().to_owned();
-        self.room.clone().map(|room_id| ImagePackScope::Room {
-            room_id,
-            state_key,
-        })
+        self.room
+            .clone()
+            .map(|room_id| ImagePackScope::Room { room_id, state_key })
     }
 
     fn packs(&self, cx: &App) -> Vec<ImagePack> {

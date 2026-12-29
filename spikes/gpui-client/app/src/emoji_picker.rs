@@ -336,8 +336,9 @@ struct EmojiPickerState {
     draft_size: Option<(f32, f32)>,
     /// Last saved size seen from Core; a change clears `draft_size`.
     last_saved_size: Option<[u16; 2]>,
-    /// Active pointer resize drag: start pointer position and start preferred size.
-    resizing: Option<(Point<Pixels>, (f32, f32))>,
+    /// Active pointer resize drag: start pointer position, start preferred size,
+    /// and whether the pointer moved during the drag.
+    resizing: Option<(Point<Pixels>, (f32, f32), bool)>,
     /// In-flight `UpdateSettings` request saving `emoji_picker_size`.
     size_save_request: Option<RequestId>,
     /// Set when the last picker size save failed; cleared on the next resize.
@@ -359,7 +360,13 @@ impl EmojiPickerState {
             }
         });
         let store_sub = cx.observe(&store, |this, store, cx| {
-            let saved = store.read(cx).state().settings.values.window.emoji_picker_size;
+            let saved = store
+                .read(cx)
+                .state()
+                .settings
+                .values
+                .window
+                .emoji_picker_size;
             if saved != this.last_saved_size {
                 this.last_saved_size = saved;
                 if this.resizing.is_none() {
@@ -383,7 +390,13 @@ impl EmojiPickerState {
                 cx.drop_image(image, None);
             }
         });
-        let last_saved_size = store.read(cx).state().settings.values.window.emoji_picker_size;
+        let last_saved_size = store
+            .read(cx)
+            .state()
+            .settings
+            .values
+            .window
+            .emoji_picker_size;
         let mut this = Self {
             store,
             input,
@@ -771,12 +784,12 @@ impl Render for EmojiPickerState {
             .gap_2()
             .p_2()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                let Some((origin, (start_w, start_h))) = this.resizing else {
+                let Some((origin, (start_w, start_h), moved)) = this.resizing else {
                     return;
                 };
                 if event.pressed_button != Some(MouseButton::Left) {
                     this.resizing = None;
-                    if let Some((w, h)) = this.draft_size {
+                    if moved && let Some((w, h)) = this.draft_size {
                         this.save_size(w, h, cx);
                     }
                     return;
@@ -785,13 +798,15 @@ impl Render for EmojiPickerState {
                     .clamp(DEFAULT_WIDTH, MAX_WIDTH);
                 let next_h = (start_h + f32::from(event.position.y - origin.y))
                     .clamp(MIN_HEIGHT, MAX_HEIGHT);
+                this.resizing = Some((origin, (start_w, start_h), true));
                 this.draft_size = Some((next_w, next_h));
                 cx.notify();
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.resizing.take().is_some()
+                    if let Some((_, _, moved)) = this.resizing.take()
+                        && moved
                         && let Some((w, h)) = this.draft_size
                     {
                         this.save_size(w, h, cx);
@@ -855,11 +870,7 @@ impl Render for EmojiPickerState {
                                 .tooltip(move |window, cx| {
                                     Tooltip::new(label.clone()).build(window, cx)
                                 })
-                                .child(
-                                    Icon::empty()
-                                        .path("icons/chevrons-down-up.svg")
-                                        .size_3p5(),
-                                ),
+                                .child(Icon::empty().path("icons/chevrons-down-up.svg").size_3p5()),
                         )
                     }),
             )
@@ -921,9 +932,7 @@ impl Render for EmojiPickerState {
                     .cursor(CursorStyle::ResizeUpLeftDownRight)
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(resize_label.clone()).build(window, cx)
-                    })
+                    .tooltip(move |window, cx| Tooltip::new(resize_label.clone()).build(window, cx))
                     .child("⋰")
                     .on_mouse_down(
                         MouseButton::Left,
@@ -931,7 +940,7 @@ impl Render for EmojiPickerState {
                             cx.stop_propagation();
                             window.focus(&this.resize_focus, cx);
                             let start = this.preferred_size(cx);
-                            this.resizing = Some((event.position, start));
+                            this.resizing = Some((event.position, start, false));
                             this.draft_size = Some(start);
                             cx.notify();
                         }),

@@ -1842,7 +1842,7 @@ impl KoushiApp {
     }
 
     /// In-progress notice while Core opens an event navigation target (#1146, #1848).
-    fn navigation_opening(&self, state: &AppState, cx: &mut Context<Self>) -> Option<Div> {
+    fn navigation_opening(&self, state: &AppState, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !matches!(
             state.navigation.event_navigation,
             EventNavigationState::Opening { .. }
@@ -1884,7 +1884,8 @@ impl KoushiApp {
                                 CoreCommand::App(AppCommand::CloseFocusedContext { request_id })
                             });
                         })),
-                ),
+                )
+                .into_any_element(),
         )
     }
 
