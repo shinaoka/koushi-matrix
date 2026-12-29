@@ -524,7 +524,16 @@ fn failed(n: u32, reason: &str) -> TimelineItem {
 
 #[gpui_kit::test]
 fn a_failed_message_offers_retry_and_remove_when_retrying_can_help(cx: &mut TestAppContext) {
-    let (_room, vcx) = open(cx, "failed", vec![failed(1, "recoverable")]);
+    let mut state = AppState::default();
+    state.session =
+        koushi_gpui_bridge::state::SessionState::Ready(koushi_gpui_bridge::state::SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: "@me:example.invalid".into(),
+            device_id: "DEVICE".into(),
+            authentication_method: koushi_gpui_bridge::state::SessionAuthenticationMethod::Unknown,
+        });
+    state.secure_backup_gate = koushi_gpui_bridge::state::SecureBackupGateState::Ready;
+    let (_room, vcx) = open_as(cx, "failed", state, vec![failed(1, "recoverable")]);
     assert!(vcx.debug_bounds("send-retry").is_some());
     assert!(vcx.debug_bounds("send-remove").is_some());
     // Both only ask Core; neither may touch the row itself.

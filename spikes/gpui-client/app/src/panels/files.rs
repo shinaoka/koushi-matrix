@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
@@ -189,6 +190,11 @@ impl FilesPanel {
                 .unwrap_or_else(|| item.sender.clone()),
             item.size.map(crate::format::size).unwrap_or_default(),
             crate::format::moment(item.timestamp_ms).to_string(),
+            if item.encrypted {
+                t("mediaGallery.encrypted").to_string()
+            } else {
+                String::new()
+            },
         ]
         .into_iter()
         .filter(|part| !part.is_empty())
@@ -218,11 +224,13 @@ impl FilesPanel {
                     encrypted: item.encrypted,
                 }
             });
-        let (media, save_room, save_event, name) = (
+        let (media, save_room, save_event, name, save_is_image, save_timestamp_ms) = (
             self.media.clone(),
             item.room_id.clone(),
             item.event_id.clone(),
             item.filename.clone(),
+            matches!(item.kind, AttachmentKind::Image | AttachmentKind::Sticker),
+            Some(item.timestamp_ms),
         );
         list_row(
             SharedString::from(format!("file-{}", item.event_id)),
@@ -293,7 +301,14 @@ impl FilesPanel {
                         .truncate()
                         .child(item.filename.clone()),
                 )
-                .child(div().text_xs().text_color(muted).truncate().child(meta)),
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .truncate()
+                        .child(meta.clone())
+                        .test_text(meta),
+                ),
         )
         .child(
             Button::new(SharedString::from(format!("file-save-{}", item.event_id)))
@@ -314,7 +329,14 @@ impl FilesPanel {
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     media.update(cx, |media, cx| {
-                        media.save(&save_room, &save_event, &name, cx)
+                        media.save_with_meta(
+                            &save_room,
+                            &save_event,
+                            &name,
+                            save_is_image,
+                            save_timestamp_ms,
+                            cx,
+                        )
                     })
                 }),
         )

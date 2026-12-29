@@ -7,7 +7,7 @@ pub(crate) mod bars;
 pub(crate) mod body;
 mod controls;
 pub(crate) mod file_text;
-mod header;
+pub(crate) mod header;
 pub(crate) mod link_preview;
 pub(crate) mod links;
 mod media_view;
@@ -20,7 +20,7 @@ mod recovery;
 mod remote_gif;
 mod status;
 pub(crate) mod text;
-mod toolbar;
+pub(crate) mod toolbar;
 
 #[allow(unused_imports)] // for the composer's preview and the document viewer
 pub(crate) use text::message_text;
@@ -110,6 +110,8 @@ pub struct RowProps {
     pub root: Option<TimelineItem>,
     pub highlighted: bool,
     pub unread_divider: bool,
+    /// Show the "Read up to here" separator below this row.
+    pub read_marker: bool,
     /// The notice group this row belongs to is opened.
     pub group_open: bool,
     pub key: TimelineKey,
@@ -244,6 +246,10 @@ pub(crate) struct RowUi {
     pub toolbar_hovered: bool,
     pub menu_open: bool,
     pub more_open: bool,
+    pub media_hovered: bool,
+    pub media_details_hovered: bool,
+    pub media_details_open: bool,
+    pub media_focus: Option<FocusHandle>,
     /// Bounds of in-row interactive buttons (code-block copy, poll "End") that
     /// a compact hover toolbar should shift clear of.
     pub avoid_actions: Arc<Mutex<Vec<Bounds<Pixels>>>>,
@@ -344,7 +350,8 @@ fn divider(label: String, cx: &App) -> Div {
                 .text_size(px(11.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(cx.theme().muted_foreground)
-                .child(label),
+                .child(label.clone())
+                .test_text(label),
         )
         .child(line())
 }
@@ -377,6 +384,14 @@ pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement 
         divider(t("timeline.unreadMarker").to_string(), cx)
             .id(SharedString::from(format!("{id}:unread")))
     });
+    let read_marker = props.read_marker.then(|| {
+        let label = t("timeline.readMarker");
+        divider(label.to_string(), cx)
+            .id(SharedString::from(format!("{id}:read-marker")))
+            .debug_selector(|| "read-marker".to_owned())
+            .test_support()
+            .aria_label(label)
+    });
     let row = if is_notice_row(item) {
         notice_row(
             item,
@@ -404,13 +419,15 @@ pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement 
             .child(row)
             .into_any_element()
     };
-    match unread {
-        Some(unread) => v_flex()
+    if unread.is_some() || read_marker.is_some() {
+        v_flex()
             .w_full()
-            .child(unread)
+            .children(unread)
             .child(row)
-            .into_any_element(),
-        None => row,
+            .children(read_marker)
+            .into_any_element()
+    } else {
+        row
     }
 }
 
@@ -534,6 +551,31 @@ fn notice_row(
                 view.update(cx, |view, cx| view.toggle_notice_group(&group_id, cx));
             })
     });
+    let replacement = item
+        .notice_i18n
+        .as_ref()
+        .and_then(|notice| notice.replacement_room_id.as_deref())
+        .map(str::trim)
+        .filter(|room_id| !room_id.is_empty())
+        .map(|room_id| {
+            let (store, room_id) = (env.store.clone(), room_id.to_owned());
+            let label = t("timeline.openReplacementRoom");
+            div()
+                .id(SharedString::from(format!("{id}:replacement-room")))
+                .debug_selector(|| "open-replacement-room".to_owned())
+                .test_support()
+                .role(Role::Link)
+                .aria_label(label.clone())
+                .cursor_pointer()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.primary)
+                .hover(|s| s.underline())
+                .child(label.clone())
+                .test_text(label)
+                .on_click(move |_, _, cx| {
+                    links::open_room(room_id.clone(), Vec::new(), &store, cx);
+                })
+        });
     h_flex()
         .id(SharedString::from(id.to_owned()))
         .w_full()
@@ -563,6 +605,7 @@ fn notice_row(
         )
         .children(time)
         .child(div().min_w_0().child(rest.clone()).test_text(rest))
+        .children(replacement)
         .children(toggle)
         .children(controls)
         .into_any_element()
@@ -655,7 +698,7 @@ fn body_view(
     }
     let mut column = v_flex().min_w_0().gap_1();
     if let Some(media) = &item.media {
-        column = column.child(media_view::render(item, media, id, env, window, cx));
+        column = column.child(media_view::render(item, media, id, ui, env, window, cx));
         column = column.children(upload.and_then(|progress| upload_line(progress, id, cx)));
     }
     let avoid_actions = m.compact.then(|| ui.read(cx).avoid_actions.clone());
@@ -903,7 +946,13 @@ fn send_actions(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<An
     let txn = transaction_id.clone();
     match item.send_state.as_ref()? {
         TimelineSendState::NotSent { reason } => {
-            let recoverable = *reason == TimelineSendFailureReason::Recoverable;
+            let can_write = env
+                .store
+                .read(cx)
+                .state()
+                .conversation_access()
+                .send_admitted;
+            let recoverable = *reason == TimelineSendFailureReason::Recoverable && can_write;
             let (retry_env, cancel_env) = (env.clone(), env.clone());
             let (retry_txn, cancel_txn) = (txn.clone(), txn);
             Some(

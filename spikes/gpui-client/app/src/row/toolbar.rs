@@ -605,7 +605,7 @@ fn web_search_url(text: &str) -> Option<String> {
     Some(url)
 }
 
-fn confirm_delete(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
+pub(crate) fn confirm_delete(env: &Env, event_id: &str, window: &mut Window, cx: &mut App) {
     let (env, event_id) = (env.clone(), event_id.to_owned());
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (env, event_id) = (env.clone(), event_id.clone());

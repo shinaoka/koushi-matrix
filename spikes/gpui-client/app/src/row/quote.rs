@@ -198,7 +198,7 @@ fn thumbnail(
     if video {
         return frame.into_any_element();
     }
-    let (store, cache) = (env.store.clone(), env.media.clone());
+    let (store, cache, timeline) = (env.store.clone(), env.media.clone(), env.view.clone());
     let opened = image_viewer::Picture {
         event_id: quote.event_id.clone(),
         filename: file.map_or_else(
@@ -220,11 +220,12 @@ fn thumbnail(
         .on_click(move |_, window, cx| {
             // Not the quote's own click, which would scroll to the original.
             cx.stop_propagation();
-            image_viewer::open(
+            image_viewer::open_in_timeline(
                 store.clone(),
                 cache.clone(),
                 room_id.clone(),
                 opened.clone(),
+                timeline.clone(),
                 window,
                 cx,
             );
