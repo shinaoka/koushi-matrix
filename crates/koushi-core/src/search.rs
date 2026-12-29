@@ -50,6 +50,8 @@ mod attachment_admission;
 #[cfg(test)]
 mod crawl_invalidation;
 #[cfg(test)]
+mod crawl_retry;
+#[cfg(test)]
 mod crawl_scheduling;
 #[cfg(test)]
 mod history_scale;
@@ -70,8 +72,8 @@ use koushi_search::{
     SearchRoomFilter, SearchableEvent, SensitiveString, cjk_search_query_variants,
 };
 use koushi_state::{
-    AppAction, AttachmentFilter, AttachmentScope, AttachmentSort, SearchCrawlerSettings,
-    SearchCrawlerSpeed,
+    AppAction, AttachmentFilter, AttachmentScope, AttachmentSort, SearchCrawlerFailureKind,
+    SearchCrawlerSettings, SearchCrawlerSpeed,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -120,6 +122,14 @@ const SEARCH_ACTOR_SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// (#1198): a deadline inside this hold expires while every crawl is still
 /// queued. Manual `StartHistoryCrawl` checkpoints are not held.
 pub const CRAWLER_STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// First wait after a failed catch-up attempt for one room (#2724 part 5).
+/// Consecutive failures double it up to `CATCH_UP_RETRY_MAX_DELAY`; completing
+/// the catch-up clears it.
+const CATCH_UP_RETRY_BASE_DELAY: Duration = Duration::from_secs(30);
+const CATCH_UP_RETRY_MAX_DELAY: Duration = Duration::from_secs(15 * 60);
+/// Reload live batching policy periodically even without a room notification.
+const CATCH_UP_POLICY_RECHECK: Duration = Duration::from_secs(60);
 
 /// How many skipped rooms and persisted pages one Files query rebuilds.
 ///
@@ -576,6 +586,36 @@ impl std::fmt::Debug for SearchActorMessage {
     }
 }
 
+/// Per-room wait after failed catch-up attempts (#2724 part 5).
+struct CatchUpBackoff {
+    failures: u32,
+    retry_at: executor::Instant,
+    /// Taken when the retry is scheduled. Keep the failure count across
+    /// partial successes, without retaining a second copy of the checkpoint.
+    resume: Option<Box<HistoryCrawlCheckpoint>>,
+}
+
+fn catch_up_retry_delay(failures: u32) -> Duration {
+    let shift = failures.saturating_sub(1).min(16);
+    let base_ms = CATCH_UP_RETRY_BASE_DELAY.as_millis() as u64;
+    let max_ms = CATCH_UP_RETRY_MAX_DELAY.as_millis() as u64;
+    let delay_ms = base_ms.saturating_mul(1u64 << shift).min(max_ms);
+    Duration::from_millis(delay_ms)
+}
+
+fn crawler_failure_metric(kind: SearchCrawlerFailureKind) -> Option<HistoryMetric> {
+    match kind {
+        // `MatrixSearchError::Query` is mapped to `RoomNotFound` before it
+        // reaches the actor, so this kind cannot identify a missing room. The
+        // indexing path records its concrete lookup stage instead.
+        SearchCrawlerFailureKind::RoomNotFound | SearchCrawlerFailureKind::Decryption => None,
+        SearchCrawlerFailureKind::Sdk => Some(HistoryMetric::CrawlerFailureSdk),
+        SearchCrawlerFailureKind::IndexUnavailable => {
+            Some(HistoryMetric::CrawlerFailureIndexUnavailable)
+        }
+    }
+}
+
 /// What the actor remembers about a room whose crawl completed this session.
 #[derive(Clone)]
 struct CompletedHistoryCrawl {
@@ -1014,6 +1054,9 @@ pub(crate) struct SearchActor {
     /// `handle_rooms_available` skips their auto-start unless their latest
     /// event changed since completion, which queues a catch-up (#996).
     completed_rooms: HashMap<String, CompletedHistoryCrawl>,
+    /// Per-room wait after failed catch-up attempts. Bounded by the joined-room
+    /// set and pruned when a room leaves or the policy changes.
+    catch_up_backoff: HashMap<String, CatchUpBackoff>,
     /// Room id to latest event id from the newest `RoomsAvailable` snapshot.
     latest_event_ids: std::collections::BTreeMap<String, String>,
     /// Monotonically increasing generation counter. Incremented each time
@@ -1051,7 +1094,7 @@ pub(crate) struct SearchActor {
     last_crawl_backlog_counts: Option<(usize, usize)>,
     /// One-shot startup-delay timer; its completion is awaited in `run`.
     crawl_delay_timer: Option<executor::JoinHandle<()>>,
-    catch_up_timer: Option<executor::JoinHandle<()>>,
+    catch_up_timer: Option<executor::Instant>,
     /// Bumped whenever the account's content policy changes.
     ///
     /// A query verifies candidates with the policy captured when it started, so
@@ -1135,6 +1178,7 @@ impl SearchActor {
             active_crawl_page: None,
             active_crawl_checkpoint: None,
             completed_rooms: HashMap::new(),
+            catch_up_backoff: HashMap::new(),
             latest_event_ids: std::collections::BTreeMap::new(),
             crawl_settings_generation: 0,
             search_progress: None,
@@ -1247,7 +1291,7 @@ impl SearchActor {
                     self.start_next_history_crawl_page();
                 }
                 _ = async {
-                    self.catch_up_timer.as_mut().unwrap().await.ok();
+                    executor::sleep_until(self.catch_up_timer.unwrap()).await;
                 }, if self.catch_up_timer.is_some() => {
                     self.catch_up_timer = None;
                     Box::pin(self.queue_due_catch_up()).await;
@@ -2066,6 +2110,8 @@ impl SearchActor {
         }
         self.pending_reread
             .retain(|room_id, _| !disabled_room_ids.contains(room_id));
+        self.catch_up_backoff
+            .retain(|room_id, _| !disabled_room_ids.contains(room_id));
         self.queued_crawl_index
             .retain(|message| !message_room_is_disabled(message, &disabled_room_ids));
         self.attachment_retries
@@ -2257,6 +2303,42 @@ impl SearchActor {
             .await;
     }
 
+    fn arm_catch_up_timer(&mut self, deadline: executor::Instant) {
+        self.catch_up_timer = Some(
+            self.catch_up_timer
+                .map_or(deadline, |old| old.min(deadline)),
+        );
+    }
+
+    fn note_catch_up_failure(&mut self, mut checkpoint: HistoryCrawlCheckpoint) {
+        if checkpoint.manual
+            || self.crawler_is_paused()
+            || !self.completed_rooms.contains_key(&checkpoint.room_id)
+        {
+            return;
+        }
+        // The crawler returns the last *committed* checkpoint on failure.
+        // Release resident history during the wait. Re-check the anchor in
+        // SQLite first, since timeline pagination may already have repaired it.
+        checkpoint.network_pin = None;
+        checkpoint.history_source = crate::search_crawler::CrawlHistorySource::Store;
+        checkpoint.resume_cursor_needs_validation = checkpoint.persisted_cursor.is_some();
+        let failures = self
+            .catch_up_backoff
+            .get(&checkpoint.room_id)
+            .map_or(1, |entry| entry.failures.saturating_add(1));
+        let retry_at = executor::Instant::now() + catch_up_retry_delay(failures);
+        self.catch_up_backoff.insert(
+            checkpoint.room_id.clone(),
+            CatchUpBackoff {
+                failures,
+                retry_at,
+                resume: Some(Box::new(checkpoint)),
+            },
+        );
+        self.arm_catch_up_timer(retry_at);
+    }
+
     /// Catch up from a completed room's recorded history boundary (#996).
     fn catch_up_checkpoint(
         &mut self,
@@ -2277,26 +2359,42 @@ impl SearchActor {
         {
             return None;
         }
+        let backoff = self.catch_up_backoff.get_mut(room_id);
         let delay = koushi_sdk::live_search_batch_delay(&self.session, room_id);
-        if delay.is_none() && !completed.catch_up_required && self.document_store.contains(latest) {
+        // A live hit on the newest message cannot discharge a failed scan
+        // of earlier messages. Still respect changes to the batching policy.
+        if backoff.is_none()
+            && delay.is_none()
+            && !completed.catch_up_required
+            && self.document_store.contains(latest)
+        {
             return None;
         }
-        if let Some(delay) = delay {
-            let elapsed = Duration::from_millis(
-                crate::time::current_epoch_ms().saturating_sub(completed.completed_at_ms),
-            );
-            if let Some(remaining) = delay
-                .checked_sub(elapsed)
-                .filter(|duration| !duration.is_zero())
-            {
-                // Re-evaluate room tags even when no new messages arrive.
-                if self.catch_up_timer.is_none() {
-                    self.catch_up_timer = Some(executor::spawn(async move {
-                        executor::sleep(remaining.min(Duration::from_secs(60))).await;
-                    }));
-                }
-                return None;
+        let now = executor::Instant::now();
+        let live_remaining = delay
+            .map(|delay| {
+                let elapsed = Duration::from_millis(
+                    crate::time::current_epoch_ms().saturating_sub(completed.completed_at_ms),
+                );
+                delay.saturating_sub(elapsed)
+            })
+            .unwrap_or_default();
+        let retry_at = backoff.as_ref().map_or(now, |entry| entry.retry_at);
+        if retry_at > now || !live_remaining.is_zero() {
+            if retry_at > now && retry_at >= now + live_remaining {
+                increment_history_metric(
+                    HistoryOrigin::Crawler,
+                    HistoryMetric::CrawlerRetriesSuppressed,
+                );
             }
+            self.arm_catch_up_timer(
+                retry_at.max(now + live_remaining.min(CATCH_UP_POLICY_RECHECK)),
+            );
+            return None;
+        }
+        if let Some(mut checkpoint) = backoff.and_then(|entry| entry.resume.take()) {
+            checkpoint.settings = settings.clone();
+            return Some(*checkpoint);
         }
         let checkpoint = match &completed.latest_event_id {
             Some(after_event_id) => HistoryCrawlCheckpoint::catch_up(
@@ -2480,6 +2578,12 @@ impl SearchActor {
                 if !checkpoint.manual && !self.available_crawl_rooms.contains(&checkpoint.room_id) {
                     return;
                 }
+                // Completing the catch-up clears this room's failed-attempt wait.
+                // A partial page is still the same failing cycle, so keeping the
+                // wait lets repeated partial-success/failure cycles keep doubling.
+                if completed {
+                    self.catch_up_backoff.remove(&checkpoint.room_id);
+                }
                 // The permit covers page/index work, not Files cache admission.
                 drop(work_permit);
                 // A change that arrived while this scan ran is not covered by
@@ -2528,9 +2632,10 @@ impl SearchActor {
                             .await;
                     }
                 } else if completed {
+                    let completed_at_ms = crate::time::current_epoch_ms();
                     let crawl = CompletedHistoryCrawl {
                         latest_event_id: checkpoint.latest_event_id_at_start.clone(),
-                        completed_at_ms: crate::time::current_epoch_ms(),
+                        completed_at_ms,
                         processed: checkpoint.processed,
                         indexed: checkpoint.indexed,
                         catch_up_required: checkpoint.resumed_from_durable,
@@ -2583,13 +2688,18 @@ impl SearchActor {
                 if !checkpoint.manual && !self.available_crawl_rooms.contains(&checkpoint.room_id) {
                     return;
                 }
+                if let Some(metric) = crawler_failure_metric(kind) {
+                    increment_history_metric(HistoryOrigin::Crawler, metric);
+                }
+                let room_id = checkpoint.room_id.clone();
+                self.note_catch_up_failure(checkpoint);
                 // This page is gone, so nothing here serves the obligation: it
                 // stays set (and durable) until a scan that starts after the
                 // change completes.
                 let _ = self
                     .action_tx
                     .send(vec![AppAction::HistoryCrawlFailed {
-                        room_id: checkpoint.room_id,
+                        room_id,
                         kind,
                         timestamp_ms: crate::time::current_epoch_ms(),
                     }])
@@ -2723,6 +2833,8 @@ impl SearchActor {
             room.resume_checkpoint = None;
         }
         self.completed_rooms.remove(room_id);
+        // A fresh reread supersedes any catch-up retry wait for this room.
+        self.catch_up_backoff.remove(room_id);
         // The re-read rebuilds the room's rows as it goes, so the on-demand
         // rebuild is no longer its owner.
         self.files_rebuild_pending.remove(room_id);
@@ -2938,6 +3050,7 @@ impl SearchActor {
         if checkpoint.manual || self.search_progress.is_none() {
             return;
         }
+        let completed_at_ms = crate::time::current_epoch_ms();
         if let Some(progress) = self.search_progress.as_mut() {
             let room = progress.room_mut(&checkpoint.room_id);
             room.processed = checkpoint.processed;
@@ -2945,7 +3058,7 @@ impl SearchActor {
             if completed && !owes_follow_up {
                 room.backfill_complete = true;
                 room.latest_event_id = checkpoint.latest_event_id_at_start.clone();
-                room.completed_at_ms = Some(crate::time::current_epoch_ms());
+                room.completed_at_ms = Some(completed_at_ms);
                 // Written together with the cursor's removal: a crash before the
                 // catch-up runs must not lose that it is owed (#2688).
                 room.catch_up_required = checkpoint.resumed_from_durable;
@@ -3117,6 +3230,7 @@ impl SearchActor {
 
     fn set_crawler_settings(&mut self, settings: SearchCrawlerSettings) {
         if content_policy_changed(&self.crawler_settings, &settings) {
+            self.catch_up_backoff.clear();
             self.content_policy_generation = self.content_policy_generation.wrapping_add(1);
             // Rows admitted under the previous policy are no longer admissible: a
             // filename the account has just opted out of must not stay readable
@@ -3143,6 +3257,8 @@ impl SearchActor {
             }
         }
         self.completed_rooms
+            .retain(|room_id, _| self.available_crawl_rooms.contains(room_id));
+        self.catch_up_backoff
             .retain(|room_id, _| self.available_crawl_rooms.contains(room_id));
         self.crawl_queue.retain(|checkpoint| {
             checkpoint.manual || self.available_crawl_rooms.contains(&checkpoint.room_id)
@@ -3214,6 +3330,7 @@ impl SearchActor {
         self.queued_crawl_rooms.remove(room_id);
         self.pending_reread.remove(room_id);
         self.completed_rooms.remove(room_id);
+        self.catch_up_backoff.remove(room_id);
         let active_matches = self
             .active_crawl_checkpoint
             .as_ref()
@@ -3235,6 +3352,7 @@ impl SearchActor {
         self.crawl_queue.clear();
         self.queued_crawl_rooms.clear();
         self.pending_reread.clear();
+        self.catch_up_backoff.clear();
         if let Some(handle) = self.active_crawl_page.take() {
             abort_and_await_task(handle).await;
         }
@@ -3242,9 +3360,7 @@ impl SearchActor {
         if let Some(timer) = self.crawl_delay_timer.take() {
             abort_and_await_task(timer).await;
         }
-        if let Some(timer) = self.catch_up_timer.take() {
-            abort_and_await_task(timer).await;
-        }
+        self.catch_up_timer = None;
         for room_id in stopped_room_ids {
             self.emit_history_crawl_stopped(room_id).await;
         }
@@ -3285,9 +3401,6 @@ impl Drop for SearchActor {
             task.abort();
         }
         if let Some(task) = &self.active_crawl_page {
-            task.abort();
-        }
-        if let Some(task) = &self.catch_up_timer {
             task.abort();
         }
         if let Some(task) = &self.crawl_delay_timer {

@@ -753,3 +753,80 @@ fn directory_bytes(path: &std::path::Path) -> u64 {
         })
         .sum()
 }
+
+/// A retry at an unchanged gap must not read the older SQLite bodies just
+/// to discard them. Exercise both top-of-room and validated anchor reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn crawler_stops_decoding_at_the_first_persisted_gap() {
+    use koushi_sdk::{MatrixPersistedEventPageOutcome, persisted_room_event_page_validated};
+
+    for older in [100, 1_000] {
+        let room_id = room_id!("!gap-budget:example.invalid");
+        let (server, client, session, _index, _sdk, _cache) =
+            setup_persisted_room(room_id, older, "older").await;
+        let f = EventFactory::new()
+            .room(room_id)
+            .sender(user_id!("@writer:example.invalid"));
+        let anchor = event_id!("$after-gap:example.invalid");
+        server
+            .mock_sync()
+            .ok_and_run(&client, |builder| {
+                builder.add_joined_room(
+                    JoinedRoomBuilder::new(room_id)
+                        .set_timeline_limited()
+                        .set_timeline_prev_batch("unresolved-gap")
+                        .add_timeline_event(f.text_msg("aftergap").event_id(anchor)),
+                );
+            })
+            .await;
+
+        // A general walk must still see the older data. This also proves
+        // that the fixture actually has a gap with bodies behind it.
+        let full = koushi_sdk::persisted_room_event_page(
+            &session,
+            room_id.as_str(),
+            None,
+            older + 2,
+            HistoryOrigin::Crawler,
+        )
+        .await
+        .unwrap();
+        assert_eq!(full.gap_at, Some(1));
+        assert!(full.gap_position.is_some());
+        assert_eq!(full.events.len(), older + 1);
+        assert!(full.diagnostics.sqlite_bytes > 0);
+
+        let read = |cursor| {
+            persisted_room_event_page_validated(
+                &session,
+                room_id.as_str(),
+                cursor,
+                None,
+                older + 2,
+                HistoryOrigin::Crawler,
+            )
+        };
+        let MatrixPersistedEventPageOutcome::Page(first) = read(None).await.unwrap() else {
+            panic!("expected the contiguous prefix");
+        };
+        let cursor = first.event_cursors[0];
+        for _ in 0..2 {
+            let MatrixPersistedEventPageOutcome::Page(retry) =
+                read(Some((cursor, anchor.as_str()))).await.unwrap()
+            else {
+                panic!("the committed anchor must remain valid");
+            };
+            assert_eq!(retry.gap_at, Some(0));
+            assert!(retry.gap_position == full.gap_position);
+            assert_eq!(retry.diagnostics.decoded_bodies, 0);
+            assert_eq!(retry.diagnostics.sqlite_bytes, 0);
+            assert!(retry.events.is_empty() && retry.event_cursors.is_empty());
+        }
+        assert_eq!(first.events.len(), 1);
+        assert_eq!(first.events[0].event_id(), Some(anchor));
+        assert_eq!(first.event_cursors.len(), 1);
+        assert_eq!(first.gap_at, Some(1));
+        assert!(first.gap_position == full.gap_position);
+        assert_eq!(first.diagnostics.decoded_bodies, 1);
+    }
+}

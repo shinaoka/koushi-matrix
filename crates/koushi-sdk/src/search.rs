@@ -686,8 +686,8 @@ pub struct MatrixPersistedEventPage {
     pub events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
     /// Persisted chunk cursor for each entry in `events`, parallel to `events`.
     pub event_cursors: Vec<MatrixPersistedEventCursor>,
-    /// Pass to the next call. `None` when the store holds no older chunk, i.e.
-    /// the walk has reached the oldest chunk the local store has.
+    /// Continuation of the local walk. A validated page also returns `None`
+    /// when blocked by a gap. Check `gap_at` before declaring completion.
     pub next: Option<MatrixPersistedEventCursor>,
     /// How many events of this page are newer than the first gap chunk the walk
     /// crossed, i.e. the position at which continuity breaks.
@@ -787,6 +787,13 @@ fn micros(duration: std::time::Duration) -> u64 {
     duration.as_micros().min(u128::from(u64::MAX)) as u64
 }
 
+/// Files can use older local events immediately. The crawler must first
+/// repair any gap that could contain a redaction of those events.
+enum PageLimit {
+    AcrossGaps(usize),
+    UntilGap(usize),
+}
+
 async fn read_persisted_chunks_locked(
     guard: &matrix_sdk_base::event_cache::store::EventCacheStoreLockGuard,
     linked_chunk_id: matrix_sdk::linked_chunk::LinkedChunkId<'_>,
@@ -798,11 +805,14 @@ async fn read_persisted_chunks_locked(
     >,
     mut events: Vec<matrix_sdk::deserialized_responses::TimelineEvent>,
     mut event_cursors: Vec<MatrixPersistedEventCursor>,
-    max_events: usize,
+    limit: PageLimit,
     work: &mut PageReadWork,
 ) -> Result<MatrixPersistedEventPage, MatrixSearchError> {
     use matrix_sdk::linked_chunk::{ChunkContent, RawChunk};
 
+    let max_events = match limit {
+        PageLimit::AcrossGaps(n) | PageLimit::UntilGap(n) => n,
+    };
     let mut next = None;
     let mut gap_at = None;
     let mut gap_position = None;
@@ -826,6 +836,9 @@ async fn read_persisted_chunks_locked(
                 if gap_at.is_none() {
                     gap_at = Some(events.len());
                     gap_position = Some(MatrixPersistedGapPosition(gap.token));
+                }
+                if matches!(limit, PageLimit::UntilGap(_)) {
+                    break;
                 }
             }
         }
@@ -925,7 +938,7 @@ pub async fn persisted_room_event_page(
         current,
         Vec::new(),
         Vec::new(),
-        max_events,
+        PageLimit::AcrossGaps(max_events),
         &mut work,
     )
     .await?;
@@ -945,6 +958,9 @@ pub async fn persisted_room_event_page(
 /// optional `(cursor, anchor_event_id)`, re-validating that the anchor event
 /// still resides in `cursor`'s chunk under the **same** store lock that reads
 /// the page (#2688).
+///
+/// Stop at the first unresolved gap, including one immediately after the
+/// anchor. Resume from the last consumed event after repairing the gap.
 ///
 /// When `expected_tail_event_id` is supplied alongside a cursor, this also
 /// checks under the same lock whether newer events or a sync gap now sit above
@@ -1263,7 +1279,7 @@ pub async fn persisted_room_event_page_validated(
             current,
             events,
             event_cursors,
-            max_events,
+            PageLimit::UntilGap(max_events),
             &mut work,
         )
         .await?;

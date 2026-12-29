@@ -110,10 +110,20 @@ pub enum HistoryMetric {
     EventCacheBytes,
     ReceiptSnapshots,
     ReceiptResidentVisits,
+    CrawlerFailureSdk,
+    CrawlerFailureIndexUnavailable,
+    CrawlerFailureLookupRoomCacheStore,
+    CrawlerFailureLookupMembershipHeld,
+    CrawlerFailureUnindexedRefresh,
+    CrawlerFailureCommitIoOpenDir,
+    CrawlerFailureCommitTantivyWriteSchema,
+    CrawlerFailureCommitQueryEmpty,
+    CrawlerFailureCommitUnsupportedRedactedPrep,
+    CrawlerRetriesSuppressed,
 }
 
 impl HistoryMetric {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 46] = [
         Self::SqliteRows,
         Self::SqliteBytes,
         Self::DecodedBodies,
@@ -150,6 +160,16 @@ impl HistoryMetric {
         Self::EventCacheBytes,
         Self::ReceiptSnapshots,
         Self::ReceiptResidentVisits,
+        Self::CrawlerFailureSdk,
+        Self::CrawlerFailureIndexUnavailable,
+        Self::CrawlerFailureLookupRoomCacheStore,
+        Self::CrawlerFailureLookupMembershipHeld,
+        Self::CrawlerFailureUnindexedRefresh,
+        Self::CrawlerFailureCommitIoOpenDir,
+        Self::CrawlerFailureCommitTantivyWriteSchema,
+        Self::CrawlerFailureCommitQueryEmpty,
+        Self::CrawlerFailureCommitUnsupportedRedactedPrep,
+        Self::CrawlerRetriesSuppressed,
     ];
 
     pub const COUNT: usize = Self::ALL.len();
@@ -192,6 +212,16 @@ impl HistoryMetric {
             Self::EventCacheBytes => 33,
             Self::ReceiptSnapshots => 34,
             Self::ReceiptResidentVisits => 35,
+            Self::CrawlerFailureSdk => 36,
+            Self::CrawlerFailureIndexUnavailable => 37,
+            Self::CrawlerFailureLookupRoomCacheStore => 38,
+            Self::CrawlerFailureLookupMembershipHeld => 39,
+            Self::CrawlerFailureUnindexedRefresh => 40,
+            Self::CrawlerFailureCommitIoOpenDir => 41,
+            Self::CrawlerFailureCommitTantivyWriteSchema => 42,
+            Self::CrawlerFailureCommitQueryEmpty => 43,
+            Self::CrawlerFailureCommitUnsupportedRedactedPrep => 44,
+            Self::CrawlerRetriesSuppressed => 45,
         }
     }
 
@@ -233,6 +263,20 @@ impl HistoryMetric {
             Self::EventCacheBytes => "event_cache_bytes",
             Self::ReceiptSnapshots => "receipt_snapshots",
             Self::ReceiptResidentVisits => "receipt_resident_visits",
+            Self::CrawlerFailureSdk => "crawler_failure_sdk",
+            Self::CrawlerFailureIndexUnavailable => "crawler_failure_index_unavailable",
+            Self::CrawlerFailureLookupRoomCacheStore => "crawler_failure_lookup_room_cache_store",
+            Self::CrawlerFailureLookupMembershipHeld => "crawler_failure_lookup_membership_held",
+            Self::CrawlerFailureUnindexedRefresh => "crawler_failure_unindexed_refresh",
+            Self::CrawlerFailureCommitIoOpenDir => "crawler_failure_commit_io_open_dir",
+            Self::CrawlerFailureCommitTantivyWriteSchema => {
+                "crawler_failure_commit_tantivy_write_schema"
+            }
+            Self::CrawlerFailureCommitQueryEmpty => "crawler_failure_commit_query_empty",
+            Self::CrawlerFailureCommitUnsupportedRedactedPrep => {
+                "crawler_failure_commit_unsupported_redacted_prep"
+            }
+            Self::CrawlerRetriesSuppressed => "crawler_retries_suppressed",
         }
     }
 }
