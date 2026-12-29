@@ -71,7 +71,7 @@ pub use space_order::{
     SPACE_ORDER_MAX_LEN, SpaceOrderEcho, SpaceOrderWrite, compare_space_order,
     plan_space_order_writes, sort_spaces_by_order,
 };
-#[cfg(feature = "test-hooks")]
+#[cfg(any(test, feature = "test-hooks"))]
 pub use state::shared_counters;
 pub use state::{
     AccountDisplaySettings, AccountManagementCapabilities, AccountManagementOperation,

@@ -174,9 +174,9 @@ impl AppActor {
     }
     pub(super) async fn reconcile_composer_draft_lifecycle_after_permit_change(&mut self) -> bool {
         self.composer_draft_lease_changes.borrow_and_update();
-        let previous_drafts = self.state.composer_drafts.clone();
+        let previous_revision = self.state.composer_drafts.revision();
         self.reconcile_composer_draft_lifecycle();
-        if previous_drafts == self.state.composer_drafts {
+        if previous_revision == self.state.composer_drafts.revision() {
             return false;
         }
         if let Some(key_id) = composer_draft_session_key(&self.state) {
@@ -401,7 +401,24 @@ pub(super) fn composer_draft_transition_policy(
     action: &AppAction,
 ) -> ComposerDraftTransitionPolicy {
     match action {
+        AppAction::SyncFailed { reason } if reason == "sync_failed_auth" => {
+            ComposerDraftTransitionPolicy::PreservePrevious
+        }
         AppAction::SessionLocked
+        | AppAction::CurrentDeviceTrustChanged(
+            koushi_state::CurrentDeviceTrustState::Unknown
+            | koushi_state::CurrentDeviceTrustState::Unverified,
+        )
+        | AppAction::AuthoritativeDeviceTrustChanged {
+            trust:
+                koushi_state::CurrentDeviceTrustState::Unknown
+                | koushi_state::CurrentDeviceTrustState::Unverified,
+            ..
+        }
+        | AppAction::SlidingSyncCapabilityRevalidationCompleted {
+            result: koushi_state::SlidingSyncCapabilityResult::Unsupported,
+            ..
+        }
         | AppAction::SessionAuthenticationInvalidated { .. }
         | AppAction::SwitchAccountRequested { .. } => {
             ComposerDraftTransitionPolicy::PreservePrevious
@@ -448,23 +465,41 @@ mod tests {
     use koushi_state::SessionInfo;
 
     #[test]
+    fn session_gates_preserve_previous_drafts() {
+        use koushi_state::{CurrentDeviceTrustState, SlidingSyncCapabilityResult};
+        for action in [
+            AppAction::CurrentDeviceTrustChanged(CurrentDeviceTrustState::Unknown),
+            AppAction::CurrentDeviceTrustChanged(CurrentDeviceTrustState::Unverified),
+            AppAction::SyncFailed {
+                reason: "sync_failed_auth".to_owned(),
+            },
+            AppAction::SlidingSyncCapabilityRevalidationCompleted {
+                account_epoch: 1,
+                request_id: 2,
+                result: SlidingSyncCapabilityResult::Unsupported,
+            },
+        ] {
+            assert_eq!(
+                composer_draft_transition_policy(&action),
+                ComposerDraftTransitionPolicy::PreservePrevious
+            );
+        }
+    }
 
+    #[test]
     fn destructive_composer_draft_clear_does_not_schedule_resurrection() {
         assert_eq!(
             composer_draft_transition_policy(&AppAction::LogoutRequested),
             ComposerDraftTransitionPolicy::Discard
         );
-
         assert_eq!(
             composer_draft_transition_policy(&AppAction::LogoutFinished),
             ComposerDraftTransitionPolicy::Discard
         );
-
         assert_eq!(
             composer_draft_transition_policy(&AppAction::ResetLocalDataRequested { request_id: 1 }),
             ComposerDraftTransitionPolicy::Discard
         );
-
         assert_eq!(
             composer_draft_transition_policy(&AppAction::ResetLocalDataCompleted { request_id: 1 }),
             ComposerDraftTransitionPolicy::Discard
@@ -486,11 +521,8 @@ mod tests {
             composer_draft_transition_policy(&AppAction::SwitchAccountRequested {
                 info: SessionInfo {
                     homeserver: "https://example.invalid".to_owned(),
-
                     user_id: "@other:example.invalid".to_owned(),
-
                     device_id: "OTHER".to_owned(),
-
                     authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
                 },
             }),

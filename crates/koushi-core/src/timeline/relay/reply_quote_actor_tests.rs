@@ -43,20 +43,20 @@ const EVENT_LIVENESS: Duration = Duration::from_secs(60);
 
 /// A spawned room actor plus the event stream and the display items the test
 /// has observed so far.
-struct RoomActor {
-    actor: TimelineActorHandle,
-    events: broadcast::Receiver<CoreEvent>,
-    items: Vec<TimelineItem>,
+pub(super) struct RoomActor {
+    pub(super) actor: TimelineActorHandle,
+    pub(super) events: broadcast::Receiver<CoreEvent>,
+    pub(super) items: Vec<TimelineItem>,
     key: TimelineKey,
     actor_generation: u64,
     // Kept alive for the actor's lifetime: the manager owns the receivers the
     // actor's cloned senders target.
-    manager: super::super::manager::TimelineManagerActor,
+    pub(super) manager: super::super::manager::TimelineManagerActor,
     _action_drain: executor::JoinHandle<()>,
 }
 
 impl RoomActor {
-    async fn wait_for(
+    pub(super) async fn wait_for(
         &mut self,
         predicate: impl FnMut(&CoreEvent, &[TimelineItem]) -> bool,
     ) -> Result<(), tokio::time::error::Elapsed> {
@@ -77,6 +77,17 @@ async fn spawn_room_actor(
     client: &Client,
     room_id: &RoomId,
     alice: &UserId,
+) -> RoomActor {
+    spawn_account_room_actor(room, client, room_id, alice, Default::default()).await
+}
+
+/// The same actor, in the account that `account_work` belongs to.
+pub(super) async fn spawn_account_room_actor(
+    room: &Room,
+    client: &Client,
+    room_id: &RoomId,
+    alice: &UserId,
+    account_work: crate::account_work::AccountWorkScheduler,
 ) -> RoomActor {
     let timeline = Arc::new(
         koushi_timeline_builder(
@@ -100,6 +111,7 @@ async fn spawn_room_actor(
     ));
     let key = TimelineKey::room(AccountKey(alice.to_string()), room_id.to_string());
     let mut manager = live_tail_test_manager(Default::default());
+    manager.account_work = account_work;
     let (action_tx, mut action_rx) = mpsc::channel(64);
     manager.action_tx = action_tx;
     let action_drain = executor::spawn(async move { while action_rx.recv().await.is_some() {} });

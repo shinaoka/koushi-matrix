@@ -17,10 +17,12 @@ use koushi_gpui_bridge::{
     protocol::{RequestId, RuntimeConnectionId},
     state::{
         AppState, IdentityResetAuthType, IdentityResetState, KeptRecoveryKeyState, KeyUploadHealth,
-        RoomKeyImportState, SecureBackupGateState, SessionAuthenticationMethod, SessionInfo,
-        SessionLockReason, SessionState, SlidingSyncCapabilityFailureKind,
-        TrustOperationFailureKind, VerificationAccountKind, VerificationGateFailureKind,
-        VerificationGateState, VerificationMethod, VerificationMethodCapability,
+        PendingKeyCountBucket, RoomKeyImportState, SecureBackupFailureDetail,
+        SecureBackupFailureStage, SecureBackupFailureTransport, SecureBackupGateFailureKind,
+        SecureBackupGateState, SessionAuthenticationMethod, SessionInfo, SessionLockReason,
+        SessionState, SlidingSyncCapabilityFailureKind, TrustOperationFailureKind,
+        VerificationAccountKind, VerificationGateFailureKind, VerificationGateState,
+        VerificationMethod, VerificationMethodCapability,
     },
 };
 use koushi_gpui_client::{i18n::t, session::SessionView, store::Store};
@@ -65,7 +67,7 @@ impl Play<'_> {
         self.cx.update(|window, _| window.try_find(id).is_some())
     }
 
-    fn painted_texts(&mut self) -> Vec<String> {
+    fn painted(&mut self) -> Vec<String> {
         self.cx.update(|window, _| {
             texts(window)
                 .into_iter()
@@ -106,7 +108,6 @@ impl Play<'_> {
         self.click("try-device-verification-anyway");
         self.finish_dialog_close();
     }
-
     /// Plays Core's answer to the reset just asked for, whose number only the
     /// screen knows.
     fn answer(&mut self, state: &AppState, answer: impl Fn(u64) -> IdentityResetState) {
@@ -296,7 +297,7 @@ fn device_verification_asks_before_starting_and_warns_on_duplicate_otk(cx: &mut 
     // Opening device verification first shows the pre-flight guidance dialog.
     play.click("verify-other-device");
     assert!(play.has("device-verification-confirm"));
-    let shown = play.painted_texts();
+    let shown = play.painted();
     assert!(
         shown.contains(&t("gate.deviceVerificationDialogPrepare").to_string()),
         "{shown:?}"
@@ -320,7 +321,7 @@ fn device_verification_asks_before_starting_and_warns_on_duplicate_otk(cx: &mut 
     state.e2ee_trust.key_upload = KeyUploadHealth::DuplicateOneTimeKey;
     play.show(state);
     assert!(play.has("duplicate-one-time-key"));
-    let shown = play.painted_texts();
+    let shown = play.painted();
     assert!(
         shown.contains(&t("gate.duplicateOneTimeKeyTitle").to_string()),
         "{shown:?}"
@@ -355,7 +356,7 @@ fn setup_gate_offers_element_migration_and_locked_screen_names_account(cx: &mut 
     };
     let mut play = play(cx, "setup-migrate-locked", setup);
     assert!(play.has("migrate-offer"));
-    let shown = play.painted_texts();
+    let shown = play.painted();
     assert!(
         shown.contains(&t("gate.migrateOfferCopy").to_string()),
         "{shown:?}"
@@ -384,7 +385,7 @@ fn setup_gate_offers_element_migration_and_locked_screen_names_account(cx: &mut 
         };
         play.show(locked);
         assert!(play.has("locked-account"));
-        let shown = play.painted_texts();
+        let shown = play.painted();
         assert!(
             shown.contains(&t("settings.matrixAccount").to_string()),
             "{shown:?}"
@@ -499,4 +500,119 @@ fn a_server_that_cannot_be_used_can_be_left_for_another(cx: &mut TestAppContext)
     assert!(play.has("retry"));
     play.click("change-homeserver");
     assert!(play.has("sign-out"));
+}
+
+#[gpui::test]
+fn secure_backup_gate_shows_states_progress_and_structured_failures(cx: &mut TestAppContext) {
+    let with_gate = |secure_backup_gate| AppState {
+        session: SessionState::Ready(info()),
+        secure_backup_gate,
+        ..AppState::default()
+    };
+
+    let mut play = play(
+        cx,
+        "backup-states",
+        with_gate(SecureBackupGateState::BlockedFailed {
+            failure: SecureBackupGateFailureKind::Unauthorized,
+            detail: Some(SecureBackupFailureDetail {
+                stage: SecureBackupFailureStage::InspectServerTrust,
+                transport: SecureBackupFailureTransport::HttpResponse,
+                http_status: Some(401),
+                matrix_error_kind: None,
+                retryable: false,
+            }),
+        }),
+    );
+    assert!(play.has("retry"));
+    assert!(play.has("session-problem"));
+    assert!(play.has("secure-backup-action"));
+    let shown = play.painted();
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupFailureUnauthorized").as_ref()),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupActionSignInAgain").as_ref()),
+        "{shown:?}"
+    );
+
+    play.show(with_gate(
+        SecureBackupGateState::ExistingBackupNeedsRecovery {
+            failure: Some(SecureBackupGateFailureKind::BackupKeyMismatch),
+        },
+    ));
+    let shown = play.painted();
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupFailureBackupKeyMismatch").as_ref()),
+        "{shown:?}"
+    );
+
+    play.show(with_gate(SecureBackupGateState::UploadingExistingKeys {
+        pending: PendingKeyCountBucket::One,
+    }));
+    let shown = play.painted();
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupUploading").as_ref()),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupPendingOne").as_ref()),
+        "{shown:?}"
+    );
+
+    play.show(with_gate(SecureBackupGateState::DegradedRetrying {
+        failure: SecureBackupGateFailureKind::Timeout,
+        detail: Some(SecureBackupFailureDetail {
+            stage: SecureBackupFailureStage::FirstSync,
+            transport: SecureBackupFailureTransport::Timeout,
+            http_status: None,
+            matrix_error_kind: None,
+            retryable: true,
+        }),
+    }));
+    let shown = play.painted();
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupRetrying").as_ref()),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupRuntimeDegraded").as_ref()),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupDetailFirstSync").as_ref()),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupActionRetry").as_ref()),
+        "{shown:?}"
+    );
+
+    play.show(with_gate(SecureBackupGateState::Inactive));
+    let shown = play.painted();
+    assert!(
+        shown
+            .iter()
+            .any(|s| s == t("gate.secureBackupInactive").as_ref()),
+        "{shown:?}"
+    );
 }

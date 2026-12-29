@@ -41,24 +41,6 @@ const PREFETCH_ROWS: usize = 15;
 const ROW_ESTIMATE: Pixels = px(48.);
 const VIEWPORT_REPORT_DELAY: Duration = Duration::from_millis(100);
 
-/// Names and pictures of everyone Core has a profile for, as one number: rows
-/// repaint only when it changes.
-fn profile_fingerprint(state: &koushi_gpui_bridge::state::AppState) -> u64 {
-    use std::hash::{Hash as _, Hasher as _};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for (id, profile) in &state.profile.users {
-        id.hash(&mut hasher);
-        profile.display_label.hash(&mut hasher);
-        profile.display_name.hash(&mut hasher);
-        profile
-            .avatar
-            .as_ref()
-            .map(|a| &a.mxc_uri)
-            .hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
 /// The parts of Core's state that change what rows show, as two numbers: the
 /// history-key request of the room, and whether its gaps are being repaired.
 fn chrome_fingerprint(state: &koushi_gpui_bridge::state::AppState, room_id: &str) -> (u64, u64) {
@@ -126,6 +108,8 @@ pub struct TimelineView {
     /// The bar moved the list: which rows are near is known at the next report.
     page_after_report: bool,
     painted: Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>,
+    pane_drawn: bool,
+    preview_rows_changed: bool,
     highlighted: Option<String>,
     pending_reveal: bool,
     follows_tail: bool,
@@ -135,7 +119,8 @@ pub struct TimelineView {
     previews_requested: HashSet<String>,
     /// What Core's profile cache held at the last paint: a quote names its sender
     /// from that cache, so a new or changed profile repaints the rows.
-    profiles_seen: u64,
+    profiles_seen:
+        koushi_gpui_bridge::state::SharedMap<String, koushi_gpui_bridge::state::UserProfile>,
     /// What rows draw from Core's state alone: history-key requests and the
     /// repair of gaps. A change repaints and measures the rows that show it.
     chrome_seen: (u64, u64),
@@ -174,20 +159,19 @@ impl TimelineView {
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, event, cx| match event {
                 StoreEvent::Timeline(event) => {
+                    if !this.model.applies_to(event) {
+                        return;
+                    }
                     let ops = this.model.apply(event);
+                    let rows_changed = !ops.is_empty();
                     this.mirror(ops, cx);
-                    // A message that was redacted or left the list takes its
-                    // player with it.
-                    this.release_players(0..this.model.items.len(), cx);
-                }
-                StoreEvent::Lagged => this.replay(cx),
-                StoreEvent::Core(_) => {
-                    let known = profile_fingerprint(this.store.read(cx).state());
-                    if known != this.profiles_seen {
-                        this.profiles_seen = known;
-                        cx.notify();
+                    if rows_changed {
+                        // A message that was redacted or left the list takes its
+                        // player with it.
+                        this.release_players(0..this.model.items.len(), cx);
                     }
                 }
+                StoreEvent::Lagged => this.replay(cx),
                 _ => {}
             }),
             // Media arriving can only change what a row draws, not its height.
@@ -202,6 +186,7 @@ impl TimelineView {
                 })
             },
         ];
+        let profiles_seen = store.read(cx).state().profile.users.clone();
         let this = Self {
             store,
             media,
@@ -215,12 +200,14 @@ impl TimelineView {
             unmeasured: false,
             page_after_report: false,
             painted: Rc::default(),
+            pane_drawn: true,
+            preview_rows_changed: false,
             highlighted: None,
             pending_reveal: false,
             follows_tail: true,
             open_groups: HashSet::new(),
             previews_requested: HashSet::new(),
-            profiles_seen: 0,
+            profiles_seen,
             chrome_seen: (0, 0),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -232,7 +219,12 @@ impl TimelineView {
     /// A new snapshot of Core's state: repaint rows whose extra lines changed,
     /// and measure them again; the reader's place is kept.
     fn state_changed(&mut self, cx: &mut Context<Self>) {
-        let seen = chrome_fingerprint(self.store.read(cx).state(), self.model.key.room_id());
+        let state = self.store.read(cx).state();
+        let seen = chrome_fingerprint(state, self.model.key.room_id());
+        if !self.profiles_seen.shares_snapshot(&state.profile.users) {
+            self.profiles_seen = state.profile.users.clone();
+            cx.notify();
+        }
         if seen == self.chrome_seen {
             return;
         }
@@ -310,6 +302,7 @@ impl TimelineView {
             item_ix: ix.saturating_sub(2),
             offset_in_item: px(0.),
         });
+        self.schedule_report(cx);
         cx.notify();
         true
     }
@@ -428,6 +421,7 @@ impl TimelineView {
         }
         if !ops.is_empty() {
             self.painted.borrow_mut().clear();
+            self.preview_rows_changed = true;
         }
         for op in ops {
             match op {
@@ -575,12 +569,52 @@ impl TimelineView {
         }
     }
 
+    /// Whether the pane is part of the window's layout. A covered pane reports
+    /// no viewport and waits for no link preview; it asks anew when it is drawn.
+    pub fn set_pane_drawn(&mut self, drawn: bool, cx: &mut Context<Self>) {
+        if self.pane_drawn == drawn {
+            return;
+        }
+        self.pane_drawn = drawn;
+        if !drawn {
+            self.painted.borrow_mut().clear();
+            self.report = None;
+            self.last_report = None;
+            self.visible = 0..0;
+            self.unmeasured = true;
+            if !self.previews_requested.is_empty() {
+                self.previews_requested.clear();
+                let key = self.model.key.clone();
+                self.store.read(cx).bridge().send(|request_id| {
+                    CoreCommand::Timeline(TimelineCommand::CancelLinkPreviews { request_id, key })
+                });
+            }
+        }
+    }
+
+    /// The first and last event last reported to Core as on screen.
+    #[cfg(feature = "local-qa")]
+    pub fn reported_rows(&self) -> Option<(Option<&str>, Option<&str>)> {
+        self.last_report.as_ref().map(|report| {
+            (
+                report.first_visible_event_id.as_deref(),
+                report.last_visible_event_id.as_deref(),
+            )
+        })
+    }
+
+    /// The events whose link previews were asked for and are awaited.
+    #[cfg(feature = "local-qa")]
+    pub fn awaited_previews(&self) -> Vec<&str> {
+        self.previews_requested.iter().map(String::as_str).collect()
+    }
+
     /// Tells Core which rows are on screen, once the list settles. Core derives
     /// read receipts and the display window from it.
     fn schedule_report(&mut self, cx: &mut Context<Self>) {
         // Not restarted by later changes: Core moves its window by these reports,
         // so they must keep coming during a long scroll.
-        if self.report.is_some() {
+        if !self.pane_drawn || self.report.is_some() {
             return;
         }
         self.report = Some(cx.spawn(async move |this, cx| {
@@ -593,6 +627,9 @@ impl TimelineView {
     }
 
     fn report_viewport(&mut self, cx: &mut Context<Self>) {
+        if !self.pane_drawn {
+            return;
+        }
         let height = self.list.viewport_bounds().size.height;
         if !self.model.loaded || height <= px(0.) {
             self.unmeasured = true;
@@ -607,7 +644,8 @@ impl TimelineView {
             self.unmeasured = true;
             return;
         };
-        if self.visible != (first..last + 1) {
+        let range_changed = self.visible != (first..last + 1);
+        if range_changed {
             // Rows ask for their pictures only while inside the viewport.
             self.visible = first..last + 1;
             cx.notify();
@@ -643,8 +681,12 @@ impl TimelineView {
             },
             ..Default::default()
         };
-        self.request_previews(first, last, cx);
-        if self.last_report.as_ref() != Some(&observation) {
+        let observation_changed = self.last_report.as_ref() != Some(&observation);
+        let rows_changed = std::mem::take(&mut self.preview_rows_changed);
+        if observation_changed || range_changed || rows_changed {
+            self.request_previews(first, last, cx);
+        }
+        if observation_changed {
             self.last_report = Some(observation.clone());
             let key = self.model.key.clone();
             self.store.read(cx).bridge().send(|request_id| {
@@ -708,70 +750,11 @@ impl TimelineView {
         let Some(item) = self.model.items.get(ix) else {
             return Empty.into_any_element();
         };
-        let previous = ix.checked_sub(1).and_then(|ix| self.model.items.get(ix));
-        let highlighted = matches!((&item.id, &self.highlighted),
-            (TimelineItemId::Event { event_id }, Some(id)) if event_id == id);
-        let first_unread = self
-            .model
-            .navigation
-            .as_ref()
-            .and_then(|n| n.first_unread_display_event_id.as_deref());
-        let unread_divider = matches!(&item.id, TimelineItemId::Event { event_id }
-            if first_unread == Some(event_id.as_str()));
-        let in_thread = matches!(self.model.key.kind, TimelineKind::Thread { .. });
-        // A reply to a thread in the room's timeline names the thread's root.
-        let root = item
-            .thread_root
-            .as_deref()
-            .filter(|_| !in_thread)
-            .and_then(|root| {
-                self.model.items.iter().find(|candidate| {
-                    matches!(&candidate.id, TimelineItemId::Event { event_id } if event_id == root)
-                })
-            })
-            .cloned();
-        let quoted_file = item
-            .reply_quote
-            .as_ref()
-            .filter(|quote| quote.media.is_some())
-            .and_then(|quote| {
-                self.model.items.iter().find_map(|candidate| {
-                    match (&candidate.id, &candidate.media) {
-                        (TimelineItemId::Event { event_id }, Some(media))
-                            if *event_id == quote.event_id =>
-                        {
-                            Some(row::QuotedFile {
-                                filename: media.filename.clone(),
-                                size: media.size,
-                                encrypted: media.source.encrypted,
-                            })
-                        }
-                        _ => None,
-                    }
-                })
-            });
-        let upload = match &item.id {
-            TimelineItemId::Transaction { transaction_id } => {
-                self.model.upload_progress.get(transaction_id).copied()
-            }
-            _ => None,
-        };
-        let on_screen = self.visible.contains(&ix);
-        let props = row::RowProps {
-            item: item.clone(),
-            previous: previous.cloned(),
-            in_thread,
-            root,
-            highlighted,
-            unread_divider,
-            group_open: self.group_is_open(item),
-            key: self.model.key.clone(),
-            view: cx.entity(),
-            store: self.store.clone(),
-            media: self.media.clone(),
-            on_screen,
-            quoted_file,
-            upload,
+        let group_open = self.group_is_open(item);
+        let content = if item.is_hidden || row::is_folded(item, group_open) {
+            Empty.into_any_element()
+        } else {
+            self.render_row_content(ix, item, group_open, window, cx)
         };
         // Missing history sits above the row that follows it, whatever that
         // row draws.
@@ -798,7 +781,7 @@ impl TimelineView {
             .relative()
             .w_full()
             .children(gap)
-            .child(row::render(props, window, cx))
+            .child(content)
             .child(
                 canvas(
                     move |bounds, _, _| painted.borrow_mut().push((ix, bounds)),
@@ -808,6 +791,72 @@ impl TimelineView {
                 .size_full(),
             )
             .into_any_element()
+    }
+
+    fn render_row_content(
+        &self,
+        ix: usize,
+        item: &TimelineItem,
+        group_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let continues_group = ix
+            .checked_sub(1)
+            .and_then(|ix| self.model.items.get(ix))
+            .is_some_and(|previous| row::continues(previous, item));
+        let highlighted = matches!((&item.id, &self.highlighted),
+            (TimelineItemId::Event { event_id }, Some(id)) if event_id == id);
+        let first_unread = self
+            .model
+            .navigation
+            .as_ref()
+            .and_then(|n| n.first_unread_display_event_id.as_deref());
+        let unread_divider = matches!(&item.id, TimelineItemId::Event { event_id }
+            if first_unread == Some(event_id.as_str()));
+        let in_thread = matches!(self.model.key.kind, TimelineKind::Thread { .. });
+        // A reply to a thread in the room's timeline names the thread's root.
+        let root = item
+            .thread_root
+            .as_deref()
+            .filter(|_| !in_thread)
+            .and_then(|root| self.model.event_item(root))
+            .cloned();
+        let quoted_file = item
+            .reply_quote
+            .as_ref()
+            .filter(|quote| quote.media.is_some())
+            .and_then(|quote| self.model.event_item(&quote.event_id))
+            .and_then(|candidate| candidate.media.as_ref())
+            .map(|media| row::QuotedFile {
+                filename: media.filename.clone(),
+                size: media.size,
+                encrypted: media.source.encrypted,
+            });
+        let upload = match &item.id {
+            TimelineItemId::Transaction { transaction_id } => {
+                self.model.upload_progress.get(transaction_id).copied()
+            }
+            _ => None,
+        };
+        let on_screen = self.visible.contains(&ix);
+        let props = row::RowProps {
+            item: item.clone(),
+            continues_group,
+            in_thread,
+            root,
+            highlighted,
+            unread_divider,
+            group_open,
+            key: self.model.key.clone(),
+            view: cx.entity(),
+            store: self.store.clone(),
+            media: self.media.clone(),
+            on_screen,
+            quoted_file,
+            upload,
+        };
+        row::render(props, window, cx)
     }
 }
 

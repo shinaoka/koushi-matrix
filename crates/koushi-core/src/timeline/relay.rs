@@ -23,10 +23,8 @@ use koushi_protocol::event::{
 use koushi_protocol::ids::{TimelineBatchId, TimelineGeneration, TimelineKey, TimelineKind};
 
 // BEGIN GENERATED SIBLING IMPORTS
-use super::actor::{
-    TimelineActor, TimelinePositionIndex, canonical_activity_window_action,
-    reserve_canonical_activity_action,
-};
+use super::activity_index::CanonicalActivityIndex;
+use super::actor::{TimelineActor, TimelinePositionIndex, reserve_canonical_activity_action};
 use super::batch_delta::BatchDelta;
 use super::diagnostics::{
     record_thread_projection, record_timeline_gap_projection_boundary, trace_timeline_diffs,
@@ -42,8 +40,8 @@ use super::gap_repair::{
 use super::item_projection::{
     ReceiptObservationTarget, apply_link_previews_to_item, apply_timeline_item_visibility,
     apply_timeline_item_visibility_to_diff, cache_sdk_item_media_source,
-    emit_live_receipt_observation_actions, emit_receipt_observation_actions,
-    live_event_receipts_from_sdk_items, receipts_by_row,
+    compact_receipt_summaries_by_row, emit_compact_receipt_summary_actions,
+    emit_receipt_observation_actions, live_event_receipts_from_sdk_items, receipts_by_row,
     sdk_item_to_timeline_item_with_send_states, sdk_vector_diffs_to_timeline_diffs,
     thread_auto_requestable_event_id, timeline_item_event_id, timeline_room_id,
 };
@@ -293,6 +291,100 @@ impl TimelineRelayBatch {
     }
 }
 
+/// Incremental evidence of undecryptable SDK items in the room window (#2795).
+///
+/// Updates follow the diff stream by event identity. A removal/truncate cannot
+/// name the removed event without the SDK list, so it requests a rebuild only
+/// while some UTD evidence exists; the common no-UTD diff batch never scans the
+/// timeline. Resets and recovery snapshots rebuild from the authoritative list.
+#[derive(Default)]
+pub(super) struct HistoryUndecryptableEvidence {
+    event_ids: HashSet<String>,
+    untracked: bool,
+    needs_rebuild: bool,
+}
+
+impl HistoryUndecryptableEvidence {
+    fn observe_event(&mut self, event_id: Option<&str>, is_utd: bool) {
+        match event_id {
+            Some(event_id) => {
+                if is_utd {
+                    self.event_ids.insert(event_id.to_owned());
+                } else {
+                    self.event_ids.remove(event_id);
+                }
+            }
+            None if is_utd => self.untracked = true,
+            None => {}
+        }
+    }
+
+    fn observe_item(&mut self, item: &SdkTimelineItem) {
+        let Some(event) = item.as_event() else {
+            return;
+        };
+        let is_utd = event.content().as_unable_to_decrypt().is_some();
+        self.observe_event(event.event_id().map(|id| id.as_str()), is_utd);
+    }
+
+    fn observe_removal(&mut self) {
+        if !self.event_ids.is_empty() || self.untracked {
+            self.needs_rebuild = true;
+        }
+    }
+
+    pub(super) fn rebuild_from_items<'a>(
+        &mut self,
+        items: impl IntoIterator<Item = &'a Arc<SdkTimelineItem>>,
+    ) {
+        self.event_ids.clear();
+        self.untracked = false;
+        self.needs_rebuild = false;
+        for item in items {
+            self.observe_item(item);
+        }
+    }
+
+    pub(super) fn observe_diff(&mut self, diff: &eyeball_im::VectorDiff<Arc<SdkTimelineItem>>) {
+        match diff {
+            eyeball_im::VectorDiff::PushFront { value }
+            | eyeball_im::VectorDiff::PushBack { value }
+            | eyeball_im::VectorDiff::Insert { value, .. }
+            | eyeball_im::VectorDiff::Set { value, .. } => self.observe_item(value),
+            eyeball_im::VectorDiff::Append { values } => {
+                for value in values {
+                    self.observe_item(value);
+                }
+            }
+            eyeball_im::VectorDiff::Reset { values } => {
+                self.event_ids.clear();
+                self.untracked = false;
+                self.needs_rebuild = false;
+                for value in values {
+                    self.observe_item(value);
+                }
+            }
+            eyeball_im::VectorDiff::Clear => {
+                self.event_ids.clear();
+                self.untracked = false;
+                self.needs_rebuild = false;
+            }
+            eyeball_im::VectorDiff::Remove { .. }
+            | eyeball_im::VectorDiff::Truncate { .. }
+            | eyeball_im::VectorDiff::PopFront
+            | eyeball_im::VectorDiff::PopBack => self.observe_removal(),
+        }
+    }
+
+    pub(super) fn has_utd(&self) -> bool {
+        self.untracked || !self.event_ids.is_empty()
+    }
+
+    pub(super) fn needs_rebuild(&self) -> bool {
+        self.needs_rebuild
+    }
+}
+
 /// Decide whether the room timeline can report a history-decryption observation.
 ///
 /// Any visible UTD event immediately opens/keeps the recovery window (`Some(true)`).
@@ -361,7 +453,7 @@ impl TimelineActor {
             executor::sleep(schedule.delay),
         ));
     }
-    pub(super) async fn report_history_decryption(&self) {
+    pub(super) async fn report_history_decryption(&mut self) {
         let Some(tx) = &self.history_recovery else {
             return;
         };
@@ -371,11 +463,12 @@ impl TimelineActor {
         ) {
             return;
         }
-        let items = self.timeline.items().await;
-        let has_utd = items
-            .iter()
-            .filter_map(|item| item.as_event())
-            .any(|event| event.content().as_unable_to_decrypt().is_some());
+        if self.history_undecryptable_evidence.needs_rebuild() {
+            let items = self.timeline.items().await;
+            self.history_undecryptable_evidence
+                .rebuild_from_items(items.iter());
+        }
+        let has_utd = self.history_undecryptable_evidence.has_utd();
         let Some(unresolved) = history_decryption_observation(
             has_utd,
             self.gap_repair.continuity(),
@@ -414,6 +507,9 @@ impl TimelineActor {
             && diffs.iter().any(sdk_diff_can_change_continuity)
         {
             self.gap_repair.invalidate_continuity();
+        }
+        for diff in &diffs {
+            self.history_undecryptable_evidence.observe_diff(diff);
         }
         self.report_history_decryption().await;
         // #478: start/join standard-only recovery for genuine missing-session
@@ -715,6 +811,11 @@ impl TimelineActor {
         let previous_len = self.navigation_items.len();
         let raw_delta = BatchDelta::new(previous_len, &core_diffs);
         let replaced_items = raw_delta.copy_replaced(&self.navigation_items);
+        let position_index_unchanged = super::actor::timeline_position_index_unchanged(
+            &core_diffs,
+            &replaced_items,
+            raw_delta.added(),
+        );
         // #2713: an unloaded row has not changed, and must not be handled as if
         // it had been removed from the room.
         let evicted = if matches!(self.key.kind, TimelineKind::Room { .. }) {
@@ -797,12 +898,14 @@ impl TimelineActor {
             |projection_lease, projected_batch, navigation_items, display_projection| {
                 // State and synchronous batch-derived publications share this
                 // one generation lease; a stale actor commits neither half.
-                self.position_tx
-                    .send_replace(Arc::new(TimelinePositionIndex::from_items(
-                        self.actor_generation,
-                        self.generation,
-                        navigation_items,
-                    )));
+                if !position_index_unchanged {
+                    self.position_tx
+                        .send_replace(Arc::new(TimelinePositionIndex::from_items(
+                            self.actor_generation,
+                            self.generation,
+                            navigation_items,
+                        )));
+                }
                 self.diff_batch_seq = self.diff_batch_seq.wrapping_add(1);
                 for diff in &sdk_diffs {
                     Self::apply_sdk_media_cache_diff(&mut self.media_sources, diff);
@@ -864,6 +967,15 @@ impl TimelineActor {
             return;
         };
         drop(thread_summary_commit_lease);
+        let committed_added = BatchDelta::new(previous_len, &core_diffs);
+        self.thread_activity_index.apply_batch(
+            evicted_items.iter().chain(replaced_items.iter()),
+            committed_added.added(),
+        );
+        self.quote_dependency_index.apply_batch(
+            evicted_items.iter().chain(replaced_items.iter()),
+            committed_added.added(),
+        );
         self.follow_evicted_rows(&core_diffs, &evicted_items, &replaced_items, previous_len);
         // #2545 stage 5: a quote kept for a consumed interim registration
         // leaves with the last resident row quoting it.
@@ -959,11 +1071,21 @@ impl TimelineActor {
             BatchDelta::new(previous_len, &core_diffs).added(),
         ));
 
-        if let Some(activity_permit) = activity_permit {
-            activity_permit.send(vec![
-                canonical_activity_window_action(&self.key, &self.navigation_items)
-                    .expect("room canonical Activity action"),
-            ]);
+        // The permit is given back unused when the batch changed nothing that
+        // Activity shows.
+        if let Some(index) = &mut self.canonical_activity_index {
+            let delta = index.apply_batch(
+                evicted_items.iter().chain(replaced_items.iter()),
+                BatchDelta::new(previous_len, &core_diffs).added(),
+                &self.navigation_items,
+                &self.position_tx.borrow().ranks,
+                &mut self.preview_cache,
+            );
+            if let Some(activity_permit) = activity_permit
+                && let Some(action) = index.change_action(delta)
+            {
+                activity_permit.send(vec![action]);
+            }
         }
         drop(activity_commit_lease);
         self.publish_sender_device_window();
@@ -986,8 +1108,15 @@ impl TimelineActor {
             return;
         }
 
-        if let Some((room_id, receipts_by_event)) = receipts_action
-            && !emit_live_receipt_observation_actions(
+        if let Some((room_id, changed_event_ids)) = receipts_action {
+            let summaries = compact_receipt_summaries_by_row(
+                &self.display_projection,
+                &self.receipt_endpoints,
+                changed_event_ids,
+                self.own_user_id.as_deref(),
+                &self.ignored_user_ids,
+            );
+            if !emit_compact_receipt_summary_actions(
                 self.session.as_ref(),
                 &self.action_tx,
                 &self.timeline_actor_generations,
@@ -995,15 +1124,16 @@ impl TimelineActor {
                 self.actor_generation,
                 &room_id,
                 &self.ignored_user_ids,
-                receipts_by_row(
-                    &self.display_projection,
-                    &self.receipt_endpoints,
-                    receipts_by_event,
-                ),
+                summaries,
+                ReceiptObservationTarget::Live {
+                    scope: super::item_projection::receipt_scope_for_timeline_kind(&self.key.kind),
+                    scoped_event_ids: Vec::new(),
+                },
             )
             .await
-        {
-            return;
+            {
+                return;
+            }
         }
 
         // #2286: a member's rename or new avatar is published here as a profile
@@ -1048,7 +1178,9 @@ impl TimelineActor {
         // stop being delivered, instead of inferring it from a room badge. Runs once
         // per room actor, for the first root the room window exposes.
         let thread_delivery_diagnostic = match &self.key.kind {
-            TimelineKind::Room { room_id } if !self.thread_delivery_diagnosed => {
+            TimelineKind::Room { room_id }
+                if !self.thread_delivery_diagnosed && self.account_visibility.is_shown() =>
+            {
                 match room_thread_diagnostic_candidate(&self.navigation_items) {
                     Some((root_event_id, latest_reply_id)) => {
                         self.thread_delivery_diagnosed = true;
@@ -1315,6 +1447,8 @@ impl TimelineActor {
         // 3. Acquire the authoritative snapshot and its matching replacement
         //    stream from one SDK subscription boundary.
         let current_items = prepared.snapshot;
+        self.history_undecryptable_evidence
+            .rebuild_from_items(current_items.iter());
         let snapshot_gap_repair_projections = current_items
             .iter()
             .filter_map(|item| {
@@ -1429,13 +1563,22 @@ impl TimelineActor {
             drop(activity_permit);
             return;
         }
-        if let Some(activity_permit) = activity_permit {
-            activity_permit.send(vec![
-                canonical_activity_window_action(&self.key, &self.navigation_items)
-                    .expect("room recovery Activity action"),
-            ]);
+        self.preview_cache.clear();
+        self.canonical_activity_index = CanonicalActivityIndex::from_items(
+            &self.key,
+            &self.navigation_items,
+            &mut self.preview_cache,
+        );
+        if let Some(activity_permit) = activity_permit
+            && let Some(index) = &self.canonical_activity_index
+        {
+            activity_permit.send(vec![index.window_action()]);
         }
         drop(activity_commit_lease);
+        self.thread_activity_index =
+            super::thread_projection::RoomThreadActivityIndex::from_items(&self.navigation_items);
+        self.quote_dependency_index =
+            super::reply_quote_hydration::QuoteDependencyIndex::from_items(&self.navigation_items);
         self.sweep_reply_quotes_after_projection().await;
         self.publish_sender_device_window();
         if let Some(receipt_observation) = receipt_observation
@@ -2049,6 +2192,8 @@ pub(super) async fn run_diff_relay(
     }
 }
 
+#[cfg(test)]
+mod account_demand_tests;
 #[cfg(test)]
 mod batch_copy_tests;
 #[cfg(test)]

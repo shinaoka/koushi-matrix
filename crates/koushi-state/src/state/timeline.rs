@@ -1269,7 +1269,15 @@ pub struct AssistantDraftMarker {
     pub revision: ComposerDraftRevision,
 }
 
-#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+static NEXT_DRAFT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn next_draft_revision() -> u64 {
+    NEXT_DRAFT_REVISION
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .wrapping_add(1)
+}
+
+#[derive(Default, Serialize, Deserialize)]
 pub struct ComposerDraftStore {
     #[serde(
         default,
@@ -1322,7 +1330,82 @@ pub struct ComposerDraftStore {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub thread_reply_targets:
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    /// Unique local revision token for change detection without cloning or
+    /// comparing the whole draft store. Clones share the token; a mutation
+    /// mints a new one. Not persisted and not part of equality unless the
+    /// tokens are equal and nonzero.
+    #[serde(skip)]
+    revision: u64,
 }
+
+impl Clone for ComposerDraftStore {
+    fn clone(&self) -> Self {
+        #[cfg(any(test, feature = "test-hooks"))]
+        super::shared::counters::record_draft_clone();
+        Self {
+            rooms: self.rooms.clone(),
+            threads: self.threads.clone(),
+            room_revisions: self.room_revisions.clone(),
+            thread_revisions: self.thread_revisions.clone(),
+            room_last_accepted_clear_revisions: self.room_last_accepted_clear_revisions.clone(),
+            thread_last_accepted_clear_revisions: self.thread_last_accepted_clear_revisions.clone(),
+            quiescent_room_lru: self.quiescent_room_lru.clone(),
+            quiescent_thread_lru: self.quiescent_thread_lru.clone(),
+            room_assistant_markers: self.room_assistant_markers.clone(),
+            thread_assistant_markers: self.thread_assistant_markers.clone(),
+            room_reply_targets: self.room_reply_targets.clone(),
+            thread_reply_targets: self.thread_reply_targets.clone(),
+            revision: self.revision,
+        }
+    }
+}
+
+impl PartialEq for ComposerDraftStore {
+    fn eq(&self, other: &Self) -> bool {
+        if self.revision != 0 && self.revision == other.revision {
+            return true;
+        }
+        #[cfg(any(test, feature = "test-hooks"))]
+        {
+            let entries = self.rooms.len()
+                + self.rooms.values().map(|_| 1).sum::<usize>()
+                + self.threads.len()
+                + self.threads.values().map(BTreeMap::len).sum::<usize>()
+                + self.room_revisions.len()
+                + self.thread_revisions.len()
+                + self.room_last_accepted_clear_revisions.len()
+                + self.thread_last_accepted_clear_revisions.len()
+                + self.quiescent_room_lru.len()
+                + self.quiescent_thread_lru.len()
+                + self.room_assistant_markers.len()
+                + self.thread_assistant_markers.len()
+                + self.room_reply_targets.len()
+                + self.thread_reply_targets.len()
+                + other.rooms.len()
+                + other.threads.len()
+                + other.room_revisions.len()
+                + other.thread_revisions.len();
+            for _ in 0..entries {
+                super::shared::counters::record_draft_entry_visit();
+            }
+        }
+        self.rooms == other.rooms
+            && self.threads == other.threads
+            && self.room_revisions == other.room_revisions
+            && self.thread_revisions == other.thread_revisions
+            && self.room_last_accepted_clear_revisions == other.room_last_accepted_clear_revisions
+            && self.thread_last_accepted_clear_revisions
+                == other.thread_last_accepted_clear_revisions
+            && self.quiescent_room_lru == other.quiescent_room_lru
+            && self.quiescent_thread_lru == other.quiescent_thread_lru
+            && self.room_assistant_markers == other.room_assistant_markers
+            && self.thread_assistant_markers == other.thread_assistant_markers
+            && self.room_reply_targets == other.room_reply_targets
+            && self.thread_reply_targets == other.thread_reply_targets
+    }
+}
+
+impl Eq for ComposerDraftStore {}
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -1385,6 +1468,26 @@ pub const MAX_PERSISTED_COMPOSER_DRAFT_ROOM_COUNT: usize = 128;
 pub const MAX_PERSISTED_COMPOSER_DRAFT_THREAD_COUNT: usize = 256;
 
 impl ComposerDraftStore {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn mark_changed(&mut self) {
+        self.revision = next_draft_revision();
+    }
+
+    /// Replace the whole store (loaded drafts or a reset) while advancing the
+    /// local revision so a caller can observe the change without comparing.
+    pub fn replace_with(&mut self, store: Self) {
+        *self = store;
+        self.revision = next_draft_revision();
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+        self.revision = next_draft_revision();
+    }
+
     pub fn is_empty(&self) -> bool {
         self.rooms.is_empty()
             && self.threads.is_empty()
@@ -1439,6 +1542,7 @@ impl ComposerDraftStore {
         if self.target_is_empty(target) {
             return;
         }
+        self.mark_changed();
         match target {
             ComposerTarget::Main { room_id } => match reply_to_event_id {
                 Some(event_id) => {
@@ -1607,7 +1711,7 @@ impl ComposerDraftStore {
     /// #1644: drop the marker of `target` and nothing else. Returns whether a
     /// marker was removed.
     pub fn dismiss_assistant_marker(&mut self, target: &ComposerTarget) -> bool {
-        match target {
+        let changed = match target {
             ComposerTarget::Main { room_id } => {
                 self.room_assistant_markers.remove(room_id).is_some()
             }
@@ -1615,7 +1719,11 @@ impl ComposerDraftStore {
                 room_id,
                 root_event_id,
             } => self.remove_thread_assistant_marker(room_id, root_event_id),
+        };
+        if changed {
+            self.mark_changed();
         }
+        changed
     }
 
     fn remove_thread_assistant_marker(&mut self, room_id: &str, root_event_id: &str) -> bool {
@@ -1685,6 +1793,7 @@ impl ComposerDraftStore {
             self.rooms.insert(room_id.clone(), document);
             self.remove_room_from_lru(&room_id);
         }
+        self.mark_changed();
         Ok(true)
     }
 
@@ -1709,6 +1818,7 @@ impl ComposerDraftStore {
         } else {
             self.touch_quiescent_room(room_id);
         }
+        self.mark_changed();
         Ok(revision)
     }
 
@@ -1732,6 +1842,7 @@ impl ComposerDraftStore {
         } else {
             self.touch_quiescent_room(room_id);
         }
+        self.mark_changed();
         Ok(revision)
     }
 
@@ -1759,6 +1870,7 @@ impl ComposerDraftStore {
         } else {
             self.touch_quiescent_thread(room_id, root_event_id);
         }
+        self.mark_changed();
         Ok(revision)
     }
 
@@ -1769,6 +1881,7 @@ impl ComposerDraftStore {
         self.room_revisions.remove(room_id);
         self.room_last_accepted_clear_revisions.remove(room_id);
         self.remove_room_from_lru(room_id);
+        self.mark_changed();
     }
 
     pub fn composer_for_thread(&self, room_id: &str, root_event_id: &str) -> ComposerState {
@@ -1847,6 +1960,7 @@ impl ComposerDraftStore {
                 .insert(root_event_id.clone(), document);
             self.remove_thread_from_lru(&room_id, &root_event_id);
         }
+        self.mark_changed();
         Ok(true)
     }
 
@@ -1879,6 +1993,7 @@ impl ComposerDraftStore {
         } else {
             self.touch_quiescent_thread(room_id, root_event_id);
         }
+        self.mark_changed();
         Ok(revision)
     }
 
@@ -1906,6 +2021,7 @@ impl ComposerDraftStore {
             self.thread_last_accepted_clear_revisions.remove(room_id);
         }
         self.remove_thread_from_lru(room_id, root_event_id);
+        self.mark_changed();
     }
 
     fn remove_thread_content(&mut self, room_id: &str, root_event_id: &str) {
@@ -1923,6 +2039,12 @@ impl ComposerDraftStore {
     }
 
     pub fn reconcile_lifecycle(&mut self, protection: &ComposerDraftProtection) {
+        let before_room_lru = self.quiescent_room_lru.clone();
+        let before_thread_lru = self.quiescent_thread_lru.clone();
+        let before_room_revisions = self.room_revisions.len();
+        let before_thread_revisions = self.thread_revisions.len();
+        let before_room_clear = self.room_last_accepted_clear_revisions.len();
+        let before_thread_clear = self.thread_last_accepted_clear_revisions.len();
         self.quiescent_room_lru.retain(|room_id| {
             self.room_revisions.contains_key(room_id)
                 && !self.rooms.contains_key(room_id)
@@ -2073,6 +2195,15 @@ impl ComposerDraftStore {
                 );
             }
         }
+        if self.quiescent_room_lru != before_room_lru
+            || self.quiescent_thread_lru != before_thread_lru
+            || self.room_revisions.len() != before_room_revisions
+            || self.thread_revisions.len() != before_thread_revisions
+            || self.room_last_accepted_clear_revisions.len() != before_room_clear
+            || self.thread_last_accepted_clear_revisions.len() != before_thread_clear
+        {
+            self.mark_changed();
+        }
     }
 
     pub fn quiescent_room_tombstone_count(&self) -> usize {
@@ -2121,6 +2252,20 @@ impl ComposerDraftStore {
     }
 
     pub fn retain_rooms(&mut self, room_ids: &BTreeSet<String>) {
+        let before = (
+            self.rooms.len(),
+            self.threads.len(),
+            self.room_revisions.len(),
+            self.thread_revisions.len(),
+            self.room_last_accepted_clear_revisions.len(),
+            self.thread_last_accepted_clear_revisions.len(),
+            self.quiescent_room_lru.len(),
+            self.quiescent_thread_lru.len(),
+            self.room_assistant_markers.len(),
+            self.thread_assistant_markers.len(),
+            self.room_reply_targets.len(),
+            self.thread_reply_targets.len(),
+        );
         self.rooms.retain(|room_id, _| room_ids.contains(room_id));
         self.threads
             .retain(|room_id, room_threads| room_ids.contains(room_id) && !room_threads.is_empty());
@@ -2144,6 +2289,23 @@ impl ComposerDraftStore {
             .retain(|room_id, _| room_ids.contains(room_id));
         self.thread_reply_targets
             .retain(|room_id, targets| room_ids.contains(room_id) && !targets.is_empty());
+        let after = (
+            self.rooms.len(),
+            self.threads.len(),
+            self.room_revisions.len(),
+            self.thread_revisions.len(),
+            self.room_last_accepted_clear_revisions.len(),
+            self.thread_last_accepted_clear_revisions.len(),
+            self.quiescent_room_lru.len(),
+            self.quiescent_thread_lru.len(),
+            self.room_assistant_markers.len(),
+            self.thread_assistant_markers.len(),
+            self.room_reply_targets.len(),
+            self.thread_reply_targets.len(),
+        );
+        if after != before {
+            self.mark_changed();
+        }
     }
 
     pub fn persisted_projection(

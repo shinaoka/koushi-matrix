@@ -38,6 +38,7 @@ pub struct TimelineModel {
     pub gaps: Vec<TimelineGapPosition>,
     /// How far each pending media message has been uploaded, by transaction.
     pub upload_progress: HashMap<String, MediaTransferProgress>,
+    event_positions: HashMap<String, usize>,
     generation: Option<TimelineGeneration>,
     /// The projection Core names a reader list by. A replay may leave it out,
     /// so the last one stays.
@@ -57,9 +58,57 @@ impl TimelineModel {
             needs_replay: false,
             gaps: Vec::new(),
             upload_progress: HashMap::new(),
+            event_positions: HashMap::new(),
             generation: None,
             projection: None,
             gap_generation: 0,
+        }
+    }
+
+    fn index_events(&mut self) {
+        self.event_positions.clear();
+        for (index, item) in self.items.iter().enumerate() {
+            if let TimelineItemId::Event { event_id } = &item.id {
+                self.event_positions
+                    .entry(event_id.clone())
+                    .or_insert(index);
+            }
+        }
+    }
+
+    pub fn event_item(&self, event_id: &str) -> Option<&TimelineItem> {
+        self.event_positions
+            .get(event_id)
+            .and_then(|&ix| self.items.get(ix))
+    }
+
+    /// Whether `event` targets this timeline or is a global timeline update.
+    /// Used by the renderer to skip list/report/player work for unrelated keys.
+    pub fn applies_to(&self, event: &TimelineEvent) -> bool {
+        match event {
+            TimelineEvent::InitialItems { key, .. }
+            | TimelineEvent::ItemsUpdated { key, .. }
+            | TimelineEvent::PaginationStateChanged { key, .. }
+            | TimelineEvent::NavigationUpdated { key, .. }
+            | TimelineEvent::GapPositionsUpdated { key, .. }
+            | TimelineEvent::SendCompleted { key, .. }
+            | TimelineEvent::MediaUploadProgress { key, .. }
+            | TimelineEvent::ResyncRequired { key, .. } => *key == self.key,
+            TimelineEvent::DisplayLabelsUpdated { .. }
+            | TimelineEvent::DisplayPolicyUpdated { .. } => true,
+            TimelineEvent::GapRepairReleased { .. }
+            | TimelineEvent::FocusedLiveTailReached { .. }
+            | TimelineEvent::MediaSendQueued { .. }
+            | TimelineEvent::SubmissionAccepted { .. }
+            | TimelineEvent::SubmissionRejected { .. }
+            | TimelineEvent::MessageForwarded { .. }
+            | TimelineEvent::MessageSourceLoaded { .. }
+            | TimelineEvent::MediaDownloadProgress { .. }
+            | TimelineEvent::MediaDownloadCompleted { .. }
+            | TimelineEvent::MediaDownloadFailed { .. }
+            | TimelineEvent::PollStarted { .. }
+            | TimelineEvent::PollVoteCast { .. }
+            | TimelineEvent::PollEnded { .. } => false,
         }
     }
 
@@ -94,6 +143,7 @@ impl TimelineModel {
                 self.gap_generation = 0;
                 let first = !std::mem::replace(&mut self.loaded, true);
                 let old = std::mem::replace(&mut self.items, items.clone());
+                self.index_events();
                 if first {
                     vec![ListOp::Reset(self.items.len())]
                 } else {
@@ -110,6 +160,7 @@ impl TimelineModel {
                 self.needs_replay |= !diffs
                     .iter()
                     .all(|diff| apply_diff(&mut self.items, diff, &mut before));
+                self.index_events();
                 reconcile(&before.rows(&self.items), &self.items)
             }
             TimelineEvent::PaginationStateChanged {
@@ -444,6 +495,26 @@ mod tests {
         model
     }
 
+    #[test]
+    fn event_lookup_tracks_new_positions_and_removals() {
+        for size in [4, 1_000] {
+            let mut model = model(&(0..size).collect::<Vec<_>>());
+            model.index_events();
+            let target = format!("$event-{}", size - 1);
+            assert_eq!(model.event_item(&target), model.items.last());
+            model.items.rotate_right(1);
+            model.items.retain(|item| {
+                item.id
+                    != (TimelineItemId::Event {
+                        event_id: "$event-0".into(),
+                    })
+            });
+            model.index_events();
+            assert_eq!(model.event_item(&target), model.items.first());
+            assert!(model.event_item("$event-0").is_none());
+        }
+    }
+
     /// The rows before a batch are the old rows, whatever the batch did.
     #[test]
     fn the_rows_before_a_batch_are_recovered() {
@@ -550,5 +621,47 @@ mod tests {
         .unwrap();
         assert_eq!(model.apply(&done), [ListOp::Remeasure(0..1)]);
         assert!(model.upload_progress.is_empty());
+    }
+    #[test]
+    fn unrelated_timeline_keys_and_metadata_events_are_distinguished() {
+        let model = model(&[1, 2]);
+        let same_key: TimelineKey = model.key.clone();
+        let other_key: TimelineKey = serde_json::from_value(serde_json::json!({
+            "account_key": "@member1:example.invalid",
+            "kind": {"Room": {"room_id": "!other:example.invalid"}},
+        }))
+        .unwrap();
+        let event = |kind: &str, key: &TimelineKey| -> TimelineEvent {
+            match kind {
+                "ItemsUpdated" => serde_json::from_value(serde_json::json!({
+                    "ItemsUpdated": {"key": key, "generation": 0, "batch_id": 0, "diffs": []},
+                }))
+                .unwrap(),
+                "ResyncRequired" => serde_json::from_value(serde_json::json!({
+                    "ResyncRequired": {"key": key, "reason": "QueueOverflow"},
+                }))
+                .unwrap(),
+                _ => unreachable!(),
+            }
+        };
+        assert!(model.applies_to(&event("ItemsUpdated", &same_key)));
+        assert!(!model.applies_to(&event("ItemsUpdated", &other_key)));
+        assert!(model.applies_to(&event("ResyncRequired", &same_key)));
+        assert!(!model.applies_to(&event("ResyncRequired", &other_key)));
+        let labels: TimelineEvent = serde_json::from_value(serde_json::json!({
+            "DisplayLabelsUpdated": {"labels": []},
+        }))
+        .unwrap();
+        assert!(model.applies_to(&labels), "global labels reach every view");
+        let download: TimelineEvent = serde_json::from_value(serde_json::json!({
+            "MediaDownloadProgress": {
+                "request_id": {"connection_id": 1, "sequence": 1},
+                "key": same_key,
+                "event_id": "$event-1",
+                "progress": {"current": 1, "total": 2},
+            },
+        }))
+        .unwrap();
+        assert!(!model.applies_to(&download));
     }
 }

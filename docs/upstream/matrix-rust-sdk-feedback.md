@@ -2230,3 +2230,44 @@ diagnostics and tests without room, chunk, event or content identities.
 Upstreaming intent: propose these as generic bounded persisted-chunk helpers
 for caches that need to resume paging inside a chunk; remove the fork accessors
 when equivalent upstream APIs are available.
+
+## 2026-12-29 (#2724): unread counts from an index of the resident events
+
+Each update of the unread counts of a room parsed every resident event, and
+looked up in the store every relation target that is not resident. A sync
+without a new event, or a receipt, therefore cost as much as the whole loaded
+window. The patch is on the fork branch `koushi/2724-unread-facts`:
+
+- `RoomUnreadIndex` (`caches/read_receipts/room_index.rs`) keeps for each
+  resident event what the counts need (relation, own event, in a thread, unread,
+  notification, mention), with totals per chunk. The receipt search and the
+  counts use the totals of whole chunks, and visit events only in the chunk of
+  the receipt.
+- It has its own reader of the updates of the linked chunk
+  (`LinkedChunk::update_reader`). These include the chunks loaded, unloaded,
+  trimmed and cleared, which the store is never told. If the index and the
+  linked chunk ever disagree on a position, the index is rebuilt from the
+  resident events, and `rebuilds` counts it.
+- A relation target that is not resident is looked up once.
+  `EventCacheStoreLockGuard::watch_events` returns a `StoredEventWatch`, and
+  every write through the guard reports the events it wrote, so a target that
+  changes only in the store is looked up again. A write that may remove events
+  reports all of them. Writes of another process make the lock dirty, which
+  already reloads the caches and so clears the index.
+- `EventCacheMemoryDiagnostics::unread_work` counts the events parsed, the
+  events visited, the target lookups and the rebuilds, without identities.
+
+Stored data, the counts and when they are updated do not change. The partial
+counts kept across an unload (#2614) work as before.
+
+Tests: `caches::room::unread_index_tests` runs random scenarios on a SQLite
+store, and counts the work for windows of 100 to 10,000 events. In the unit
+tests of `matrix-sdk`, every update of the counts of a room is also compared
+with the full computation.
+
+Known limits: thread caches still read all their resident events. When a target
+of many events changes, the chunks of these events are visited once, without
+parsing.
+
+Upstreaming intent: propose the index with the store watch, since the full scan
+is also upstream's. The update reader is a small addition on its own.

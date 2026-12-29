@@ -3307,9 +3307,9 @@ export function checkCoreTimelineReceiptTracking() {
 export function checkCoreTimelineReceiptObservationDelivery() {
   const rule = "core.timeline.receipt_observation_delivery";
   const diff = timelineItemBody("relay.rs", "async fn handle_diff_batch");
-  const delivery = timelineItemBody("item_projection.rs", "async fn emit_receipt_observation_actions");
+  const delivery = timelineItemBody("item_projection.rs", "async fn emit_compact_receipt_summary_actions");
   const failures = [];
-  if (!diff?.includes("emit_live_receipt_observation_actions")) failures.push(sourceContractFailure(rule, "receipt diffs bypass the production observation path"));
+  if (!diff?.includes("emit_compact_receipt_summary_actions")) failures.push(sourceContractFailure(rule, "receipt diffs bypass the production observation path"));
   if (!delivery?.includes("send_generation_fenced")) failures.push(sourceContractFailure(rule, "receipt actions lack generation fencing"));
   if (diff?.includes("try_send(vec![action])")) failures.push(sourceContractFailure(rule, "receipt actions use lossy delivery"));
   return failures;
@@ -3317,9 +3317,9 @@ export function checkCoreTimelineReceiptObservationDelivery() {
 
 export function checkCoreTimelineInitialReceiptObservation() {
   const rule = "core.timeline.initial_receipt_observation";
-  const startup = timelineSection("actor.rs", "let initial_receipts = live_event_receipts_from_sdk_items", "let thread_attention = ThreadAttentionTracker::hydrate");
+  const startup = timelineSection("actor.rs", "let initial_receipt_scope = receipt_scope_for_timeline_kind(&key.kind);", "let thread_attention = ThreadAttentionTracker::hydrate");
   const failures = [];
-  if (!startup?.includes("emit_receipt_observation_actions")) failures.push(sourceContractFailure(rule, "initial receipts bypass local profile observation"));
+  if (!startup?.includes("emit_compact_receipt_summary_actions")) failures.push(sourceContractFailure(rule, "initial receipts bypass local profile observation"));
   if (startup?.includes("LiveRoomReceiptsUpdated {")) failures.push(sourceContractFailure(rule, "initial receipts bypass the ordered receipt batch"));
   if (startup?.includes("try_send(actions)")) failures.push(sourceContractFailure(rule, "initial receipts use lossy delivery"));
   return failures;

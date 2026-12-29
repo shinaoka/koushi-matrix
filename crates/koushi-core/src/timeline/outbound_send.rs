@@ -43,6 +43,7 @@ use koushi_protocol::ids::{RequestId, TimelineKey, TimelineKind};
 // BEGIN GENERATED SIBLING IMPORTS
 use super::actor::{
     TimelineActor, TimelineActorCleanupIngress, TimelineActorMessage, emit_app_action_reliable,
+    reserve_canonical_activity_action,
 };
 use super::composer::{
     build_room_message_content_from_composer_document_with_packs,
@@ -2579,9 +2580,12 @@ impl TimelineActor {
             .await;
         }
         trace_timeline_items("send_queue_lagged_initial", &self.key, &items);
-        // #1851: the lease comes first, as in the room recovery path. Seeding the
-        // shared thread-root service before admission would leave a rejected
-        // recovery's summaries behind in state that outlives this actor.
+        let activity_permit = reserve_canonical_activity_action(&self.action_tx, &self.key).await;
+        if matches!(self.key.kind, TimelineKind::Room { .. }) && activity_permit.is_none() {
+            return;
+        }
+        // #1851: acquire the lease before seeding the shared thread-root service,
+        // so a rejected recovery cannot leave summaries behind in shared state.
         let Some(lease) = self
             .timeline_actor_generations
             .try_acquire(&self.key, self.actor_generation)
@@ -2629,6 +2633,28 @@ impl TimelineActor {
             },
             || {},
         );
+        // The replacement window came without diffs, so everything the batches
+        // maintain is rebuilt from it.
+        self.position_tx
+            .send_replace(Arc::new(super::actor::TimelinePositionIndex::from_items(
+                self.actor_generation,
+                self.generation,
+                &self.navigation_items,
+            )));
+        self.canonical_activity_index = super::activity_index::CanonicalActivityIndex::from_items(
+            &self.key,
+            &self.navigation_items,
+            &mut self.preview_cache,
+        );
+        if let Some(activity_permit) = activity_permit
+            && let Some(index) = &self.canonical_activity_index
+        {
+            activity_permit.send(vec![index.window_action()]);
+        }
+        self.thread_activity_index =
+            super::thread_projection::RoomThreadActivityIndex::from_items(&self.navigation_items);
+        self.quote_dependency_index =
+            super::reply_quote_hydration::QuoteDependencyIndex::from_items(&self.navigation_items);
         drop(lease);
         self.sweep_reply_quotes_after_projection().await;
         self.publish_sender_device_window();

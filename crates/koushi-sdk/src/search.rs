@@ -1032,7 +1032,22 @@ pub async fn persisted_room_event_page_validated(
                         .map(|(_, position)| *position)
                 });
                 let anchor_index = anchor_position.index();
-                let needs_metadata = anchor_index > 0 || parsed_expected_tail.is_some();
+                // A fresh indexed proof avoids walking a stable gap-free chain.
+                // Failure to prove it says nothing about the resume outcome.
+                let tail_proven = if let Some(position) = tail_position {
+                    work.statement_work = work.statement_work.saturating_add(1);
+                    guard
+                        .proves_gap_free_tail(
+                            linked_chunk_id,
+                            position.chunk_identifier(),
+                            u64::try_from(position.index()).unwrap_or(u64::MAX),
+                        )
+                        .await
+                        .map_err(|_| MatrixSearchError::Internal)?
+                } else {
+                    false
+                };
+                let needs_metadata = parsed_expected_tail.is_some() && !tail_proven;
                 let metadata = if needs_metadata {
                     work.statement_work = work.statement_work.saturating_add(1);
                     let rows = guard
@@ -1186,7 +1201,6 @@ pub async fn persisted_room_event_page_validated(
                 if anchor_index > 0 {
                     // The previous batch stopped mid-chunk: load only rows with a
                     // persisted position strictly older than the validated anchor.
-                    let cursor_meta = cursor_meta.expect("metadata loaded when anchor_index > 0");
                     work.statement_work = work.statement_work.saturating_add(1);
                     let chunk = guard
                         .load_chunk_events_before_position(
@@ -1199,6 +1213,7 @@ pub async fn persisted_room_event_page_validated(
                     let Some(RawChunk {
                         content: ChunkContent::Items(chunk_events),
                         identifier,
+                        previous,
                         ..
                     }) = chunk
                     else {
@@ -1211,7 +1226,7 @@ pub async fn persisted_room_event_page_validated(
                     events.extend(chunk_events.into_iter().rev());
                     event_cursors.extend(std::iter::repeat_n(cursor, count));
                     if events.len() >= max_events {
-                        let next = cursor_meta.previous.map(|_| cursor);
+                        let next = previous.map(|_| cursor);
                         return Ok(MatrixPersistedEventPageOutcome::Page(
                             MatrixPersistedEventPage {
                                 events,

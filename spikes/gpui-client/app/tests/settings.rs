@@ -16,7 +16,11 @@ use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
     accounts::{Accounts, Credentials},
     protocol::{AppCommand, CoreCommand, RequestId, RuntimeConnectionId},
-    state::{AppState, AuthSecret},
+    state::{
+        AppState, AuthSecret, SecureBackupFailureDetail, SecureBackupFailureStage,
+        SecureBackupFailureTransport, SecureBackupGateFailureKind, SecureBackupGateState,
+        SessionAuthenticationMethod, SessionInfo, SessionState,
+    },
 };
 use koushi_gpui_client::{
     i18n::t,
@@ -451,4 +455,43 @@ fn the_advanced_part_holds_the_endpoint(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click("sink-advanced", cx));
     settle(cx);
     assert!(exists(cx, "sink-endpoint"));
+}
+
+#[gpui::test]
+fn the_encryption_page_shows_secure_backup_gate_status_and_failure_details(
+    cx: &mut TestAppContext,
+) {
+    let mut state = AppState::default();
+    state.session = SessionState::Ready(SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@member:example.invalid".into(),
+        device_id: "DEVICE".into(),
+        authentication_method: SessionAuthenticationMethod::Unknown,
+    });
+    state.secure_backup_gate = SecureBackupGateState::DegradedRetrying {
+        failure: SecureBackupGateFailureKind::Timeout,
+        detail: Some(SecureBackupFailureDetail {
+            stage: SecureBackupFailureStage::InspectionDeadline,
+            transport: SecureBackupFailureTransport::Timeout,
+            http_status: None,
+            matrix_error_kind: None,
+            retryable: true,
+        }),
+    };
+    let (_store, cx) = open(cx, "backup-gate-status", state, Page::Encryption);
+    assert!(exists(cx, "secure-backup-gate-status"));
+    let shown: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    for id in [
+        "gate.secureBackupRetrying",
+        "gate.secureBackupRuntimeDegraded",
+        "gate.secureBackupDetailTimeout",
+        "gate.secureBackupActionRetry",
+    ] {
+        assert!(painted(&shown, id), "{id}: {shown:?}");
+    }
 }

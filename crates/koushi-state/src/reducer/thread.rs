@@ -955,49 +955,59 @@ fn append_observed_unread_roots(
     items.splice(0..0, missing);
 }
 
-/// #1238: recompute one room's thread badge fields from the per-root values the
-/// reducer holds. Only the summed room totals reach a badge; the per-root values
-/// themselves are the Threads-list projection.
-pub(crate) fn refresh_room_thread_badge_totals(state: &mut AppState, room_id: &str) {
-    let mut unread = 0u64;
-    let mut highlight = 0u64;
-    for ((entry_room_id, _), attention) in state.thread_unread.iter() {
-        if entry_room_id != room_id {
-            continue;
-        }
-        unread += u64::from(attention.unread);
-        highlight += u64::from(attention.highlight);
+/// #2795: update one room's thread badge fields from a single root's change
+/// instead of scanning every root in the room.
+fn apply_room_thread_badge_delta(
+    state: &mut AppState,
+    room_id: &str,
+    unread_before: u64,
+    unread_after: u64,
+    highlight_before: u64,
+    highlight_after: u64,
+) -> bool {
+    let Some(room) = state.room_mut(room_id) else {
+        return false;
+    };
+    let next_unread = room
+        .thread_unread_count
+        .saturating_sub(unread_before)
+        .saturating_add(unread_after);
+    let next_highlight = room
+        .thread_highlight_count
+        .saturating_sub(highlight_before)
+        .saturating_add(highlight_after);
+    let changed =
+        room.thread_unread_count != next_unread || room.thread_highlight_count != next_highlight;
+    if changed {
+        room.thread_unread_count = next_unread;
+        room.thread_highlight_count = next_highlight;
     }
-    let needs_update = state
-        .rooms
-        .iter()
-        .find(|room| room.room_id == room_id)
-        .is_some_and(|room| {
-            room.thread_unread_count != unread || room.thread_highlight_count != highlight
-        });
-    if needs_update && let Some(room) = state.room_mut(room_id) {
-        room.thread_unread_count = unread;
-        room.thread_highlight_count = highlight;
-    }
+    changed
 }
 
 /// #1238: apply the reducer-held thread totals to a freshly projected room list.
-/// A room-list snapshot never carries these fields, so they are re-derived rather
-/// than dropped; rooms that left the list simply stop carrying a total.
+/// A room-list snapshot never carries these fields, so they are re-derived in
+/// one pass rather than dropped; rooms that left the list simply stop carrying
+/// a total.
 pub(crate) fn apply_thread_badge_totals(
     thread_unread: &crate::state::SharedMap<(String, String), ThreadRootAttention>,
     rooms: &mut [RoomSummary],
 ) {
+    let mut totals = std::collections::HashMap::<&str, (u64, u64)>::new();
+    for ((room_id, _), attention) in thread_unread.iter() {
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::state::shared_counters::record_thread_badge_visit();
+        let total = totals.entry(room_id.as_str()).or_default();
+        total.0 += u64::from(attention.unread);
+        total.1 += u64::from(attention.highlight);
+    }
     for room in rooms.iter_mut() {
-        let mut unread = 0u64;
-        let mut highlight = 0u64;
-        for ((room_id, _), attention) in thread_unread.iter() {
-            if room_id != &room.room_id {
-                continue;
-            }
-            unread += u64::from(attention.unread);
-            highlight += u64::from(attention.highlight);
-        }
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::state::shared_counters::record_thread_badge_room_visit();
+        let (unread, highlight) = totals
+            .get(room.room_id.as_str())
+            .copied()
+            .unwrap_or_default();
         room.thread_unread_count = unread;
         room.thread_highlight_count = highlight;
     }
@@ -1010,9 +1020,17 @@ pub(crate) fn apply_thread_badge_totals(
 /// projection of that write, not a claim that these were the only threads.
 pub(crate) fn clear_room_thread_unread(state: &mut AppState, room_id: &str) -> bool {
     let entries_before = state.thread_unread.len();
-    state
-        .thread_unread
-        .retain(|(entry_room_id, _), _| entry_room_id != room_id);
+    let mut removed_unread = 0u64;
+    let mut removed_highlight = 0u64;
+    state.thread_unread.retain(|(entry_room_id, _), attention| {
+        if entry_room_id == room_id {
+            removed_unread += u64::from(attention.unread);
+            removed_highlight += u64::from(attention.highlight);
+            false
+        } else {
+            true
+        }
+    });
     let mut changed = state.thread_unread.len() != entries_before;
 
     if let ThreadsListState::Open { items, .. } | ThreadsListState::Failed { items, .. } =
@@ -1032,21 +1050,8 @@ pub(crate) fn clear_room_thread_unread(state: &mut AppState, room_id: &str) -> b
         changed |= items.len() != items_before;
     }
 
-    let totals_before = state
-        .rooms
-        .iter()
-        .find(|room| room.room_id == room_id)
-        .map(|room| (room.thread_unread_count, room.thread_highlight_count));
-    refresh_room_thread_badge_totals(state, room_id);
-    changed |= totals_before.is_some_and(|(unread, highlight)| {
-        state
-            .rooms
-            .iter()
-            .find(|room| room.room_id == room_id)
-            .is_some_and(|room| {
-                room.thread_unread_count != unread || room.thread_highlight_count != highlight
-            })
-    });
+    changed |=
+        apply_room_thread_badge_delta(state, room_id, removed_unread, 0, removed_highlight, 0);
     changed
 }
 
@@ -1114,22 +1119,14 @@ pub(crate) fn handle_thread_unread_observed(
             changed = true;
         }
     }
-    let room_before = state
-        .rooms
-        .iter()
-        .find(|room| room.room_id == key.0)
-        .map(|room| (room.thread_unread_count, room.thread_highlight_count));
-    refresh_room_thread_badge_totals(state, &key.0);
-    let room_changed = room_before.is_some_and(|(unread_before, highlight_before)| {
-        state
-            .rooms
-            .iter()
-            .find(|room| room.room_id == key.0)
-            .is_some_and(|room| {
-                (room.thread_unread_count, room.thread_highlight_count)
-                    != (unread_before, highlight_before)
-            })
-    });
+    let room_changed = apply_room_thread_badge_delta(
+        state,
+        &key.0,
+        u64::from(previous.unread),
+        u64::from(next.unread),
+        u64::from(previous.highlight),
+        u64::from(next.highlight),
+    );
     let mut effects = Vec::new();
     if room_changed {
         super::recompute_room_list_projection(state);

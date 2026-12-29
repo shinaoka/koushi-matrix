@@ -2,7 +2,8 @@ use super::*;
 use koushi_protocol::event::CoreEvent;
 use koushi_protocol::state_update::StateDelta;
 use koushi_state::shared_counters::{
-    deep_clones, delta_entries_visited, reset as reset_state_copy_counters,
+    deep_clones, delta_entries_visited, draft_clones, draft_entries_visited,
+    reset as reset_state_copy_counters,
 };
 use koushi_state::{
     RoomListFilter, RoomListSort, RoomLiveSignals, RoomTagInfo, RoomTags, ThreadRootAttention,
@@ -115,6 +116,24 @@ fn fixture_state() -> AppState {
     state.thread_unread.compact();
     state.thread_root_projections.compact();
     state.live_signals.rooms.compact();
+    for index in 0..ROOM_COUNT {
+        let room_id = format!("!room-{index}:example.invalid");
+        if index % 3 == 0 {
+            state.composer_drafts.set_room_draft(room_id, "");
+        } else {
+            state
+                .composer_drafts
+                .set_room_draft(room_id, format!("synthetic draft {index}"));
+        }
+    }
+    for index in 0..THREAD_COUNT / 2 {
+        let room_id = format!("!room-{index}:example.invalid");
+        state.composer_drafts.set_thread_draft(
+            room_id,
+            root_id(index),
+            format!("synthetic thread draft {index}"),
+        );
+    }
     state
 }
 
@@ -132,6 +151,7 @@ async fn small_batches_do_not_copy_or_scan_the_large_state_collections() {
     // 1. Repeated no-op batches: the snapshot and generation stay exact and no
     // wrapper entry is copied or visited.
     let before_noop = actor.state.clone();
+    reset_state_copy_counters();
     let generation_before = actor.state_generation;
     for _ in 0..12 {
         let actions: Vec<AppAction> = (0..16)
@@ -144,6 +164,8 @@ async fn small_batches_do_not_copy_or_scan_the_large_state_collections() {
             .collect();
         assert!(commit(&mut actor, &mut events, actions).await.is_empty());
     }
+    let noop_draft_clones = draft_clones();
+    let noop_draft_entries_visited = draft_entries_visited();
     assert_eq!(actor.state, before_noop);
     assert_eq!(actor.state_generation, generation_before);
     assert_eq!(actor.snapshot_tx.borrow().state, before_noop);
@@ -152,6 +174,14 @@ async fn small_batches_do_not_copy_or_scan_the_large_state_collections() {
         delta_entries_visited(),
         0,
         "no-op batches must not scan changed-slice entries"
+    );
+    assert_eq!(
+        noop_draft_clones, 0,
+        "identical unread batches must not clone the draft store"
+    );
+    assert_eq!(
+        noop_draft_entries_visited, 0,
+        "identical unread batches must not walk draft entries"
     );
 
     // 2. One unrelated field: only the room-list filter moves.
