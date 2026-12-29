@@ -248,9 +248,8 @@ async fn index_room_events_fast(
     let client = session.client();
     let roots_refresh = roots_to_refresh(&room, &room_cache, &redaction_rules, &events)
         .await
-        .map_err(|error| {
+        .inspect_err(|_| {
             increment_history_metric(origin, HistoryMetric::CrawlerFailureUnindexedRefresh);
-            error
         })?;
     // After the redactions, so each root is rewritten in the same commit.
     events.extend(roots_refresh);
@@ -282,9 +281,8 @@ async fn index_room_events_fast(
                     &HashSet::new(),
                 )
                 .await
-                .map_err(|error| {
+                .inspect_err(|_| {
                     increment_history_metric(origin, HistoryMetric::CrawlerFailureUnindexedRefresh);
-                    error
                 })?;
                 let guard = lock_index(index, origin, HistoryMetric::WriterCommitWaitMicros).await;
                 let unchanged = read_record(record).ok() == Some(None);
@@ -327,12 +325,11 @@ async fn index_room_events_fast(
                         let computed =
                             unindexed_events(&room, &room_cache, &redaction_rules, &events, &held)
                                 .await
-                                .map_err(|error| {
+                                .inspect_err(|_| {
                                     increment_history_metric(
                                         origin,
                                         HistoryMetric::CrawlerFailureUnindexedRefresh,
                                     );
-                                    error
                                 })?;
                         let guard =
                             lock_index(index, origin, HistoryMetric::WriterCommitWaitMicros).await;
@@ -446,21 +443,19 @@ async fn index_room_events_fast(
                         held_documents_fallback(session, &room, query)
                     })
                     .await
-                    .map_err(|error| {
+                    .inspect_err(|_| {
                         increment_history_metric(
                             origin,
                             HistoryMetric::CrawlerFailureLookupMembershipHeld,
                         );
-                        error
                     })?;
                     held
                 }
             };
             unindexed_events(&room, &room_cache, &redaction_rules, &events, &held)
                 .await
-                .map_err(|error| {
+                .inspect_err(|_| {
                     increment_history_metric(origin, HistoryMetric::CrawlerFailureUnindexedRefresh);
-                    error
                 })?
         }
     };
