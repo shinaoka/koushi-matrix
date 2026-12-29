@@ -465,7 +465,6 @@ mod tests {
     use koushi_state::SessionInfo;
 
     #[test]
-
     fn session_gates_preserve_previous_drafts() {
         use koushi_state::{CurrentDeviceTrustState, SlidingSyncCapabilityResult};
         for action in [
@@ -493,17 +492,14 @@ mod tests {
             composer_draft_transition_policy(&AppAction::LogoutRequested),
             ComposerDraftTransitionPolicy::Discard
         );
-
         assert_eq!(
             composer_draft_transition_policy(&AppAction::LogoutFinished),
             ComposerDraftTransitionPolicy::Discard
         );
-
         assert_eq!(
             composer_draft_transition_policy(&AppAction::ResetLocalDataRequested { request_id: 1 }),
             ComposerDraftTransitionPolicy::Discard
         );
-
         assert_eq!(
             composer_draft_transition_policy(&AppAction::ResetLocalDataCompleted { request_id: 1 }),
             ComposerDraftTransitionPolicy::Discard
@@ -525,11 +521,8 @@ mod tests {
             composer_draft_transition_policy(&AppAction::SwitchAccountRequested {
                 info: SessionInfo {
                     homeserver: "https://example.invalid".to_owned(),
-
                     user_id: "@other:example.invalid".to_owned(),
-
                     device_id: "OTHER".to_owned(),
-
                     authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
                 },
             }),
