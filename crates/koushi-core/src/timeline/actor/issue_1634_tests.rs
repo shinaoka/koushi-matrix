@@ -97,8 +97,8 @@ async fn a_thread_receipt_learned_after_the_first_read_still_raises_the_chip_dot
         .generation;
     let actor = TimelineActor::spawn_unclaimed(
         key.clone(),
-        timeline,
-        session,
+        timeline.clone(),
+        session.clone(),
         fake_rid(1),
         true,
         manager.action_tx.clone(),
@@ -177,6 +177,49 @@ async fn a_thread_receipt_learned_after_the_first_read_still_raises_the_chip_dot
         last.0, 1,
         "the thread chip dot must rise once the thread receipt is learned after the raced first read; last observed unread = {}",
         last.0
+    );
+    // Fence the old actor and observe the same SDK state from a new owner.
+    drop(actor);
+    let generation = manager
+        .timeline_actor_generations
+        .activate_after_quiescence(&key)
+        .await
+        .generation;
+    let replacement = TimelineActor::spawn_unclaimed(
+        key,
+        timeline,
+        session,
+        fake_rid(2),
+        true,
+        manager.action_tx.clone(),
+        manager.event_tx.clone(),
+        None,
+        Default::default(),
+        None,
+        LinkPreviewContext::default(),
+        manager.account_work.clone(),
+        manager.thread_root_projection_service.clone(),
+        false,
+        true,
+        manager.timeline_actor_generations.clone(),
+        generation,
+        None,
+        Default::default(),
+        manager.terminal_ingress.clone(),
+        manager.msg_tx.clone(),
+        None,
+        Default::default(),
+    )
+    .await;
+    replacement
+        .send(TimelineActorMessage::RefreshThreadUnreadRoot {
+            root_event_id: root.to_string(),
+        })
+        .await;
+    assert_eq!(
+        next_thread_unread(&mut action_rx, Duration::from_secs(10)).await,
+        Some(last),
+        "the replacement actor must replay unchanged SDK attention"
     );
     drop((server, client));
 }
