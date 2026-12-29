@@ -255,6 +255,166 @@ async fn synthetic_history_origin_counter_fixture() {
     koushi_diagnostics::reset_history_metrics();
 }
 
+/// Longer synthetic history crawl (#2724 part 4): default commit limits over
+/// 9,000 events, enough commits to cross the SDK's eight-segment auto-merge
+/// threshold before the explicit completion merge.
+///
+/// Run explicitly with `--ignored --nocapture --test-threads=1`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit #2724 longer synthetic history crawl fixture"]
+async fn synthetic_history_origin_long_crawl_fixture() {
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update};
+    use matrix_sdk::ruma::{events::AnySyncTimelineEvent, serde::Raw};
+
+    const EVENTS: usize = 9_000;
+    let room_id = room_id!("!history-counter-long:example.invalid");
+    let index_dir = tempfile::tempdir().unwrap();
+    let sdk_dir = tempfile::tempdir().unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    let server = MatrixMockServer::new().await;
+    let store = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(
+        index_dir.path().to_owned(),
+        "synthetic-long-key".into(),
+        2,
+        4,
+    )
+    .unwrap();
+    let client = server
+        .client_builder()
+        .on_builder(|builder| {
+            builder
+                .sqlite_store_with_cache_path(
+                    sdk_dir.path(),
+                    cache_dir.path(),
+                    Some("synthetic-sdk-key"),
+                )
+                .search_index_store(store)
+        })
+        .build()
+        .await;
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_joined_room(JoinedRoomBuilder::new(room_id));
+        })
+        .await;
+    {
+        let cache_store = client.event_cache_store().lock().await.unwrap();
+        let guard = cache_store.as_clean().unwrap();
+        guard
+            .handle_linked_chunk_updates(LinkedChunkId::Room(room_id), vec![Update::Clear])
+            .await
+            .unwrap();
+        let mut prev_chunk: Option<ChunkIdentifier> = None;
+        let mut chunk_seq = 0u64;
+        let mut idx = 0usize;
+        while idx < EVENTS {
+            let end = (idx + 100).min(EVENTS);
+            let mut items = Vec::with_capacity(end - idx);
+            for n in idx..end {
+                let event_id = format!("$long{n:05}:example.invalid");
+                let raw: Raw<AnySyncTimelineEvent> = serde_json::from_value(serde_json::json!({
+                    "type": "m.room.message",
+                    "event_id": event_id,
+                    "sender": "@writer:example.invalid",
+                    "origin_server_ts": (n + 1) as u64 * 1000,
+                    "content": {
+                        "msgtype": "m.text",
+                        "body": format!("longfixtureword token{n:05}")
+                    }
+                }))
+                .unwrap();
+                items.push(TimelineEvent::from_plaintext(raw));
+            }
+            let chunk_id = ChunkIdentifier::new(chunk_seq);
+            guard
+                .handle_linked_chunk_updates(
+                    LinkedChunkId::Room(room_id),
+                    vec![
+                        Update::NewItemsChunk {
+                            previous: prev_chunk,
+                            new: chunk_id,
+                            next: None,
+                        },
+                        Update::PushItems {
+                            at: Position::new(chunk_id, 0),
+                            items,
+                        },
+                    ],
+                )
+                .await
+                .unwrap();
+            prev_chunk = Some(chunk_id);
+            chunk_seq += 1;
+            idx = end;
+        }
+    }
+    let session = indexed_session_for(&client, &server, index_dir.path());
+
+    let run_crawl = |label: &'static str| {
+        let session = session.clone();
+        let index_dir = &index_dir;
+        async move {
+            koushi_diagnostics::reset_history_metrics();
+            let mut checkpoint = HistoryCrawlCheckpoint::new(
+                room_id.to_string(),
+                SearchCrawlerSettings::default(),
+                1,
+                true,
+            );
+            let mut turns = 0usize;
+            let mut max_segments = 0usize;
+            loop {
+                turns += 1;
+                assert!(turns <= 40, "long fixture crawl did not finish");
+                let HistoryCrawlPageResult::Success {
+                    checkpoint: next,
+                    completed,
+                    ..
+                } = run_history_crawl_page(
+                    session.clone(),
+                    AccountWorkScheduler::default(),
+                    checkpoint,
+                )
+                .await
+                else {
+                    panic!("long fixture crawl page should succeed");
+                };
+                let segments = std::fs::read_dir(index_dir.path().join(room_id.as_str()))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok)
+                    .filter(|entry| {
+                        entry.path().extension().and_then(|ext| ext.to_str()) == Some("term")
+                    })
+                    .count();
+                max_segments = max_segments.max(segments);
+                checkpoint = next;
+                if completed {
+                    break;
+                }
+            }
+            let segments = std::fs::read_dir(index_dir.path().join(room_id.as_str()))
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry.path().extension().and_then(|ext| ext.to_str()) == Some("term")
+                })
+                .count();
+            println!(
+                "HISTORY2724 {label} events={EVENTS} turns={turns} max_segments={max_segments} final_segments={segments} index_dir_bytes={}",
+                directory_bytes(index_dir.path())
+            );
+            print_history_origin_summary(label);
+        }
+    };
+    run_crawl("long-first").await;
+    run_crawl("long-repeat").await;
+    koushi_diagnostics::reset_history_metrics();
+}
+
 fn directory_bytes(path: &std::path::Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(path) else {
         return 0;
