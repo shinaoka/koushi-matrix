@@ -747,6 +747,40 @@ async fn sync_redaction(
     .expect("the event cache stores the redaction")
 }
 
+async fn sync_event(
+    fixture: &Fixture,
+    room_id: &RoomId,
+    event: &TimelineEvent,
+    event_id: &EventId,
+) -> TimelineEvent {
+    fixture
+        ._server
+        .mock_sync()
+        .ok_and_run(&fixture.client, |builder| {
+            builder.add_joined_room(
+                JoinedRoomBuilder::new(room_id).add_timeline_event(event.raw().clone()),
+            );
+        })
+        .await;
+    let (cache, _handles) = fixture
+        .client
+        .event_cache()
+        .unwrap()
+        .room(room_id)
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            if let Some(event) = cache.find_event(event_id).await.unwrap() {
+                break event;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the event cache stores the synced event")
+}
+
 async fn search_hits(client: &Client, room_id: &RoomId, query: &str) -> usize {
     client
         .get_room(room_id)
@@ -976,6 +1010,11 @@ async fn absent_redaction_with_an_index_never_scans_the_room() {
         assert_eq!(delta.all_room_rows, 0);
         assert_eq!(delta.all_room_bytes, 0);
         assert_eq!(delta.find_event_body_lookups, 0);
+        assert_eq!(delta.find_event_body_bytes, 0);
+        assert_eq!(delta.relation_queries, 0);
+        assert_eq!(delta.relation_body_bytes, 0);
+        assert_eq!(delta.chunk_body_rows, 0);
+        assert_eq!(delta.chunk_body_bytes, 0);
     };
 
     let before = fixture.calls.snapshot();
@@ -1030,10 +1069,14 @@ async fn absent_redaction_with_an_index_never_scans_the_room() {
     assert_no_scan(delta(fixture.calls.snapshot(), before));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn late_decryption_of_a_utd_root_keeps_bundle_redaction_working() {
-    let room_id = room_id!("!budget-late-utd:example.invalid");
-    let fixture = fixture(room_id).await;
+#[derive(Clone, Copy)]
+enum Recovery {
+    Eviction,
+    Restart,
+}
+
+async fn late_utd_decryption_recovers(room_id: &RoomId, recovery: Recovery) {
+    let mut fixture = fixture(room_id).await;
     let seed = messages(room_id, 1, "seedword");
     save_events(&fixture.client, room_id, &seed).await;
     index_room_events_now(&fixture.session, room_id.as_str(), seed)
@@ -1069,6 +1112,8 @@ async fn late_decryption_of_a_utd_root_keeps_bundle_redaction_working() {
         "session_id": "synthetic-session",
         "sender_key": "synthetic-sender-key",
     });
+    // The initial UTD must not carry the plaintext bundled replacement.
+    utd_json.as_object_mut().unwrap().remove("unsigned");
     let utd_raw: Raw<AnySyncTimelineEvent> = Raw::from_json_string(utd_json.to_string()).unwrap();
     let utd = TimelineEvent::from_utd(
         utd_raw,
@@ -1122,6 +1167,34 @@ async fn late_decryption_of_a_utd_root_keeps_bundle_redaction_working() {
         1
     );
 
+    match recovery {
+        Recovery::Eviction => {
+            for n in 0..16 {
+                let other =
+                    RoomId::parse(format!("!budget-utd-evict-{n}:example.invalid")).unwrap();
+                fixture
+                    ._server
+                    .sync_room(&fixture.client, JoinedRoomBuilder::new(&other))
+                    .await;
+                let event = messages(&other, 1, &format!("utdevict{n}word"));
+                save_events(&fixture.client, &other, &event).await;
+                index_room_events_now(&fixture.session, other.as_str(), event)
+                    .await
+                    .unwrap();
+            }
+        }
+        Recovery::Restart => {
+            fixture = restart_fixture(fixture, room_id).await;
+            let _ = fixture
+                .client
+                .event_cache()
+                .unwrap()
+                .room(room_id)
+                .await
+                .unwrap();
+        }
+    }
+
     let redaction = sync_redaction(
         &fixture,
         room_id,
@@ -1140,6 +1213,18 @@ async fn late_decryption_of_a_utd_root_keeps_bundle_redaction_working() {
         search_hits(&fixture.client, room_id, "originalutdword").await,
         1
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_decryption_of_a_utd_root_keeps_bundle_redaction_working() {
+    let room_id = room_id!("!budget-late-utd:example.invalid");
+    late_utd_decryption_recovers(room_id, Recovery::Eviction).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_decryption_of_a_utd_root_survives_restart() {
+    let room_id = room_id!("!budget-late-utd-restart:example.invalid");
+    late_utd_decryption_recovers(room_id, Recovery::Restart).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1677,4 +1762,258 @@ async fn multiple_events_for_one_root_resolve_it_once() {
     assert_eq!(replay.relation_queries, 1);
     assert_eq!(replay.room_message_rows, 0);
     assert_eq!(replay.all_room_rows, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chunk_addition_is_not_swallowed_by_record_events_fingerprint() {
+    let room_id = room_id!("!budget-record-events:example.invalid");
+    let fixture = fixture(room_id).await;
+    let factory = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    let seed_root = event_id!("$record-seed:example.invalid");
+    let seed_event = factory
+        .text_msg("seedrecordword")
+        .server_ts(10)
+        .event_id(seed_root)
+        .into_event();
+    save_events(&fixture.client, room_id, std::slice::from_ref(&seed_event)).await;
+    index_room_events_now(&fixture.session, room_id.as_str(), vec![seed_event])
+        .await
+        .unwrap();
+
+    let unseen_root = event_id!("$record-unseen-root:example.invalid");
+    let unseen_edit = event_id!("$record-unseen-edit:example.invalid");
+    let unseen_event = factory
+        .text_msg("originalunseenword")
+        .server_ts(50)
+        .event_id(unseen_root)
+        .with_bundled_edit(
+            factory
+                .text_msg("* secretunseenword")
+                .server_ts(100)
+                .event_id(unseen_edit)
+                .edit(
+                    unseen_root,
+                    RoomMessageEventContentWithoutRelation::text_plain("secretunseenword"),
+                ),
+        )
+        .into_event();
+    let unseen_event = sync_event(&fixture, room_id, &unseen_event, unseen_root).await;
+    {
+        let (cache, _handles) = fixture
+            .client
+            .event_cache()
+            .unwrap()
+            .room(room_id)
+            .await
+            .unwrap();
+        let rules = fixture
+            .client
+            .get_room(room_id)
+            .unwrap()
+            .clone_info()
+            .room_version_rules_or_default()
+            .redaction;
+        let mut guard = fixture.client.search_index().lock().await;
+        guard
+            .bulk_handle_timeline_event(std::iter::once(unseen_event), &cache, room_id, &rules)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        search_hits(&fixture.client, room_id, "secretunseenword").await,
+        1
+    );
+
+    // A later batch records a new message root. Its fingerprint update must not
+    // swallow the earlier unobserved chunk addition.
+    let batch_root = event_id!("$record-batch-root:example.invalid");
+    let batch_event = factory
+        .text_msg("batchrecordword")
+        .server_ts(60)
+        .event_id(batch_root)
+        .into_event();
+    save_events(&fixture.client, room_id, std::slice::from_ref(&batch_event)).await;
+    index_room_events_now(&fixture.session, room_id.as_str(), vec![batch_event])
+        .await
+        .unwrap();
+
+    let redaction = sync_redaction(
+        &fixture,
+        room_id,
+        unseen_edit,
+        event_id!("$record-redaction:example.invalid"),
+    )
+    .await;
+    index_room_events_now(&fixture.session, room_id.as_str(), vec![redaction])
+        .await
+        .unwrap();
+    assert_eq!(
+        search_hits(&fixture.client, room_id, "secretunseenword").await,
+        0
+    );
+    assert_eq!(
+        search_hits(&fixture.client, room_id, "originalunseenword").await,
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_batch_without_index_keeps_incomplete_with_unseen_stored_items() {
+    let room_id = room_id!("!budget-record-first:example.invalid");
+    let fixture = fixture(room_id).await;
+    let factory = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    let batch_root = event_id!("$first-batch-root:example.invalid");
+    let batch_event = factory
+        .text_msg("batchfirstword")
+        .server_ts(10)
+        .event_id(batch_root)
+        .into_event();
+    let unseen_root = event_id!("$first-unseen-root:example.invalid");
+    let unseen_edit = event_id!("$first-unseen-edit:example.invalid");
+    let unseen_event = factory
+        .text_msg("originalfirstword")
+        .server_ts(50)
+        .event_id(unseen_root)
+        .with_bundled_edit(
+            factory
+                .text_msg("* secretfirstword")
+                .server_ts(100)
+                .event_id(unseen_edit)
+                .edit(
+                    unseen_root,
+                    RoomMessageEventContentWithoutRelation::text_plain("secretfirstword"),
+                ),
+        )
+        .into_event();
+    let batch_event = sync_event(&fixture, room_id, &batch_event, batch_root).await;
+    let unseen_event = sync_event(&fixture, room_id, &unseen_event, unseen_root).await;
+    index_room_events_now(&fixture.session, room_id.as_str(), vec![batch_event])
+        .await
+        .unwrap();
+
+    {
+        let (cache, _handles) = fixture
+            .client
+            .event_cache()
+            .unwrap()
+            .room(room_id)
+            .await
+            .unwrap();
+        let rules = fixture
+            .client
+            .get_room(room_id)
+            .unwrap()
+            .clone_info()
+            .room_version_rules_or_default()
+            .redaction;
+        let mut guard = fixture.client.search_index().lock().await;
+        guard
+            .bulk_handle_timeline_event(std::iter::once(unseen_event), &cache, room_id, &rules)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        search_hits(&fixture.client, room_id, "secretfirstword").await,
+        1
+    );
+
+    let redaction = sync_redaction(
+        &fixture,
+        room_id,
+        unseen_edit,
+        event_id!("$first-redaction:example.invalid"),
+    )
+    .await;
+    index_room_events_now(&fixture.session, room_id.as_str(), vec![redaction])
+        .await
+        .unwrap();
+    assert_eq!(
+        search_hits(&fixture.client, room_id, "secretfirstword").await,
+        0
+    );
+    assert_eq!(
+        search_hits(&fixture.client, room_id, "originalfirstword").await,
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mixed_batch_keeps_redaction_of_root_when_edit_is_redacted() {
+    let room_id = room_id!("!budget-mixed-redaction:example.invalid");
+    let fixture = fixture(room_id).await;
+    let root = event_id!("$mixed-root:example.invalid");
+    let edit = event_id!("$mixed-edit:example.invalid");
+    let factory = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@writer:example.invalid"));
+    let root_event = factory
+        .text_msg("originalmixedword")
+        .server_ts(50)
+        .event_id(root)
+        .into_event();
+    let edit_event = factory
+        .text_msg("* editedmixedword")
+        .server_ts(100)
+        .event_id(edit)
+        .edit(
+            root,
+            RoomMessageEventContentWithoutRelation::text_plain("editedmixedword"),
+        )
+        .into_event();
+    save_events(&fixture.client, room_id, &[root_event.clone(), edit_event]).await;
+    index_room_events_now(&fixture.session, room_id.as_str(), vec![root_event])
+        .await
+        .unwrap();
+    assert_eq!(
+        search_hits(&fixture.client, room_id, "editedmixedword").await,
+        1
+    );
+
+    sync_redaction(
+        &fixture,
+        room_id,
+        edit,
+        event_id!("$mixed-edit-redaction:example.invalid"),
+    )
+    .await;
+    let redacted_edit = {
+        let (cache, _handles) = fixture
+            .client
+            .event_cache()
+            .unwrap()
+            .room(room_id)
+            .await
+            .unwrap();
+        cache
+            .find_event(edit)
+            .await
+            .unwrap()
+            .expect("redacted edit cached")
+    };
+    assert!(
+        super::cached_root(edit, &redacted_edit).is_none(),
+        "the redacted edit no longer carries its relation"
+    );
+
+    let redaction_root =
+        unapplied_redaction("$mixed-root-redaction:example.invalid", root.as_str());
+    index_room_events_now(
+        &fixture.session,
+        room_id.as_str(),
+        vec![redacted_edit, redaction_root],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        search_hits(&fixture.client, room_id, "editedmixedword").await,
+        0
+    );
+    assert_eq!(
+        search_hits(&fixture.client, room_id, "originalmixedword").await,
+        0
+    );
 }

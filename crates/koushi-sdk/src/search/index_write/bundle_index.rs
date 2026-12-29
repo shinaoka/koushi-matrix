@@ -12,11 +12,12 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use matrix_sdk::{
     event_cache::RoomEventCache,
-    linked_chunk::{ChunkContent, ChunkIdentifier, LinkedChunkId},
+    linked_chunk::{ChunkContent, ChunkIdentifier, LinkedChunkId, Position},
     ruma::{
         OwnedEventId, OwnedRoomId, RoomId,
         events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent, room::message::Relation},
@@ -31,8 +32,9 @@ use crate::MatrixSearchIndexKey;
 
 const SIDECAR_FILE: &str = "koushi-bundle-index.bin";
 const SIDECAR_DOMAIN: &[u8] = b"koushi-bundle-index-v1";
-const SIDECAR_VERSION: u8 = 1;
+const SIDECAR_VERSION: u8 = 2;
 const MAX_CACHED_ROOMS: usize = 16;
+static SIDECAR_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub(super) type ChunkFingerprint = Vec<(u64, Option<u64>, Option<u64>, usize)>;
 
@@ -49,16 +51,23 @@ struct PersistedBundleIndex {
     roots: Vec<String>,
     bundles: Vec<(String, String)>,
     threads: Vec<String>,
+    utd_roots: Vec<String>,
     fingerprint: RoomFingerprint,
 }
 
 pub(super) struct BundleRoom {
     room_id: OwnedRoomId,
     fingerprint: RoomFingerprint,
+    /// In-memory watch of out-of-band writes. It is not persisted, so a plain
+    /// root overwritten in place with `save_event` while this room is evicted
+    /// or across a restart is not observed; linked-chunk deltas and the
+    /// one-time legacy repair still cover it. Unresolved UTD roots are kept in
+    /// `utd_roots` and re-checked when a redaction target is still missing.
     watch: Option<StoredEventWatch>,
     bundles: HashMap<OwnedEventId, OwnedEventId>,
     roots: HashSet<OwnedEventId>,
     threads: HashSet<OwnedEventId>,
+    utd_roots: HashSet<OwnedEventId>,
     complete: bool,
     dirty_rebuilt: bool,
     persisted: bool,
@@ -73,6 +82,7 @@ impl BundleRoom {
             bundles: HashMap::new(),
             roots: HashSet::new(),
             threads: HashSet::new(),
+            utd_roots: HashSet::new(),
             complete: false,
             dirty_rebuilt: false,
             persisted: false,
@@ -167,6 +177,11 @@ impl<'a> BundleContext<'a> {
             .into_iter()
             .filter_map(|id| OwnedEventId::try_from(id).ok())
             .collect();
+        room.utd_roots = persisted
+            .utd_roots
+            .into_iter()
+            .filter_map(|id| OwnedEventId::try_from(id).ok())
+            .collect();
         Some(room)
     }
 
@@ -189,12 +204,15 @@ impl<'a> BundleContext<'a> {
         bundles.sort();
         let mut threads: Vec<String> = room.threads.iter().map(ToString::to_string).collect();
         threads.sort();
+        let mut utd_roots: Vec<String> = room.utd_roots.iter().map(ToString::to_string).collect();
+        utd_roots.sort();
         let persisted = PersistedBundleIndex {
             version: SIDECAR_VERSION,
             complete: room.complete,
             roots,
             bundles,
             threads,
+            utd_roots,
             fingerprint: room.fingerprint.clone(),
         };
         let plaintext = serde_json::to_vec(&persisted).map_err(|_| MatrixSearchError::Internal)?;
@@ -208,9 +226,19 @@ impl<'a> BundleContext<'a> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|_| MatrixSearchError::Internal)?;
         }
-        let tmp = path.with_extension("bin.tmp");
-        std::fs::write(&tmp, &sealed).map_err(|_| MatrixSearchError::Internal)?;
-        std::fs::rename(&tmp, &path).map_err(|_| MatrixSearchError::Internal)?;
+        let tmp = path.with_extension(format!(
+            "bin.{}.{}.tmp",
+            std::process::id(),
+            SIDECAR_TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        if std::fs::write(&tmp, &sealed).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(MatrixSearchError::Internal);
+        }
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(MatrixSearchError::Internal);
+        }
         Ok(true)
     }
 
@@ -239,41 +267,70 @@ impl<'a> BundleContext<'a> {
                 .unwrap_or_else(|poison| poison.into_inner());
             cache.take(room_id)
         };
-        let loaded_from_sidecar = existing.is_some() || self.load_persisted(room_id).is_some();
-        let mut room_entry = match existing {
-            Some(entry) => entry,
-            None => self
-                .load_persisted(room_id)
-                .unwrap_or_else(|| BundleRoom::new(room_id.to_owned())),
+        let (mut room_entry, loaded_from_sidecar) = match existing {
+            Some(entry) => (entry, true),
+            None => match self.load_persisted(room_id) {
+                Some(entry) => (entry, true),
+                None => (BundleRoom::new(room_id.to_owned()), false),
+            },
         };
         let mut changed = false;
         for event in message_roots {
             changed |= record_root_event(&mut room_entry, event);
         }
-        if !room_entry.complete && !has_index {
-            room_entry.complete = true;
-            changed = true;
-        } else if !loaded_from_sidecar && has_index {
+        if !loaded_from_sidecar && has_index {
             // Existing index built before the sidecar: leave incomplete so the
             // first unresolved redaction runs the legacy repair once.
-            room_entry.complete = false;
+            if room_entry.complete {
+                room_entry.complete = false;
+                changed = true;
+            }
         }
+        let batch_ids: Vec<OwnedEventId> = events
+            .iter()
+            .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+            .collect();
         if changed || room_entry.watch.is_none() {
             if let Ok(state) = room.client().event_cache_store().lock().await {
-                let store = match state {
-                    matrix_sdk_base::event_cache::store::EventCacheStoreLockState::Clean(store)
-                    | matrix_sdk_base::event_cache::store::EventCacheStoreLockState::Dirty(store) => {
-                        store
+                match state {
+                    matrix_sdk_base::event_cache::store::EventCacheStoreLockState::Clean(store) => {
+                        if changed
+                            && let Some(current) =
+                                fingerprint_with_store(&store, room_id, &room_entry.threads).await?
+                        {
+                            let unseen = advance_fingerprint_for_batch(
+                                &store,
+                                room_id,
+                                &mut room_entry,
+                                &current,
+                                &batch_ids,
+                            )
+                            .await?;
+                            if !has_index {
+                                let complete = !unseen;
+                                if room_entry.complete != complete {
+                                    room_entry.complete = complete;
+                                    changed = true;
+                                }
+                            }
+                        }
+                        if room_entry.watch.is_none() {
+                            room_entry.watch = Some(store.watch_events(room_id));
+                        }
                     }
-                };
-                if changed
-                    && let Some(fingerprint) =
-                        fingerprint_with_store(&store, room_id, &room_entry.threads).await?
-                {
-                    room_entry.fingerprint = fingerprint;
-                }
-                if room_entry.watch.is_none() {
-                    room_entry.watch = Some(store.watch_events(room_id));
+                    matrix_sdk_base::event_cache::store::EventCacheStoreLockState::Dirty(store) => {
+                        // Another process may have changed stored events without
+                        // reporting to our watches: keep the prior snapshot and
+                        // force the next lookup to rebuild from it.
+                        room_entry.dirty_rebuilt = false;
+                        if !has_index && room_entry.complete {
+                            room_entry.complete = false;
+                            changed = true;
+                        }
+                        if room_entry.watch.is_none() {
+                            room_entry.watch = Some(store.watch_events(room_id));
+                        }
+                    }
                 }
                 if let Some(watch) = &room_entry.watch {
                     for root in &room_entry.roots {
@@ -388,7 +445,7 @@ impl<'a> BundleContext<'a> {
                         legacy_scan(room, room_cache, store, events, redaction_rules, unresolved)
                             .await?;
                     entry.dirty_rebuilt = dirty;
-                    let _ = self.persist(&entry)?;
+                    entry.persisted = self.persist(&entry)?;
                     let found: Vec<OwnedEventId> = unresolved
                         .iter()
                         .filter_map(|target| entry.bundles.get(target).cloned())
@@ -492,9 +549,24 @@ impl<'a> BundleContext<'a> {
         // A dirty lock without a rebuild may hide cross-process writes that no
         // watch or chunk delta names (for example an out-of-band saved root).
         // Rebuild once when a target is still missing.
-        let still_missing = unresolved.iter().any(|target| {
+        let mut still_missing = unresolved.iter().any(|target| {
             !room_entry.bundles.contains_key(target) && !resolved_roots.contains(target)
         });
+        if still_missing && !room_entry.utd_roots.is_empty() {
+            let tracked: Vec<OwnedEventId> = room_entry.utd_roots.iter().cloned().collect();
+            for root in tracked {
+                if let Some(event) = store
+                    .find_event(room_id, &root)
+                    .await
+                    .map_err(|_| MatrixSearchError::Internal)?
+                {
+                    changed |= record_root_event(&mut room_entry, &event);
+                }
+            }
+            still_missing = unresolved.iter().any(|target| {
+                !room_entry.bundles.contains_key(target) && !resolved_roots.contains(target)
+            });
+        }
         if (dirty && !room_entry.dirty_rebuilt && still_missing)
             || (!room_entry.complete && still_missing)
         {
@@ -550,6 +622,9 @@ fn event_is_message_root(event: &matrix_sdk::deserialized_responses::TimelineEve
 }
 
 fn thread_id_of(event: &matrix_sdk::deserialized_responses::TimelineEvent) -> Option<OwnedEventId> {
+    if event.is_thread_root() {
+        return event.event_id().map(ToOwned::to_owned);
+    }
     let Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message))) =
         event.raw().deserialize()
     else {
@@ -562,6 +637,15 @@ fn thread_id_of(event: &matrix_sdk::deserialized_responses::TimelineEvent) -> Op
     }
 }
 
+fn root_is_utd(event: &matrix_sdk::deserialized_responses::TimelineEvent) -> bool {
+    matches!(
+        event.raw().deserialize(),
+        Ok(AnySyncTimelineEvent::MessageLike(
+            AnySyncMessageLikeEvent::RoomEncrypted(_)
+        ))
+    )
+}
+
 /// Record one root event's bundle mapping and identity in `entry`.
 fn record_root_event(
     entry: &mut BundleRoom,
@@ -571,6 +655,11 @@ fn record_root_event(
         return false;
     };
     let mut changed = entry.roots.insert(root_id.clone());
+    if root_is_utd(event) {
+        changed |= entry.utd_roots.insert(root_id.clone());
+    } else {
+        changed |= entry.utd_roots.remove(&root_id);
+    }
     if let Some(thread_id) = thread_id_of(event)
         && entry.threads.insert(thread_id)
     {
@@ -599,6 +688,99 @@ fn record_root_event(
         changed = true;
     }
     changed
+}
+
+async fn advance_fingerprint_for_batch(
+    store: &EventCacheStoreLockGuard,
+    room_id: &RoomId,
+    entry: &mut BundleRoom,
+    current: &RoomFingerprint,
+    batch_ids: &[OwnedEventId],
+) -> Result<bool, MatrixSearchError> {
+    let old_room = entry.fingerprint.room.clone();
+    let old_threads: HashMap<String, ChunkFingerprint> =
+        entry.fingerprint.threads.iter().cloned().collect();
+    let mut unseen = false;
+    let room_positions = if old_room != current.room && !batch_ids.is_empty() {
+        store
+            .filter_duplicated_events(LinkedChunkId::Room(room_id), batch_ids.to_vec())
+            .await
+            .map_err(|_| MatrixSearchError::Internal)?
+    } else {
+        Vec::new()
+    };
+    let (room_fp, room_unseen) = merge_chunk_fingerprint(&old_room, &current.room, &room_positions);
+    entry.fingerprint.room = room_fp;
+    unseen |= room_unseen;
+
+    let empty = ChunkFingerprint::new();
+    let mut merged_threads = Vec::with_capacity(current.threads.len());
+    for (thread_str, current_fp) in &current.threads {
+        let old_fp = old_threads.get(thread_str.as_str()).unwrap_or(&empty);
+        let positions = if old_fp != current_fp && !batch_ids.is_empty() {
+            match OwnedEventId::try_from(thread_str.clone()) {
+                Ok(thread_id) => store
+                    .filter_duplicated_events(
+                        LinkedChunkId::Thread(room_id, &thread_id),
+                        batch_ids.to_vec(),
+                    )
+                    .await
+                    .map_err(|_| MatrixSearchError::Internal)?,
+                Err(_) => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        let (merged, thread_unseen) = merge_chunk_fingerprint(old_fp, current_fp, &positions);
+        unseen |= thread_unseen;
+        merged_threads.push((thread_str.clone(), merged));
+    }
+    merged_threads.sort_by(|a, b| a.0.cmp(&b.0));
+    entry.fingerprint.threads = merged_threads;
+    Ok(unseen)
+}
+
+/// Advance chunk metadata only when every item in a changed chunk is part of
+/// this batch. Any other change keeps the old metadata so `lookup` reads the
+/// chunk as a delta instead of swallowing unseen stored items.
+fn merge_chunk_fingerprint(
+    old: &ChunkFingerprint,
+    current: &ChunkFingerprint,
+    batch_positions: &[(OwnedEventId, Position)],
+) -> (ChunkFingerprint, bool) {
+    let old_map: HashMap<u64, (Option<u64>, Option<u64>, usize)> = old
+        .iter()
+        .map(|&(id, prev, next, num)| (id, (prev, next, num)))
+        .collect();
+    let mut merged = Vec::with_capacity(current.len());
+    let mut unseen = false;
+    for &(id, prev, next, num) in current {
+        let batch_in_chunk = batch_positions
+            .iter()
+            .filter(|(_, position)| position.chunk_identifier().index() == id)
+            .count();
+        let new_meta = (id, prev, next, num);
+        match old_map.get(&id) {
+            Some(&(old_prev, old_next, old_num)) => {
+                let old_meta = (id, old_prev, old_next, old_num);
+                if old_meta == new_meta || num == 0 || batch_in_chunk == num {
+                    merged.push(new_meta);
+                } else {
+                    merged.push(old_meta);
+                    unseen = true;
+                }
+            }
+            None => {
+                if num == 0 || batch_in_chunk == num {
+                    merged.push(new_meta);
+                } else {
+                    unseen = true;
+                }
+            }
+        }
+    }
+    merged.sort_unstable();
+    (merged, unseen)
 }
 
 async fn fingerprint_with_store(
@@ -781,8 +963,8 @@ fn skip_chunk_read(
         return false;
     }
     if new_num < old_num {
-        // Removals add no bundles.
-        return true;
+        // A removal can share a chunk update with unseen pushes; read it.
+        return false;
     }
     let added = new_num - old_num;
     added == 0 || added == batch_in_chunk
@@ -867,10 +1049,7 @@ async fn legacy_scan(
         let Some(root_id) = event.event_id().map(ToOwned::to_owned) else {
             continue;
         };
-        entry.roots.insert(root_id.clone());
-        if let Some(thread_id) = thread_id_of(event) {
-            entry.threads.insert(thread_id);
-        }
+        record_root_event(&mut entry, event);
         let Some(bundle) = event.bundled_replacement() else {
             continue;
         };

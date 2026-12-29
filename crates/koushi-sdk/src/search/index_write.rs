@@ -1383,12 +1383,20 @@ async fn unindexed_events(
     {
         let mut replaced_cache: HashMap<OwnedEventId, Option<OwnedEventId>> = HashMap::new();
         for event in events {
-            if let Some(id) = event.event_id()
-                && let Ok(parsed) = event.raw().deserialize()
-                && let Some(root) = document_root(redaction_rules, &parsed)
-            {
-                replaced_cache.entry(id.to_owned()).or_insert(Some(root));
+            let Some(id) = event.event_id() else {
+                continue;
+            };
+            if matches!(
+                event.raw().deserialize(),
+                Ok(AnySyncTimelineEvent::MessageLike(
+                    AnySyncMessageLikeEvent::RoomRedaction(_)
+                ))
+            ) {
+                continue;
             }
+            replaced_cache
+                .entry(id.to_owned())
+                .or_insert_with(|| cached_root(id, event));
         }
         for hit in held {
             let root = if let Some(cached) = replaced_cache.get(hit) {
