@@ -147,7 +147,6 @@ fn cancel(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<AnyEleme
 pub(crate) fn render(
     item: &TimelineItem,
     id: &str,
-    size: f32,
     show_name: bool,
     compact: bool,
     inline_status: Option<AnyElement>,
@@ -186,7 +185,7 @@ pub(crate) fn render(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(size))
+                    .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(sender_name(item)),
                 env,

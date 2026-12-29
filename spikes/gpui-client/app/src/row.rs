@@ -993,7 +993,6 @@ fn message_row(
         .child(header::render(
             item,
             id,
-            16.,
             !grouped,
             m.compact,
             inline_status,

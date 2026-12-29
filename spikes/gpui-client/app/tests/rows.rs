@@ -7,13 +7,16 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 use gpui_kit::{
     AppContext as _, Bounds, Context, Entity, IntoElement, ListOffset, MouseButton,
     ParentElement as _, Pixels, Point, Render, Styled as _, TestAppContext, VisualTestContext,
-    Window, base::{TextSelection, test_support::texts}, component::Root, div, point, px,
+    Window,
+    base::{TextSelection, test_support::texts},
+    component::Root,
+    div, point, px,
 };
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
     protocol::{
-        AccountKey, TimelineBatchId, TimelineDiff, TimelineEvent, TimelineGeneration,
-        TimelineItem, TimelineItemId, TimelineKey,
+        AccountKey, TimelineBatchId, TimelineDiff, TimelineEvent, TimelineGeneration, TimelineItem,
+        TimelineItemId, TimelineKey,
     },
     state::AppState,
 };
@@ -695,8 +698,28 @@ fn a_message_keeps_its_height_when_it_is_sent_read_or_reacted_to(cx: &mut TestAp
         compact_plain
     );
     assert_eq!(
-        height(cx, "h-compact-reacted-read", true, reacted, true),
+        height(cx, "h-compact-reacted-read", true, reacted.clone(), true),
         compact_plain
+    );
+
+    // Inline compact status stays above the body and remains clickable.
+    let (room, vcx) = open_as(
+        cx,
+        "h-compact-interactive",
+        density_state(true, &[(&event_id(1), 0)]),
+        vec![reacted],
+    );
+    let pill = bounds(vcx, "reaction-own-👍");
+    let body = bounds(vcx, "row-body");
+    let row = bounds(vcx, "row");
+    assert!(
+        pill.top() >= row.top() && pill.bottom() <= body.top(),
+        "compact reaction pill ({pill:?}) must sit above row-body ({body:?}) inside row ({row:?})"
+    );
+    click(vcx, "reaction-own-👍");
+    assert!(
+        vcx.read(|cx| room.store.read(cx).has_watched_action("react")),
+        "clicking a compact reaction pill must toggle the reaction"
     );
 }
 
@@ -764,7 +787,8 @@ fn open_live_timeline<'a>(
     );
     let mut timeline_entity = None;
     let (_root, vcx) = cx.add_window_view(|window, cx| {
-        let timeline = cx.new(|cx| TimelineView::new(store.clone(), media.clone(), key.clone(), cx));
+        let timeline =
+            cx.new(|cx| TimelineView::new(store.clone(), media.clone(), key.clone(), cx));
         timeline_entity = Some(timeline.clone());
         let frame = cx.new(|_| Frame(timeline));
         Root::new(frame, window, cx)
@@ -781,10 +805,16 @@ fn open_live_timeline<'a>(
                 items,
             }))
         });
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+    vcx.read(|cx| {
         timeline.read(cx).list().scroll_to(ListOffset {
             item_ix: 0,
             offset_in_item: px(0.),
         });
+    });
+    vcx.update(|window, cx| {
         window.draw(cx).clear(cx);
         window.draw(cx).clear(cx);
     });
@@ -812,7 +842,7 @@ fn item_rects(
 #[gpui_kit::test]
 fn compact_rows_stay_put_when_reactions_and_readers_come_and_go(cx: &mut TestAppContext) {
     let sample_items = || {
-        vec![
+        let mut items = vec![
             message(
                 1,
                 serde_json::json!({
@@ -849,8 +879,26 @@ fn compact_rows_stay_put_when_reactions_and_readers_come_and_go(cx: &mut TestApp
                     "timestamp_ms": null,
                 }),
             ),
-        ]
+        ];
+        // Enough rows below to overflow the 600px viewport so the list scrolls
+        // off the tail and reports concrete item bounds for every top row.
+        for n in 5..=20 {
+            items.push(message(
+                n,
+                serde_json::json!({
+                    "sender": if n % 2 == 0 {
+                        "@alice:example.invalid"
+                    } else {
+                        "@bob:example.invalid"
+                    },
+                    "sender_label": if n % 2 == 0 { "Alice" } else { "Bob" },
+                    "body": format!("Follow-up message {n}"),
+                }),
+            ));
+        }
+        items
     };
+    const CHECKED: usize = 6;
 
     // Measure default density for spacing comparison.
     let default_rects = {
@@ -860,7 +908,7 @@ fn compact_rows_stay_put_when_reactions_and_readers_come_and_go(cx: &mut TestApp
             density_state(false, &[]),
             sample_items(),
         );
-        item_rects(vcx, &timeline, 4)
+        item_rects(vcx, &timeline, CHECKED)
     };
 
     // Open compact density timeline and capture initial row positions & heights.
@@ -870,18 +918,19 @@ fn compact_rows_stay_put_when_reactions_and_readers_come_and_go(cx: &mut TestApp
         density_state(true, &[]),
         sample_items(),
     );
-    let baseline = item_rects(vcx, &timeline, 4);
+    let baseline = item_rects(vcx, &timeline, CHECKED);
     assert!(
         baseline[1].1 < baseline[0].1,
         "grouped continuation row ({}) should stay shorter than header row ({})",
         baseline[1].1,
         baseline[0].1
     );
-    let compact_span = baseline[3].0 + baseline[3].1 - baseline[0].0;
-    let default_span = default_rects[3].0 + default_rects[3].1 - default_rects[0].0;
+    let compact_span = baseline[CHECKED - 1].0 + baseline[CHECKED - 1].1 - baseline[0].0;
+    let default_span =
+        default_rects[CHECKED - 1].0 + default_rects[CHECKED - 1].1 - default_rects[0].0;
     assert!(
-        compact_span + 50. <= default_span,
-        "compact 4-row span ({compact_span}px) must stay much tighter than default ({default_span}px)"
+        compact_span + 80. <= default_span,
+        "compact {CHECKED}-row span ({compact_span}px) must stay much tighter than default ({default_span}px)"
     );
 
     let mut batch = 0u64;
@@ -911,7 +960,7 @@ fn compact_rows_stay_put_when_reactions_and_readers_come_and_go(cx: &mut TestApp
         vcx.run_until_parked();
         vcx.update(|window, cx| {
             // Force a fresh measurement of every row so cached heights cannot mask a shift.
-            timeline.read(cx).list().remeasure_items(0..4);
+            timeline.read(cx).list().remeasure_items(0..CHECKED);
             window.draw(cx).clear(cx);
             window.draw(cx).clear(cx);
         });
@@ -931,7 +980,9 @@ fn compact_rows_stay_put_when_reactions_and_readers_come_and_go(cx: &mut TestApp
             }],
         }),
     );
-    let many_emojis = ["🎉", "❤️", "🚀", "🔥", "👀", "👏", "😄", "💯", "✨", "🙌", "🥳", "💡"];
+    let many_emojis = [
+        "🎉", "❤️", "🚀", "🔥", "👀", "👏", "😄", "💯", "✨", "🙌", "🥳", "💡",
+    ];
     let many_reactions: Vec<_> = many_emojis
         .iter()
         .map(|emoji| {
@@ -967,17 +1018,21 @@ fn compact_rows_stay_put_when_reactions_and_readers_come_and_go(cx: &mut TestApp
         vcx,
         vec![(0, row0_reacted), (1, row1_reacted), (3, row3_reacted)],
     );
-    let pill0 = bounds(vcx, "reaction-own-👍");
-    assert!(
-        f32::from(pill0.top()) >= baseline[0].0
-            && f32::from(pill0.bottom()) <= baseline[0].0 + baseline[0].1,
-        "compact reaction pill {pill0:?} must stay within row 0 vertical bounds {:?}",
-        baseline[0]
-    );
-    assert!(vcx.debug_bounds("reaction-other-🎉").is_some());
-    assert!(vcx.debug_bounds("reaction-other-⭐").is_some());
+    for (selector, row_ix) in [
+        ("reaction-own-👍", 0),
+        ("reaction-other-🎉", 1),
+        ("reaction-other-⭐", 3),
+    ] {
+        let pill = bounds(vcx, selector);
+        let (row_y, row_h) = baseline[row_ix];
+        assert!(
+            f32::from(pill.top()) >= row_y && f32::from(pill.bottom()) <= row_y + row_h,
+            "compact reaction pill {selector} ({pill:?}) must stay within row {row_ix} vertical bounds ({row_y}..{})",
+            row_y + row_h
+        );
+    }
     assert_eq!(
-        item_rects(vcx, &timeline, 4),
+        item_rects(vcx, &timeline, CHECKED),
         baseline,
         "adding reactions in compact density must not change row heights or move rows below"
     );
@@ -986,18 +1041,18 @@ fn compact_rows_stay_put_when_reactions_and_readers_come_and_go(cx: &mut TestApp
     let e1 = event_id(1);
     let e2 = event_id(2);
     let e4 = event_id(4);
-    apply_state(
-        vcx,
-        density_state(true, &[(&e1, 2), (&e2, 0), (&e4, 0)]),
-    );
+    apply_state(vcx, density_state(true, &[(&e1, 2), (&e2, 0), (&e4, 0)]));
     let has_overflow = vcx.update(|window, _| {
         texts(window)
             .iter()
             .any(|line| line.visible() && line.text() == "+2")
     });
-    assert!(has_overflow, "reader overflow badge should render in compact density");
+    assert!(
+        has_overflow,
+        "reader overflow badge should render in compact density"
+    );
     assert_eq!(
-        item_rects(vcx, &timeline, 4),
+        item_rects(vcx, &timeline, CHECKED),
         baseline,
         "adding readers in compact density must not change row heights or move rows below"
     );
@@ -1014,8 +1069,9 @@ fn compact_rows_stay_put_when_reactions_and_readers_come_and_go(cx: &mut TestApp
     );
     assert!(vcx.debug_bounds("reaction-own-👍").is_none());
     assert!(vcx.debug_bounds("reaction-other-🎉").is_none());
+    assert!(vcx.debug_bounds("reaction-other-⭐").is_none());
     assert_eq!(
-        item_rects(vcx, &timeline, 4),
+        item_rects(vcx, &timeline, CHECKED),
         baseline,
         "removing reactions in compact density must not change row heights or move rows below"
     );
@@ -1029,7 +1085,7 @@ fn compact_rows_stay_put_when_reactions_and_readers_come_and_go(cx: &mut TestApp
     });
     assert!(!still_overflow);
     assert_eq!(
-        item_rects(vcx, &timeline, 4),
+        item_rects(vcx, &timeline, CHECKED),
         baseline,
         "removing readers in compact density must not change row heights or move rows below"
     );
