@@ -11,6 +11,7 @@ const CALLS: &[&str] = &[
     "accessibility_label(",
     "push_notification(",
     "PopupMenuItem::new(",
+    "SharedString::from(",
 ];
 
 /// (file, literal) pairs that are not words for a user.

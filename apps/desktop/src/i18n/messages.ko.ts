@@ -1276,6 +1276,7 @@ export const ko: Catalog = {
   "settings.notificationDeliveryResultTransport": "서비스에 연결할 수 없습니다.",
   "settings.notificationsOs": "OS 알림",
   "settings.notificationsOsDescription": "이 기기에서 운영 체제가 표시하는 알림입니다.",
+  "settings.notificationsOsUnsupported": "배너, 소리, 배지는 이 플랫폼에서 아직 사용할 수 없습니다.",
   "settings.notificationsHomeserver": "홈서버 알림",
   "settings.notificationHomeserverSource": "홈서버가 보내는 알림으로, 계정의 모든 기기에 적용됩니다.",
   "settings.notificationDeliveryKeywordsHint": "키워드는 홈서버에 저장되며 다른 클라이언트와 공유됩니다. 키워드와 일치하는 메시지는 멘션으로 수신되므로, 이 스위치나 멘션 및 답장 중 하나만 켜져 있어도 전송됩니다.",
