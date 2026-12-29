@@ -561,6 +561,8 @@ impl<'a> BundleContext<'a> {
                     .map_err(|_| MatrixSearchError::Internal)?
                 {
                     changed |= record_root_event(&mut room_entry, &event);
+                } else if room_entry.utd_roots.remove(&root) {
+                    changed = true;
                 }
             }
             still_missing = unresolved.iter().any(|target| {
