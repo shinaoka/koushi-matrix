@@ -138,6 +138,8 @@ pub struct TimelineView {
     /// The bar moved the list: which rows are near is known at the next report.
     page_after_report: bool,
     painted: Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>,
+    pane_drawn: bool,
+    preview_rows_changed: bool,
     highlighted: Option<String>,
     pending_reveal: bool,
     follows_tail: bool,
@@ -233,6 +235,8 @@ impl TimelineView {
             unmeasured: false,
             page_after_report: false,
             painted: Rc::default(),
+            pane_drawn: true,
+            preview_rows_changed: false,
             highlighted: None,
             pending_reveal: false,
             follows_tail: true,
@@ -446,6 +450,7 @@ impl TimelineView {
         }
         if !ops.is_empty() {
             self.painted.borrow_mut().clear();
+            self.preview_rows_changed = true;
         }
         for op in ops {
             match op {
@@ -595,10 +600,31 @@ impl TimelineView {
 
     /// Tells Core which rows are on screen, once the list settles. Core derives
     /// read receipts and the display window from it.
+    pub(crate) fn set_pane_drawn(&mut self, drawn: bool, cx: &mut Context<Self>) {
+        if self.pane_drawn == drawn {
+            return;
+        }
+        self.pane_drawn = drawn;
+        if !drawn {
+            self.painted.borrow_mut().clear();
+            self.report = None;
+            self.last_report = None;
+            self.visible = 0..0;
+            self.unmeasured = true;
+            if !self.previews_requested.is_empty() {
+                self.previews_requested.clear();
+                let key = self.model.key.clone();
+                self.store.read(cx).bridge().send(|request_id| {
+                    CoreCommand::Timeline(TimelineCommand::CancelLinkPreviews { request_id, key })
+                });
+            }
+        }
+    }
+
     fn schedule_report(&mut self, cx: &mut Context<Self>) {
         // Not restarted by later changes: Core moves its window by these reports,
         // so they must keep coming during a long scroll.
-        if self.report.is_some() {
+        if !self.pane_drawn || self.report.is_some() {
             return;
         }
         self.report = Some(cx.spawn(async move |this, cx| {
@@ -611,6 +637,9 @@ impl TimelineView {
     }
 
     fn report_viewport(&mut self, cx: &mut Context<Self>) {
+        if !self.pane_drawn {
+            return;
+        }
         let height = self.list.viewport_bounds().size.height;
         if !self.model.loaded || height <= px(0.) {
             self.unmeasured = true;
@@ -625,7 +654,8 @@ impl TimelineView {
             self.unmeasured = true;
             return;
         };
-        if self.visible != (first..last + 1) {
+        let range_changed = self.visible != (first..last + 1);
+        if range_changed {
             // Rows ask for their pictures only while inside the viewport.
             self.visible = first..last + 1;
             cx.notify();
@@ -661,8 +691,12 @@ impl TimelineView {
             },
             ..Default::default()
         };
-        self.request_previews(first, last, cx);
-        if self.last_report.as_ref() != Some(&observation) {
+        let observation_changed = self.last_report.as_ref() != Some(&observation);
+        let rows_changed = std::mem::take(&mut self.preview_rows_changed);
+        if observation_changed || range_changed || rows_changed {
+            self.request_previews(first, last, cx);
+        }
+        if observation_changed {
             self.last_report = Some(observation.clone());
             let key = self.model.key.clone();
             self.store.read(cx).bridge().send(|request_id| {
