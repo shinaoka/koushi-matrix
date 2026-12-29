@@ -63,12 +63,14 @@ pub fn picture_frame(width: f32, height: f32, picture: impl IntoElement) -> Div 
 
 /// A titled group.
 pub fn section(title: impl Into<SharedString>, cx: &App) -> Div {
+    let title = title.into();
     v_flex().w_full().min_w_0().gap_2().child(
         div()
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(cx.theme().muted_foreground)
-            .child(title.into()),
+            .child(title.clone())
+            .test_text(title),
     )
 }
 

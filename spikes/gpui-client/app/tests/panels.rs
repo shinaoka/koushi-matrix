@@ -350,6 +350,39 @@ mod navigation {
         fn panel_open(&mut self) -> bool {
             self.app.read_with(self.vcx, |app, _| app.panel_open())
         }
+
+        fn open_panel(&mut self, panel: koushi_gpui_client::panels::Panel) {
+            let app = self.app.clone();
+            self.vcx.update(|window, cx| {
+                app.update(cx, |app, cx| app.open_panel(panel, window, cx));
+            });
+            self.settle();
+        }
+
+        fn resize_to(&mut self, width: f32, height: f32) {
+            self.vcx.simulate_resize(size(px(width), px(height)));
+            self.settle();
+        }
+
+        fn texts(&mut self) -> Vec<String> {
+            use gpui_kit::base::test_support::texts;
+            self.vcx.update(|window, _| {
+                texts(window)
+                    .iter()
+                    .map(|line| line.text().to_string())
+                    .collect()
+            })
+        }
+
+        fn dispatched(&self) -> Vec<koushi_gpui_client::store::DispatchedCommand> {
+            self.store
+                .read_with(self.vcx, |store, _| store.dispatched_commands().to_vec())
+        }
+
+        fn clear_dispatched(&mut self) {
+            self.store
+                .update(self.vcx, |store, _| store.clear_dispatched_commands());
+        }
     }
 
     fn space_tile(space_id: &str) -> SharedString {
@@ -781,6 +814,280 @@ mod navigation {
     #[gpui::test]
     fn opening_a_saved_message_leads_to_that_message_in_wide_window(cx: &mut TestAppContext) {
         check_opening_saved_message(cx, "open-saved-wide", WIDE);
+    }
+
+    fn invite_workflow_state(room_id: &str, query: &str) -> AppState {
+        use koushi_gpui_bridge::state::{
+            InviteHistoryPolicy, InviteHistoryReadiness, InviteScopeSelection,
+            InviteSelectedTarget, RoomHistoryVisibility, RoomSettingsSnapshot,
+        };
+        let mut state = workspace_state(Some(SPACE_A), Some(room_id));
+        state.room_management.selected_room_id = Some(room_id.into());
+        state.room_management.settings = Some(
+            serde_json::from_value::<RoomSettingsSnapshot>(serde_json::json!({
+                "room_id": room_id,
+                "name": "Room A1",
+                "topic": "Topic",
+                "avatar_url": null,
+                "join_rule": "invite",
+                "history_visibility": "shared",
+                "permissions": {
+                    "can_edit_settings": true,
+                    "can_change_join_rule": true,
+                    "can_change_topic": true,
+                    "can_edit_roles": false,
+                    "can_invite": true,
+                    "can_kick": false,
+                    "can_ban": false,
+                    "can_unban": false,
+                },
+                "members": [],
+            }))
+            .unwrap(),
+        );
+        state.invite_workflow.query.room_id = Some(room_id.into());
+        state.invite_workflow.query.query = query.into();
+        state.invite_workflow.selected_scope = Some(InviteScopeSelection::RoomOnly);
+        state.invite_workflow.selected_targets = vec![InviteSelectedTarget {
+            user_id: "@alice:example.invalid".into(),
+            display_label: "Alice".into(),
+            avatar: None,
+        }];
+        state.invite_workflow.history_policy = Some(InviteHistoryPolicy {
+            current_visibility: RoomHistoryVisibility::Shared,
+            encrypted: true,
+            can_edit: true,
+            readiness: InviteHistoryReadiness::Ready,
+        });
+        state
+    }
+
+    #[gpui::test]
+    fn invite_history_change_reopening_room_info_and_return_preserve_workflow(
+        cx: &mut TestAppContext,
+    ) {
+        use koushi_gpui_client::{panels::Panel, store::DispatchedCommand};
+        const QUERY: &str = "search-term-keep";
+
+        let mut h = Harness::open(
+            cx,
+            "invite-reopen-room-info",
+            WIDE,
+            invite_workflow_state(ROOM_A1, QUERY),
+        );
+        // Make the window tall enough that Room Info's Return to invite button is laid out.
+        h.resize_to(WIDE, 4000.);
+        h.clear_dispatched();
+
+        // Open the invite dialog and navigate to Room Info via the history "change" link.
+        h.open_panel(Panel::Invite {
+            room_id: ROOM_A1.into(),
+        });
+        assert!(h.shown("invite-send"));
+        assert!(h.shown("invite-history-change"));
+        h.clear_dispatched();
+
+        h.click("invite-history-change");
+        assert!(!h.shown("invite-send"), "invite dialog closed on change");
+        assert!(h.shown("info-people"), "Room Info opened");
+        assert!(h.shown("return-to-invite"), "Return to invite is shown");
+        assert!(
+            !h.dispatched()
+                .contains(&DispatchedCommand::CloseInviteWorkflow),
+            "clicking history change must keep invite workflow open: {:?}",
+            h.dispatched()
+        );
+
+        // Re-opening Room Info for the same room via open_panel (menu / sidebar) must not close the workflow.
+        h.open_panel(Panel::RoomInfo {
+            room_id: ROOM_A1.into(),
+        });
+        assert!(h.shown("info-people"));
+        assert!(h.shown("return-to-invite"));
+        assert!(
+            !h.dispatched()
+                .contains(&DispatchedCommand::CloseInviteWorkflow),
+            "re-opening Room Info via open_panel closed the invite workflow: {:?}",
+            h.dispatched()
+        );
+
+        // Clicking the room header access pill must also keep the workflow open.
+        assert!(h.shown("room-access"), "room access pill is shown");
+        h.click("room-access");
+        assert!(h.shown("return-to-invite"));
+        assert!(
+            !h.dispatched()
+                .contains(&DispatchedCommand::CloseInviteWorkflow),
+            "clicking access pill closed the invite workflow: {:?}",
+            h.dispatched()
+        );
+
+        // Clicking Return to invite reloads room settings, closes Room Info without CloseInviteWorkflow,
+        // and re-opens InviteDialog with the kept query and selected target.
+        h.clear_dispatched();
+        h.click("return-to-invite");
+        assert!(!h.panel_open(), "Room Info closed on Return to invite");
+        assert!(h.shown("invite-send"), "InviteDialog reopened");
+        assert!(
+            h.shown("sel-@alice:example.invalid"),
+            "selected target chip is preserved"
+        );
+        let shown_texts = h.texts();
+        assert!(
+            shown_texts.iter().any(|text| text == QUERY),
+            "search query {QUERY:?} was not restored in {shown_texts:?}"
+        );
+        let cmds = h.dispatched();
+        assert!(
+            !cmds.contains(&DispatchedCommand::CloseInviteWorkflow),
+            "Return to invite must not send CloseInviteWorkflow: {cmds:?}"
+        );
+        assert!(
+            cmds.contains(&DispatchedCommand::LoadRoomSettings {
+                room_id: ROOM_A1.into(),
+            }),
+            "Return to invite should dispatch LoadRoomSettings: {cmds:?}"
+        );
+        assert!(
+            cmds.contains(&DispatchedCommand::OpenInviteWorkflow {
+                room_id: ROOM_A1.into(),
+            }),
+            "Return to invite should dispatch OpenInviteWorkflow: {cmds:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn invite_people_from_room_info_preserves_same_room_workflow_and_plain_close_ends_it(
+        cx: &mut TestAppContext,
+    ) {
+        use koushi_gpui_client::{i18n::t, panels::Panel, store::DispatchedCommand};
+        const QUERY: &str = "search-term-menu";
+
+        let mut h = Harness::open(
+            cx,
+            "invite-same-room-and-plain-close",
+            WIDE,
+            invite_workflow_state(ROOM_A1, QUERY),
+        );
+        h.resize_to(WIDE, 4000.);
+
+        // Open InviteDialog and move to Room Info via "change".
+        h.open_panel(Panel::Invite {
+            room_id: ROOM_A1.into(),
+        });
+        h.click("invite-history-change");
+        assert!(h.shown("info-people"));
+        assert!(h.shown("return-to-invite"));
+        h.clear_dispatched();
+
+        // Choosing "Invite people" from the room menu for the same room must keep the workflow
+        // (no CloseInviteWorkflow) and restore the search query and selected people.
+        h.open_panel(Panel::Invite {
+            room_id: ROOM_A1.into(),
+        });
+        assert!(h.shown("invite-send"), "InviteDialog opened from room menu");
+        assert!(
+            h.shown("sel-@alice:example.invalid"),
+            "selected target is still present"
+        );
+        let shown_texts = h.texts();
+        assert!(
+            shown_texts.iter().any(|text| text == QUERY),
+            "kept query {QUERY:?} missing from InviteDialog: {shown_texts:?}"
+        );
+        let cmds = h.dispatched();
+        assert!(
+            !cmds.contains(&DispatchedCommand::CloseInviteWorkflow),
+            "same-room Invite people from Room Info must not send CloseInviteWorkflow: {cmds:?}"
+        );
+
+        // Return to Room Info via "change", then perform a plain close of Room Info.
+        h.click("invite-history-change");
+        assert!(h.shown("info-people"));
+        h.clear_dispatched();
+
+        h.click("close-panel");
+        assert!(!h.panel_open(), "Room Info closed");
+        let close_count = h
+            .dispatched()
+            .iter()
+            .filter(|cmd| **cmd == DispatchedCommand::CloseInviteWorkflow)
+            .count();
+        assert_eq!(
+            close_count,
+            1,
+            "plain close of Room Info must send CloseInviteWorkflow once: {:?}",
+            h.dispatched()
+        );
+
+        // Re-opening Invite immediately (even before Core publishes a cleared snapshot)
+        // must NOT prefill the stale search text since the workflow was closed.
+        h.clear_dispatched();
+        h.open_panel(Panel::Invite {
+            room_id: ROOM_A1.into(),
+        });
+        assert!(h.shown("invite-send"));
+        let texts_after_close = h.texts();
+        assert!(
+            !texts_after_close.iter().any(|text| text == QUERY),
+            "stale query {QUERY:?} was prefilled after plain close: {texts_after_close:?}"
+        );
+        assert!(
+            !texts_after_close
+                .iter()
+                .any(|text| text == t("dialog.inviteNoResults").as_ref()),
+            "stale 'no results' shown after plain close: {texts_after_close:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn replacing_room_info_with_different_room_invite_closes_previous_workflow_first(
+        cx: &mut TestAppContext,
+    ) {
+        use koushi_gpui_client::{panels::Panel, store::DispatchedCommand};
+        const QUERY: &str = "search-term-other";
+
+        let mut h = Harness::open(
+            cx,
+            "invite-other-room-closes",
+            WIDE,
+            invite_workflow_state(ROOM_A1, QUERY),
+        );
+        h.resize_to(WIDE, 4000.);
+
+        h.open_panel(Panel::RoomInfo {
+            room_id: ROOM_A1.into(),
+        });
+        assert!(h.shown("return-to-invite"));
+        h.clear_dispatched();
+
+        // Opening Invite for a different room must close ROOM_A1's workflow before opening ROOM_A2's.
+        h.open_panel(Panel::Invite {
+            room_id: ROOM_A2.into(),
+        });
+        assert!(h.shown("invite-send"));
+        let cmds = h.dispatched();
+        let close_idx = cmds
+            .iter()
+            .position(|cmd| *cmd == DispatchedCommand::CloseInviteWorkflow)
+            .unwrap_or_else(|| panic!("expected CloseInviteWorkflow in {cmds:?}"));
+        let open_idx = cmds
+            .iter()
+            .position(|cmd| {
+                *cmd == DispatchedCommand::OpenInviteWorkflow {
+                    room_id: ROOM_A2.into(),
+                }
+            })
+            .unwrap_or_else(|| panic!("expected OpenInviteWorkflow for ROOM_A2 in {cmds:?}"));
+        assert!(
+            close_idx < open_idx,
+            "CloseInviteWorkflow must precede OpenInviteWorkflow: {cmds:?}"
+        );
+        let shown_texts = h.texts();
+        assert!(
+            !shown_texts.iter().any(|text| text == QUERY),
+            "other room invite must not prefill previous room query: {shown_texts:?}"
+        );
     }
 }
 
