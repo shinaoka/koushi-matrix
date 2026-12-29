@@ -11,6 +11,7 @@ mod sign_in;
 use std::time::Duration;
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         alert::Alert,
@@ -753,6 +754,7 @@ fn heading(
     error: Option<SharedString>,
     muted: Hsla,
 ) -> impl IntoElement {
+    let title = title.into();
     let subtitle = subtitle.into();
     v_flex()
         .gap_3()
@@ -770,10 +772,17 @@ fn heading(
                     div()
                         .text_xl()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(title.into()),
+                        .child(title.clone())
+                        .test_text(title),
                 )
                 .when(!subtitle.is_empty(), |column| {
-                    column.child(div().text_sm().text_color(muted).child(subtitle))
+                    column.child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(subtitle.clone())
+                            .test_text(subtitle),
+                    )
                 }),
         )
         .when_some(error, |column, message| {
@@ -781,6 +790,7 @@ fn heading(
                 div()
                     .id("session-problem")
                     .test_support()
+                    .test_text(message.clone())
                     .child(Alert::error("session-error", message)),
             )
         })
@@ -836,7 +846,8 @@ impl Render for SessionView {
                                     .test_support()
                                     .text_sm()
                                     .text_color(muted)
-                                    .child(text),
+                                    .child(text.clone())
+                                    .test_text(text),
                             )
                         })
                         .when(copy.spinning, |card| {
@@ -1090,7 +1101,8 @@ impl Render for SessionView {
                             .test_support()
                             .text_sm()
                             .text_color(muted)
-                            .child(text),
+                            .child(text.clone())
+                            .test_text(text),
                     )
                 })
                 .child(self.button("retry", t("gate.secureBackupRetry"), busy, cx))

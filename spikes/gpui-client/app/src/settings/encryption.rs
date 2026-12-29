@@ -5,6 +5,7 @@
 //! emptied; a recovery key is only ever drawn from Core's state.
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -660,16 +661,27 @@ impl Render for EncryptionPage {
                                     .test_support()
                                     .gap_1()
                                     .when(show_heading, |col| {
-                                        col.child(crate::ui::label(copy.heading))
+                                        col.child(
+                                            crate::ui::label(copy.heading.clone())
+                                                .test_text(copy.heading),
+                                        )
                                     })
                                     .when_some(copy.detail, |col, detail| {
-                                        col.child(crate::ui::muted(detail, cx))
+                                        col.child(
+                                            crate::ui::muted(detail.clone(), cx).test_text(detail),
+                                        )
                                     })
                                     .when_some(copy.failure, |col, failure| {
-                                        col.child(crate::ui::problem(failure.explanation, cx))
-                                            .when_some(failure.action, |col, action| {
-                                                col.child(crate::ui::muted(action, cx))
-                                            })
+                                        col.child(
+                                            crate::ui::problem(failure.explanation.clone(), cx)
+                                                .test_text(failure.explanation),
+                                        )
+                                        .when_some(failure.action, |col, action| {
+                                            col.child(
+                                                crate::ui::muted(action.clone(), cx)
+                                                    .test_text(action),
+                                            )
+                                        })
                                     }),
                             )
                         },
