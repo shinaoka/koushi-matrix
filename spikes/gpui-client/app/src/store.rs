@@ -11,6 +11,50 @@ use koushi_gpui_bridge::{
     state::AppState,
 };
 
+#[cfg(feature = "local-qa")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DispatchedCommand {
+    OpenInviteWorkflow {
+        room_id: String,
+    },
+    CloseInviteWorkflow,
+    LoadRoomSettings {
+        room_id: String,
+    },
+    SetLocalUserAlias {
+        user_id: String,
+        alias: Option<String>,
+    },
+    Other(String),
+}
+
+#[cfg(feature = "local-qa")]
+impl DispatchedCommand {
+    pub(crate) fn from_core(command: &koushi_gpui_bridge::protocol::CoreCommand) -> Self {
+        use koushi_gpui_bridge::protocol::{AccountCommand, AppCommand, CoreCommand, RoomCommand};
+        match command {
+            CoreCommand::App(AppCommand::OpenInviteWorkflow { room_id, .. }) => {
+                Self::OpenInviteWorkflow {
+                    room_id: room_id.clone(),
+                }
+            }
+            CoreCommand::App(AppCommand::CloseInviteWorkflow { .. }) => Self::CloseInviteWorkflow,
+            CoreCommand::Room(RoomCommand::LoadRoomSettings { room_id, .. }) => {
+                Self::LoadRoomSettings {
+                    room_id: room_id.clone(),
+                }
+            }
+            CoreCommand::Account(AccountCommand::SetLocalUserAlias { user_id, alias, .. }) => {
+                Self::SetLocalUserAlias {
+                    user_id: user_id.clone(),
+                    alias: alias.clone(),
+                }
+            }
+            other => Self::Other(format!("{other:?}")),
+        }
+    }
+}
+
 pub enum StoreEvent {
     Timeline(TimelineEvent),
     Core(CoreEvent),
@@ -27,6 +71,8 @@ pub struct Store {
     state: Arc<AppState>,
     /// What the user was doing, for requests whose failure should be shown.
     watched: HashMap<RequestId, SharedString>,
+    #[cfg(feature = "local-qa")]
+    dispatched: Vec<DispatchedCommand>,
     _pump: Task<()>,
 }
 
@@ -56,6 +102,8 @@ impl Store {
             bridge,
             state,
             watched: HashMap::new(),
+            #[cfg(feature = "local-qa")]
+            dispatched: Vec::new(),
             _pump: pump,
         }
     }
@@ -88,6 +136,21 @@ impl Store {
             .values()
             .filter(|watched| watched.as_ref() == action)
             .count()
+    }
+
+    #[cfg(feature = "local-qa")]
+    pub fn record_command(&mut self, command: DispatchedCommand) {
+        self.dispatched.push(command);
+    }
+
+    #[cfg(feature = "local-qa")]
+    pub fn dispatched_commands(&self) -> &[DispatchedCommand] {
+        &self.dispatched
+    }
+
+    #[cfg(feature = "local-qa")]
+    pub fn clear_dispatched_commands(&mut self) {
+        self.dispatched.clear();
     }
 
     pub fn shutdown(&mut self) {
