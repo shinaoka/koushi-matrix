@@ -108,6 +108,7 @@ pub struct TimelineView {
     /// The bar moved the list: which rows are near is known at the next report.
     page_after_report: bool,
     painted: Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>,
+    overlays: Rc<RefCell<row::TimelineOverlays>>,
     pane_drawn: bool,
     preview_rows_changed: bool,
     highlighted: Option<String>,
@@ -200,6 +201,7 @@ impl TimelineView {
             unmeasured: false,
             page_after_report: false,
             painted: Rc::default(),
+            overlays: Rc::default(),
             pane_drawn: true,
             preview_rows_changed: false,
             highlighted: None,
@@ -855,6 +857,7 @@ impl TimelineView {
             on_screen,
             quoted_file,
             upload,
+            overlays: self.overlays.clone(),
         };
         row::render(props, window, cx)
     }
@@ -900,6 +903,15 @@ impl Render for TimelineView {
             .and_then(|n| row::bars::read_state_status(n.read_state_sync));
         let paginating_top =
             self.model.back == PaginationState::Paginating && self.visible.start == 0;
+        {
+            let mut overlays = self.overlays.borrow_mut();
+            if !can_jump {
+                overlays.latest = None;
+            }
+            if unsent.is_empty() {
+                overlays.unsent_bar = None;
+            }
+        }
         let status = |text: SharedString| {
             div()
                 .absolute()
@@ -968,6 +980,7 @@ impl Render for TimelineView {
                     can_write,
                     self.store.clone(),
                     self.model.key.clone(),
+                    self.overlays.clone(),
                     cx,
                 ))
             })
@@ -977,6 +990,7 @@ impl Render for TimelineView {
                 } else {
                     t("timeline.latest").to_string()
                 };
+                let overlays = self.overlays.clone();
                 this.child(
                     div()
                         .absolute()
@@ -985,10 +999,19 @@ impl Render for TimelineView {
                         .occlude()
                         .child(
                             Button::new("jump-to-latest")
+                                .debug_selector(|| "jump-to-latest".to_owned())
                                 .small()
                                 .icon(IconName::ArrowDown)
                                 .label(label)
                                 .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx))),
+                        )
+                        .child(
+                            canvas(
+                                move |bounds, _, _| overlays.borrow_mut().latest = Some(bounds),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
                         ),
                 )
             })

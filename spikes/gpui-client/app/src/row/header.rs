@@ -147,8 +147,9 @@ fn cancel(item: &TimelineItem, id: &str, env: &Env, cx: &App) -> Option<AnyEleme
 pub(crate) fn render(
     item: &TimelineItem,
     id: &str,
-    size: f32,
     show_name: bool,
+    compact: bool,
+    inline_status: Option<AnyElement>,
     env: &Env,
     cx: &App,
 ) -> AnyElement {
@@ -160,7 +161,11 @@ pub(crate) fn render(
             .flex_none()
             .text_size(px(12.))
             .text_color(theme.muted_foreground)
-            .child(crate::format::message_time(ms, false))
+            .child(if compact {
+                crate::format::clock(ms)
+            } else {
+                crate::format::message_time(ms, false)
+            })
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
     });
     let state = match &item.send_state {
@@ -174,14 +179,18 @@ pub(crate) fn render(
         .gap(px(8.))
         .items_baseline()
         .min_w_0()
+        // Keep a single-line floor in compact density even for a grouped row
+        // without a timestamp, so inline reactions or readers never grow it.
+        .when(compact, |this| this.min_h(px(16.)))
         .when(show_name, |this| {
             this.child(profile_button(
                 item,
                 &format!("{id}:name"),
                 div()
+                    .debug_selector(|| "row-sender".to_owned())
                     .min_w_0()
                     .truncate()
-                    .text_size(px(size))
+                    .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(sender_name(item)),
                 env,
@@ -202,5 +211,6 @@ pub(crate) fn render(
                     .child(actions::icon("check").size(px(12.))),
             )
         })
+        .children(inline_status)
         .into_any_element()
 }
