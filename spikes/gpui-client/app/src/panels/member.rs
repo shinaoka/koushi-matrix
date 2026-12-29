@@ -3,6 +3,7 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, WindowExt as _,
         button::{Button, ButtonVariant, ButtonVariants as _},
@@ -266,10 +267,20 @@ impl MemberPanel {
         match (&contact.load, &contact.summary) {
             (ContactSecurityLoadState::Failed { .. }, _) => {
                 let user_id = self.user_id.clone();
+                let unavailable = t("people.security.devicesUnavailable");
+                let explain = t("people.security.devicesUnavailableExplain");
                 view.child(
                     div()
                         .text_sm()
-                        .child(t("people.security.devicesUnavailable")),
+                        .child(unavailable.clone())
+                        .test_text(unavailable),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(explain.clone())
+                        .test_text(explain),
                 )
                 .child(
                     Button::new("security-retry")
@@ -386,6 +397,29 @@ impl MemberPanel {
                         )
                     }),
             )
+            .when(counts.total > 0, |this| {
+                let how = t("people.security.devicesHowItWorks");
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(how.clone())
+                        .test_text(how),
+                )
+            })
+            .when(counts.excluded_dehydrated > 0, |this| {
+                let dehydrated = tf(
+                    "people.security.devicesDehydratedCount",
+                    &[("count", &counts.excluded_dehydrated.to_string())],
+                );
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(dehydrated.clone())
+                        .test_text(dehydrated),
+                )
+            })
             .child(fact(t("people.security.identityLabel"), t(identity), cx))
             .child(div().text_xs().text_color(muted).child(t(identity_explain)))
             .child(match summary.verification {
@@ -796,6 +830,20 @@ impl ReportDialog {
             })
         });
         crate::ui::close_dialog(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[core::prelude::v1::test]
+    fn every_area_three_contact_security_id_exists_in_all_languages() {
+        for id in [
+            "people.security.devicesDehydratedCount",
+            "people.security.devicesHowItWorks",
+            "people.security.devicesUnavailableExplain",
+        ] {
+            crate::i18n::assert_in_every_catalogue(id);
+        }
     }
 }
 

@@ -121,7 +121,14 @@ fn cross_signing_shown(
 fn key_backup_shown(
     trust: &koushi_gpui_bridge::state::E2eeTrustState,
     session: &CurrentSessionStatusState,
+    gate: &SecureBackupGateState,
+    signed_in: bool,
 ) -> SharedString {
+    // #2086: the same truth as the send-blocked notice. A session check can
+    // predate a failed inspection, so the gate decides while it is not usable.
+    if signed_in && !gate.backup_is_ready() {
+        return t("sessionStatus.backupNotReady");
+    }
     match (session, &trust.key_backup) {
         (
             CurrentSessionStatusState::Ready { details, .. },
@@ -132,6 +139,25 @@ fn key_backup_shown(
             CurrentSessionBackupState::Unknown => "sessionStatus.unknown",
         }),
         (_, other) => key_backup_text(other),
+    }
+}
+
+fn secure_backup_setup_text(setup: &SecureBackupSetupState) -> SharedString {
+    match setup {
+        SecureBackupSetupState::Idle => t("settings.secureBackupIdle"),
+        SecureBackupSetupState::SettingUp { .. } => t("settings.secureBackupSettingUp"),
+        SecureBackupSetupState::RecoveryKeyReady { delivery, .. } => {
+            t(if *delivery == RecoveryKeyDeliveryState::Written {
+                "settings.recoveryKeySaved"
+            } else {
+                "settings.recoveryKeyReady"
+            })
+        }
+        SecureBackupSetupState::Enabled { .. } => t("settings.secureBackupEnabled"),
+        SecureBackupSetupState::Failed { kind, .. } => tf(
+            "settings.secureBackupFailed",
+            &[("reason", &failure_reason(*kind))],
+        ),
     }
 }
 
@@ -283,7 +309,7 @@ impl EncryptionPage {
     ) {
         let request = match auth_type {
             IdentityResetAuthType::OAuth => IdentityResetAuthRequest::OAuthApproved,
-            _ => {
+            IdentityResetAuthType::Uiaa => {
                 let password = ui::take(&self.reset_password, window, cx);
                 if password.is_empty() {
                     return;
@@ -292,6 +318,7 @@ impl EncryptionPage {
                     password: AuthSecret::new(password),
                 }
             }
+            IdentityResetAuthType::Unknown => return,
         };
         ui::send(&self.store, cx, t("trust.identityReset"), |request_id| {
             CoreCommand::Account(AccountCommand::SubmitIdentityResetAuth {
@@ -338,17 +365,9 @@ impl Render for EncryptionPage {
         let gate = &state.secure_backup_gate;
         let reveal = revealed(&state);
         let user = self.user(cx);
+        let signed_in = !user.is_empty();
 
-        let backup_text = match &keys.secure_backup_setup {
-            SecureBackupSetupState::Idle => t("settings.secureBackupIdle"),
-            SecureBackupSetupState::SettingUp { .. } => t("settings.secureBackupSettingUp"),
-            SecureBackupSetupState::RecoveryKeyReady { .. } => t("settings.recoveryKeyReady"),
-            SecureBackupSetupState::Enabled { .. } => t("settings.secureBackupEnabled"),
-            SecureBackupSetupState::Failed { kind, .. } => tf(
-                "settings.secureBackupFailed",
-                &[("reason", &failure_reason(*kind))],
-            ),
-        };
+        let backup_text = secure_backup_setup_text(&keys.secure_backup_setup);
         let backup_busy = matches!(
             keys.secure_backup_setup,
             SecureBackupSetupState::SettingUp { .. }
@@ -451,7 +470,7 @@ impl Render for EncryptionPage {
                     .child(ui::details(
                         [
                             (t("trust.crossSigning"), cross_signing_shown(trust, &state.current_session_status)),
-                            (t("trust.keyBackup"), key_backup_shown(trust, &state.current_session_status)),
+                            (t("trust.keyBackup"), key_backup_shown(trust, &state.current_session_status, gate, signed_in)),
                             (
                                 t("trust.identityReset"),
                                 match &trust.identity_reset {
@@ -513,29 +532,35 @@ impl Render for EncryptionPage {
 
                     .when_some(reset_view, |this, line| this.child(line))
                     .when_some(awaiting.clone(), |this, (flow_id, auth_type, approval_url)| {
-                        this.when(auth_type != IdentityResetAuthType::OAuth, |this| {
+                        this.when(auth_type == IdentityResetAuthType::Uiaa, |this| {
                             this.child(ui::labelled(t("trust.identityResetPassword"), &self.reset_password, false))
+                        })
+                        .when(auth_type == IdentityResetAuthType::Unknown, |this| {
+                            let text = t("trust.identityResetAuthUnknown");
+                            this.child(crate::ui::muted(text.clone(), cx).test_text(text))
                         })
                         .child(
                             h_flex()
                                 .gap_2()
-                                .child(
-                                    Button::new("identity-reset-continue")
-                                        .primary()
-                                        .small()
-                                        .label(t("trust.continueIdentityReset"))
-                                        .disabled(
-                                            auth_type != IdentityResetAuthType::OAuth
-                                                && !Self::filled(&self.reset_password, cx),
-                                        )
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            // Approved on the server's page; Core waits for it.
-                                            if let Some(page) = &approval_url {
-                                                cx.open_url(page);
-                                            }
-                                            this.reset_identity_auth(flow_id, auth_type, window, cx)
-                                        })),
-                                )
+                                .when(auth_type != IdentityResetAuthType::Unknown, |row| {
+                                    row.child(
+                                        Button::new("identity-reset-continue")
+                                            .primary()
+                                            .small()
+                                            .label(t("trust.continueIdentityReset"))
+                                            .disabled(
+                                                auth_type == IdentityResetAuthType::Uiaa
+                                                    && !Self::filled(&self.reset_password, cx),
+                                            )
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                // Approved on the server's page; Core waits for it.
+                                                if let Some(page) = &approval_url {
+                                                    cx.open_url(page);
+                                                }
+                                                this.reset_identity_auth(flow_id, auth_type, window, cx)
+                                            })),
+                                    )
+                                })
                                 .child(
                                     Button::new("identity-reset-cancel")
                                         .ghost()
@@ -706,6 +731,13 @@ impl Render for EncryptionPage {
                                         }),
                                 ),
                             )
+                        },
+                    )
+                    .when(
+                        !matches!(gate, SecureBackupGateState::Ready) && reveal.is_none(),
+                        |this| {
+                            let text = t("settings.recoveryKeyGateBlocks");
+                            this.child(crate::ui::muted(text.clone(), cx).test_text(text))
                         },
                     ),
             )
@@ -961,5 +993,91 @@ mod credential_store_tests {
         ] {
             crate::i18n::assert_in_every_catalogue(id);
         }
+    }
+
+    #[core::prelude::v1::test]
+    fn every_area_three_encryption_id_exists_in_all_languages() {
+        for id in [
+            "sessionStatus.backupNotReady",
+            "settings.recoveryKeyGateBlocks",
+            "settings.recoveryKeySaved",
+            "trust.identityResetAuthUnknown",
+        ] {
+            crate::i18n::assert_in_every_catalogue(id);
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn secure_backup_setup_text_distinguishes_written_recovery_key() {
+        use super::secure_backup_setup_text;
+        use crate::i18n::t;
+        use koushi_gpui_bridge::state::{
+            AuthSecret, RecoveryKeyDeliveryState, SecureBackupSetupState,
+        };
+
+        let written = SecureBackupSetupState::RecoveryKeyReady {
+            request_id: 1,
+            recovery_key: AuthSecret::new("synthetic-key".into()),
+            delivery: RecoveryKeyDeliveryState::Written,
+            confirmation_failed: false,
+        };
+        assert_eq!(
+            secure_backup_setup_text(&written),
+            t("settings.recoveryKeySaved")
+        );
+
+        let not_written = SecureBackupSetupState::RecoveryKeyReady {
+            request_id: 2,
+            recovery_key: AuthSecret::new("synthetic-key".into()),
+            delivery: RecoveryKeyDeliveryState::NotWritten,
+            confirmation_failed: false,
+        };
+        assert_eq!(
+            secure_backup_setup_text(&not_written),
+            t("settings.recoveryKeyReady")
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn key_backup_shown_overrides_ready_session_when_gate_is_not_operational() {
+        use super::key_backup_shown;
+        use crate::i18n::t;
+        use koushi_gpui_bridge::state::{
+            CurrentDeviceTrustState, CurrentSessionBackupState, CurrentSessionStatusDetails,
+            CurrentSessionStatusState, CurrentSessionSyncState, E2eeTrustState,
+            OwnIdentityVerification, SecureBackupGateFailureKind, SecureBackupGateState,
+            SessionAuthenticationMethod,
+        };
+
+        let session = CurrentSessionStatusState::Ready {
+            request_id: 1,
+            details: CurrentSessionStatusDetails {
+                device_display_name: None,
+                authentication_method: SessionAuthenticationMethod::Password,
+                verification: CurrentDeviceTrustState::Verified,
+                is_cross_signed_by_owner: true,
+                own_identity_verification: OwnIdentityVerification::Verified,
+                key_backup: CurrentSessionBackupState::Ready,
+                sync_state: CurrentSessionSyncState::Running,
+                checked_at_ms: 0,
+            },
+        };
+        let trust = E2eeTrustState::default();
+        assert_eq!(
+            key_backup_shown(
+                &trust,
+                &session,
+                &SecureBackupGateState::BlockedFailed {
+                    failure: SecureBackupGateFailureKind::ServerResponse,
+                    detail: None,
+                },
+                true,
+            ),
+            t("sessionStatus.backupNotReady")
+        );
+        assert_eq!(
+            key_backup_shown(&trust, &session, &SecureBackupGateState::Ready, true),
+            t("sessionStatus.backupReady")
+        );
     }
 }

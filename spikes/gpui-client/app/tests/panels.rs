@@ -783,3 +783,97 @@ mod navigation {
         check_opening_saved_message(cx, "open-saved-wide", WIDE);
     }
 }
+
+#[gpui::test]
+fn member_panel_shows_contact_security_caveats_and_dehydrated_count(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::texts;
+    use koushi_gpui_bridge::state::{
+        ContactDeviceCounts, ContactDeviceSignature, ContactDevicesStatus,
+        ContactIdentityVerification, ContactSecurityLoadState, ContactSecuritySummary,
+        ContactVerificationOffer, SessionAuthenticationMethod, SessionInfo, SessionState,
+    };
+    use koushi_gpui_client::{
+        i18n::{t, tf},
+        panels::member::MemberPanel,
+    };
+
+    let render_member = |cx: &mut TestAppContext, tag: &str, state: AppState| -> Vec<String> {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let dir =
+            std::env::temp_dir().join(format!("koushi-gpui-member-{tag}-{}", std::process::id()));
+        let (bridge, rx) = Bridge::start(dir).unwrap();
+        drop(rx);
+        let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
+        let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+        let (_root, vcx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                MemberPanel::new(
+                    store.clone(),
+                    "!room:example.invalid".into(),
+                    "@alice:example.invalid".into(),
+                    window,
+                    cx,
+                )
+            });
+            Root::new(view, window, cx)
+        });
+        for _ in 0..4 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        vcx.update(|window, _| {
+            texts(window)
+                .iter()
+                .map(|line| line.text().to_string())
+                .collect()
+        })
+    };
+
+    let mut failed_state = AppState::default();
+    failed_state.session = SessionState::Ready(SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@me:example.invalid".into(),
+        device_id: "DEV".into(),
+        authentication_method: SessionAuthenticationMethod::Password,
+    });
+    failed_state.contact_security.user_id = Some("@alice:example.invalid".into());
+    failed_state.contact_security.load = ContactSecurityLoadState::Failed { request_id: 1 };
+    let shown = render_member(cx, "security-failed", failed_state);
+    let unavailable_explain = t("people.security.devicesUnavailableExplain");
+    assert!(
+        shown.iter().any(|line| line == unavailable_explain.as_ref()),
+        "{shown:?}"
+    );
+
+    let mut loaded_state = AppState::default();
+    loaded_state.session = SessionState::Ready(SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@me:example.invalid".into(),
+        device_id: "DEV".into(),
+        authentication_method: SessionAuthenticationMethod::Password,
+    });
+    loaded_state.contact_security.user_id = Some("@alice:example.invalid".into());
+    loaded_state.contact_security.load = ContactSecurityLoadState::Loaded { request_id: 2 };
+    loaded_state.contact_security.summary = Some(ContactSecuritySummary {
+        devices: ContactDevicesStatus::AllOwnerSigned,
+        device_counts: ContactDeviceCounts {
+            total: 1,
+            owner_signed: 1,
+            not_owner_signed: 0,
+            owner_signature_invalid: 0,
+            excluded_dehydrated: 2,
+        },
+        device_signatures: vec![ContactDeviceSignature::OwnerSigned],
+        identity: ContactIdentityVerification::VerifiedByYou,
+        verification: ContactVerificationOffer::NotOffered,
+    });
+    let shown = render_member(cx, "security-loaded", loaded_state);
+    let how = t("people.security.devicesHowItWorks");
+    let dehydrated = tf("people.security.devicesDehydratedCount", &[("count", "2")]);
+    assert!(shown.iter().any(|line| line == how.as_ref()), "{shown:?}");
+    assert!(
+        shown.iter().any(|line| line == dehydrated.as_ref()),
+        "{shown:?}"
+    );
+}

@@ -495,3 +495,225 @@ fn the_encryption_page_shows_secure_backup_gate_status_and_failure_details(
         assert!(painted(&shown, id), "{id}: {shown:?}");
     }
 }
+
+#[gpui::test]
+fn the_sessions_page_renders_not_checked_server_hint_backup_not_ready_and_runtime_warnings(
+    cx: &mut TestAppContext,
+) {
+    use koushi_gpui_bridge::state::{
+        CurrentDeviceTrustState, CurrentSessionBackupState, CurrentSessionStatusDetails,
+        CurrentSessionStatusFailureKind, CurrentSessionStatusState, CurrentSessionSyncState,
+        OwnIdentityVerification,
+    };
+
+    let mut state = AppState::default();
+    state.session = SessionState::Ready(SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@member:example.invalid".into(),
+        device_id: "DEVICE".into(),
+        authentication_method: SessionAuthenticationMethod::OAuth,
+    });
+    state.e2ee_trust.current_device = CurrentDeviceTrustState::Verified;
+    state.account_management_url = Some("https://account.example.invalid/devices".into());
+    state.secure_backup_gate = SecureBackupGateState::BlockedFailed {
+        failure: SecureBackupGateFailureKind::Timeout,
+        detail: None,
+    };
+    state.current_session_status = CurrentSessionStatusState::Failed {
+        request_id: 3,
+        kind: CurrentSessionStatusFailureKind::TimedOut,
+        last_details: Some(CurrentSessionStatusDetails {
+            device_display_name: None,
+            authentication_method: SessionAuthenticationMethod::OAuth,
+            verification: CurrentDeviceTrustState::Verified,
+            is_cross_signed_by_owner: true,
+            own_identity_verification: OwnIdentityVerification::Verified,
+            key_backup: CurrentSessionBackupState::Ready,
+            sync_state: CurrentSessionSyncState::Running,
+            checked_at_ms: 0,
+        }),
+    };
+
+    let (_store, cx) = open(cx, "sessions-area3", state, Page::Sessions);
+    assert!(exists(cx, "session-runtime-warnings"));
+    let shown: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    for id in [
+        "ownSessions.notChecked",
+        "ownSessions.signOutHint",
+        "sessionStatus.backupNotReady",
+        "sessionStatus.runtimeWarnings",
+        "sessionStatus.runtimeAlertSecureBackup",
+        "sessionStatus.connectionUnavailable",
+    ] {
+        assert!(painted(&shown, id), "{id}: {shown:?}");
+    }
+    assert!(!painted(&shown, "ownSessions.none"), "{shown:?}");
+    assert!(!painted(&shown, "sessionStatus.backupReady"), "{shown:?}");
+}
+
+#[gpui::test]
+fn the_sign_out_dialog_reveals_password_field_after_forbidden_on_no_password_session(
+    cx: &mut TestAppContext,
+) {
+    use koushi_gpui_bridge::state::{
+        AccountManagementOperation, AccountManagementState, AuthFailureKind, DeviceTrustLevel,
+        DeviceTrustSummary, OtherSessionsSignOutAuth, OtherSessionsSignOutCapability,
+    };
+
+    let mut state = AppState::default();
+    state.session = SessionState::Ready(SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@member:example.invalid".into(),
+        device_id: "CURRENT".into(),
+        authentication_method: SessionAuthenticationMethod::Sso,
+    });
+    state.account_management_capabilities.sign_out_other_sessions =
+        OtherSessionsSignOutCapability::Enabled {
+            auth: OtherSessionsSignOutAuth::NoPassword,
+        };
+    state.e2ee_trust.devices = vec![
+        DeviceTrustSummary {
+            user_id: "@member:example.invalid".into(),
+            device_id: "CURRENT".into(),
+            trust_level: DeviceTrustLevel::Verified,
+            display_name: Some("This desktop".into()),
+            last_seen_ts: None,
+            is_current: true,
+        },
+        DeviceTrustSummary {
+            user_id: "@member:example.invalid".into(),
+            device_id: "OTHER1".into(),
+            trust_level: DeviceTrustLevel::Unverified,
+            display_name: Some("Old phone".into()),
+            last_seen_ts: None,
+            is_current: false,
+        },
+    ];
+
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let dir = std::env::temp_dir().join(format!(
+        "koushi-gpui-settings-signout-pwd-{}",
+        std::process::id()
+    ));
+    let (bridge, rx) = Bridge::start(dir).unwrap();
+    drop(rx);
+    let (tx, msgs) = futures::channel::mpsc::unbounded();
+    tx.unbounded_send(BridgeMsg::State(Arc::new(state.clone())))
+        .unwrap();
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|_| Empty);
+        Root::new(view, window, cx)
+    });
+    let shared = store.clone();
+    cx.update(|window, cx| SettingsDialog::open_page(shared, Page::Sessions, window, cx));
+    settle(cx);
+
+    cx.update(|window, cx| window.click(("sign-out-session", 0usize), cx));
+    settle(cx);
+    assert!(exists(cx, "sign-out-confirm"));
+
+    // Submit the password-less sign-out request, then deliver the server's
+    // Forbidden challenge (#2634).
+    cx.update(|window, cx| window.click("sign-out-confirm", cx));
+    settle(cx);
+    state.account_management = AccountManagementState::Failed {
+        request_id: 10,
+        operation: AccountManagementOperation::SignOutOtherSessions,
+        kind: AuthFailureKind::Forbidden,
+    };
+    tx.unbounded_send(BridgeMsg::State(Arc::new(state)))
+        .unwrap();
+    settle(cx);
+
+    let shown: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    assert!(
+        painted(&shown, "ownSessions.signOutPasswordRequired"),
+        "{shown:?}"
+    );
+}
+
+#[gpui::test]
+fn the_encryption_page_renders_backup_not_ready_gate_blocks_saved_key_and_unknown_reset_auth(
+    cx: &mut TestAppContext,
+) {
+    use koushi_gpui_bridge::state::{
+        CurrentDeviceTrustState, CurrentSessionBackupState, CurrentSessionStatusDetails,
+        CurrentSessionStatusState, CurrentSessionSyncState, IdentityResetAuthType,
+        IdentityResetState, OwnIdentityVerification, RecoveryKeyDeliveryState,
+        SecureBackupSetupState,
+    };
+
+    let mut state = AppState::default();
+    state.session = SessionState::Ready(SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@member:example.invalid".into(),
+        device_id: "DEVICE".into(),
+        authentication_method: SessionAuthenticationMethod::Password,
+    });
+    state.current_session_status = CurrentSessionStatusState::Ready {
+        request_id: 1,
+        details: CurrentSessionStatusDetails {
+            device_display_name: None,
+            authentication_method: SessionAuthenticationMethod::Password,
+            verification: CurrentDeviceTrustState::Verified,
+            is_cross_signed_by_owner: true,
+            own_identity_verification: OwnIdentityVerification::Verified,
+            key_backup: CurrentSessionBackupState::Ready,
+            sync_state: CurrentSessionSyncState::Running,
+            checked_at_ms: 0,
+        },
+    };
+    state.secure_backup_gate = SecureBackupGateState::BlockedFailed {
+        failure: SecureBackupGateFailureKind::ServerResponse,
+        detail: None,
+    };
+    state.e2ee_trust.identity_reset = IdentityResetState::AwaitingAuth {
+        request_id: 5,
+        auth_type: IdentityResetAuthType::Unknown,
+        approval_url: None,
+    };
+    let (_store, cx) = open(cx, "encryption-area3-blocked", state.clone(), Page::Encryption);
+    assert!(!exists(cx, "identity-reset-continue"));
+    assert!(exists(cx, "identity-reset-cancel"));
+    let shown: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    for id in [
+        "sessionStatus.backupNotReady",
+        "settings.recoveryKeyGateBlocks",
+        "trust.identityResetAuthUnknown",
+    ] {
+        assert!(painted(&shown, id), "{id}: {shown:?}");
+    }
+
+    state.e2ee_trust.key_management.secure_backup_setup =
+        SecureBackupSetupState::RecoveryKeyReady {
+            request_id: 9,
+            recovery_key: AuthSecret::new("synthetic-recovery-key".into()),
+            delivery: RecoveryKeyDeliveryState::Written,
+            confirmation_failed: false,
+        };
+    let (_store, cx) = open(cx, "encryption-area3-saved", state, Page::Encryption);
+    let shown: Vec<String> = cx.update(|window, _| {
+        texts(window)
+            .iter()
+            .map(|line| line.text().to_string())
+            .collect()
+    });
+    assert!(painted(&shown, "settings.recoveryKeySaved"), "{shown:?}");
+}
