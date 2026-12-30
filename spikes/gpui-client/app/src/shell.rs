@@ -266,6 +266,9 @@ impl Shell {
                 }
                 AccountsEvent::Clicked => this.open_clicked(window, cx),
                 AccountsEvent::Settings(tab) => this.then(tab.clone(), Next::Settings, window, cx),
+                AccountsEvent::CloseFailed(tab) => {
+                    this.reopen_after_failed_close(tab.clone(), window, cx)
+                }
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 let focused = window.is_window_active();
@@ -551,14 +554,35 @@ impl Shell {
                 });
                 return;
             }
-            Some(RemoveAfterLogout::Closing) => {
+            Some(RemoveAfterLogout::Closing) if is_signed_out => {
                 return;
+            }
+            Some(RemoveAfterLogout::Closing) => {
+                shown.remove_after_logout = None;
             }
             _ => {}
         }
         if was_signed_out != is_signed_out && is_signed_out {
             self.show(tab, window, cx);
         }
+    }
+
+    /// The tab could not be removed after its confirmed sign-out: let it
+    /// sign in again like a plain sign-out.
+    fn reopen_after_failed_close(
+        &mut self,
+        tab: AccountTabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(shown) = &mut self.shown else { return };
+        if shown.tab != tab
+            || !matches!(shown.remove_after_logout, Some(RemoveAfterLogout::Closing))
+        {
+            return;
+        }
+        shown.remove_after_logout = None;
+        self.show(tab, window, cx);
     }
 
     /// Shows `tab` and does `next` there.

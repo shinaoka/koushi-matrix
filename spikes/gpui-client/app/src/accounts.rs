@@ -23,6 +23,8 @@ pub enum AccountsEvent {
     Clicked,
     /// Show the settings of the account on this tab.
     Settings(AccountTabId),
+    /// Closing this tab did not remove it.
+    CloseFailed(AccountTabId),
 }
 
 pub struct AccountTabs {
@@ -284,6 +286,11 @@ impl AccountTabs {
                     .tab(tab.as_str())
                     .is_some_and(|tab| tab.status == AccountTabStatus::Ready);
                 notifications::clear(&tab, !ready, cx);
+            }
+            AccountsMsg::CloseResult { tab, closed } => {
+                if !closed {
+                    cx.emit(AccountsEvent::CloseFailed(tab));
+                }
             }
         }
     }
