@@ -1737,8 +1737,10 @@ fn timeline_item_can_redact_requires_own_renderable_event_content() {
 }
 
 #[test]
-fn timeline_item_can_edit_requires_own_editable_body() {
+fn timeline_item_can_edit_requires_own_editable_content() {
     assert!(timeline_item_can_edit(true, true, false, true));
+    // A local echo without an event id stays non-editable, even when it has
+    // editable content such as a captionless media attachment.
     assert!(!timeline_item_can_edit(false, true, false, true));
     assert!(!timeline_item_can_edit(true, false, false, true));
     assert!(!timeline_item_can_edit(true, true, true, true));

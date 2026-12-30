@@ -2657,6 +2657,9 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
                 .as_ref()
                 .filter(|projection| projection.body_is_user_content)
                 .and_then(|projection| projection.body.as_deref());
+            let has_editable_media_caption = content
+                .as_message()
+                .is_some_and(|message| msgtype_carries_editable_caption(message.msgtype()));
             let message_kind = message_projection
                 .as_ref()
                 .map(|projection| projection.message_kind)
@@ -2706,7 +2709,7 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
                     .map(|user_id| event_item.sender().as_str() == user_id.as_str())
                     .unwrap_or(false),
                 is_redacted,
-                actionable_body.is_some(),
+                actionable_body.is_some() || has_editable_media_caption,
             );
             let in_reply_to = content.in_reply_to();
             let in_reply_to_event_id = in_reply_to
@@ -4870,9 +4873,9 @@ pub(crate) fn timeline_item_can_edit(
     is_event_backed: bool,
     is_own_message: bool,
     is_redacted: bool,
-    has_editable_body: bool,
+    has_editable_content: bool,
 ) -> bool {
-    is_event_backed && is_own_message && !is_redacted && has_editable_body
+    is_event_backed && is_own_message && !is_redacted && has_editable_content
 }
 
 /// Shape of a media message, used for the edit decision and its diagnostics.
@@ -5442,3 +5445,6 @@ mod pin_action_tests;
 
 #[cfg(test)]
 mod attachment_info_tests;
+
+#[cfg(test)]
+mod captionless_edit_tests;
