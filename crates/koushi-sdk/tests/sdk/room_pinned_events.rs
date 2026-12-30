@@ -267,7 +267,9 @@ async fn pin_writes_server_state_against_local_homeserver() {
     use matrix_sdk::ruma::api::client::sync::sync_events::msc4186 as sliding;
 
     let root = std::env::var("KOUSHI_GPUI_SANDBOX").expect("set KOUSHI_GPUI_SANDBOX");
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let manifest_dir =
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo test sets CARGO_MANIFEST_DIR");
+    let repo = std::path::Path::new(&manifest_dir).join("../..");
     let name = format!("pin-sdk-{}", std::process::id());
     let output = Command::new("node")
         .current_dir(&repo)

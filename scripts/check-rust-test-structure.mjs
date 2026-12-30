@@ -1224,8 +1224,11 @@ export function checkSdkPinnedEventMethods() {
   const pin = rustItemBody(source, "pub async fn pin_event");
   const unpin = rustItemBody(source, "pub async fn unpin_event");
   const failures = [];
-  if (!pin?.includes(".pin_event(&event_id)")) failures.push(sourceContractFailure(rule, "pin_event does not call the SDK pin method"));
-  if (!unpin?.includes(".unpin_event(&event_id)")) failures.push(sourceContractFailure(rule, "unpin_event does not call the SDK unpin method"));
+  for (const [name, body] of [["pin_event", pin], ["unpin_event", unpin]]) {
+    if (!body?.includes("load_server_pinned_events(&room)")) failures.push(sourceContractFailure(rule, `${name} does not load the server's pinned state`));
+    if (!body?.includes("room.send_state_event(content)")) failures.push(sourceContractFailure(rule, `${name} does not write the updated pinned list as a state event`));
+    if (body?.includes(`.${name}(`)) failures.push(sourceContractFailure(rule, `${name} must not use the SDK cached-state pin method`));
+  }
   return failures;
 }
 

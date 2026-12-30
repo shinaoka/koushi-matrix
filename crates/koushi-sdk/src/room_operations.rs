@@ -1949,6 +1949,12 @@ async fn load_server_pinned_events(
 /// Build the new pinned list from the homeserver's current state, not the
 /// SDK's cached room state. A stale cache can contain the target (skipping the
 /// write) or miss another client's pins (dropping them) (#2829).
+///
+/// Known limit: Matrix has no conditional state write. `pin_event` and
+/// `unpin_event` read the list, modify it locally and write the whole list
+/// back; the last writer wins, so a pin of the other client can be lost when
+/// two clients pin at the same time. Follow-up issue #2840 tracks noticing and
+/// repairing a lost pin.
 pub async fn pin_event(
     session: &MatrixClientSession,
     room_id: &str,
@@ -1971,6 +1977,13 @@ pub async fn pin_event(
     Ok(MatrixPinnedEventOutcome::Written)
 }
 
+/// Remove an event id from the homeserver's pinned list.
+///
+/// Known limit: Matrix has no conditional state write. `pin_event` and
+/// `unpin_event` read the list, modify it locally and write the whole list
+/// back; the last writer wins, so a pin of the other client can be lost when
+/// two clients pin at the same time. Follow-up issue #2840 tracks noticing and
+/// repairing a lost pin.
 pub async fn unpin_event(
     session: &MatrixClientSession,
     room_id: &str,

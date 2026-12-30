@@ -44,6 +44,7 @@ import {
   checkCoreQaScrollBackPageEventCount,
   checkCoreTimelineThreadReadReceipts,
   checkSdkLibrarySourceManifest,
+  checkSdkPinnedEventMethods,
   findDiscardedSendStateDerivations,
   findForbiddenRowSendStateAssignments,
   findUnprojectedDisplayRowPublishes,
@@ -151,6 +152,7 @@ test("resolves literal and CARGO_MANIFEST_DIR concat include targets", () => {
 test("runs representative migrated state, SDK, and src-tauri source-contract rules", () => {
   assert.deepEqual(checkStateFocusedContextReducerContract(), []);
   assert.deepEqual(checkSdkLibrarySourceManifest(), []);
+  assert.deepEqual(checkSdkPinnedEventMethods(), []);
   assert.deepEqual(checkSdkRoomReadMarkerContract(), []);
   assert.deepEqual(checkSdkSessionBackupFence(), []);
   assert.deepEqual(checkDesktopTauriCommandRegistrationContract(), []);
