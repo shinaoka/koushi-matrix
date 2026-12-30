@@ -422,11 +422,11 @@ jobs:
           $wrongSig = Join-Path $assetsRoot 'new.wrong.sig'
           $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''
           try {
-            $env:TAURI_SIGNING_PRIVATE_KEY = Join-Path $keyDir 'valid.key'
+            $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content -LiteralPath (Join-Path $keyDir 'valid.key') -Raw).Trim()
             & npm --prefix apps/desktop exec -- tauri signer sign --app-version "$env:VERSION" $installer | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'valid installer signing failed' }
             Copy-Item -LiteralPath "$installer.sig" -Destination $validSig -Force
-            $env:TAURI_SIGNING_PRIVATE_KEY = Join-Path $keyDir 'wrong.key'
+            $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content -LiteralPath (Join-Path $keyDir 'wrong.key') -Raw).Trim()
             & npm --prefix apps/desktop exec -- tauri signer sign --app-version "$env:VERSION" $installer | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'wrong-key installer signing failed' }
             Copy-Item -LiteralPath "$installer.sig" -Destination $wrongSig -Force
