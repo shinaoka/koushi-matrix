@@ -738,3 +738,81 @@ async fn failed_pin_write_emits_failure_and_never_updates_the_count() {
     assert!(handle.send(RoomMessage::Shutdown).await);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle.join()).await;
 }
+
+#[tokio::test]
+async fn failed_pin_read_reports_failure_and_never_updates_the_count() {
+    use koushi_protocol::command::RoomCommand;
+    use matrix_sdk::ruma::events::StateEventType;
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use serde_json::json;
+
+    let cases = [
+        (
+            403,
+            json!({ "errcode": "M_FORBIDDEN", "error": "forbidden" }),
+        ),
+        (500, json!({ "errcode": "M_UNKNOWN", "error": "boom" })),
+        (
+            404,
+            json!({ "errcode": "M_UNRECOGNIZED", "error": "unrecognized" }),
+        ),
+    ];
+    for (index, (status, body)) in cases.into_iter().enumerate() {
+        let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
+        let server = MatrixMockServer::new().await;
+        let (handle, mut actions, mut events, room_id) = actor_with_pinned_room(&server).await;
+        let target = matrix_sdk::ruma::owned_event_id!("$target:example.invalid");
+        server
+            .mock_get_room_state_event(&StateEventType::RoomPinnedEvents, "")
+            .respond_with_code_and_json(status, body)
+            .mock_once()
+            .mount()
+            .await;
+        server
+            .mock_set_room_pinned_events()
+            .ok(matrix_sdk::ruma::event_id!("$pins:example.invalid").to_owned())
+            .never()
+            .mount()
+            .await;
+
+        let request_id = make_request_id(2831 + index as u64);
+        assert!(
+            handle
+                .send(RoomMessage::Command(RoomCommand::PinEvent {
+                    request_id,
+                    room_id: room_id.clone(),
+                    event_id: target.to_string(),
+                }))
+                .await
+        );
+
+        let mut saw_failed = false;
+        while !saw_failed {
+            for action in next_action(&mut actions).await {
+                match action {
+                    koushi_state::AppAction::RoomPinnedEventsUpdated { .. } => {
+                        panic!("a failed read must not project a pinned count change")
+                    }
+                    koushi_state::AppAction::PinEventFailed { .. } => saw_failed = true,
+                    _ => {}
+                }
+            }
+        }
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+            .await
+            .expect("event timeout")
+            .expect("event");
+        assert!(
+            matches!(
+                event,
+                CoreEvent::OperationFailed { request_id: id, failure: CoreFailure::RoomOperationFailed { .. } }
+                    if id == request_id
+            ),
+            "a failed pin read must report OperationFailed, got {event:?}"
+        );
+        server.verify().await;
+
+        assert!(handle.send(RoomMessage::Shutdown).await);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle.join()).await;
+    }
+}

@@ -164,6 +164,92 @@ async fn a_failed_pin_write_is_an_error() {
     );
 }
 
+async fn assert_read_failure_reports_error_and_writes_nothing(
+    status: u16,
+    body: serde_json::Value,
+) {
+    let server = MatrixMockServer::new().await;
+    let target = owned_event_id!("$target:example.invalid");
+    let (session, room_id) = session_with_cached_pins(&server, vec![target.clone()]).await;
+    server
+        .mock_get_room_state_event(&StateEventType::RoomPinnedEvents, "")
+        .respond_with_code_and_json(status, body)
+        .expect(2)
+        .mount()
+        .await;
+    server
+        .mock_set_room_pinned_events()
+        .ok(event_id!("$pins:example.invalid").to_owned())
+        .never()
+        .mount()
+        .await;
+
+    let pin_result = pin_event(&session, room_id.as_str(), target.as_str()).await;
+    assert!(
+        pin_result.is_err(),
+        "a failed read must fail pin without reporting success"
+    );
+    let unpin_result = unpin_event(&session, room_id.as_str(), target.as_str()).await;
+    assert!(
+        unpin_result.is_err(),
+        "a failed read must fail unpin without reporting success"
+    );
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn forbidden_read_error_reports_failure_and_writes_nothing() {
+    assert_read_failure_reports_error_and_writes_nothing(
+        403,
+        json!({ "errcode": "M_FORBIDDEN", "error": "forbidden" }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn server_read_error_reports_failure_and_writes_nothing() {
+    assert_read_failure_reports_error_and_writes_nothing(
+        500,
+        json!({ "errcode": "M_UNKNOWN", "error": "boom" }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn non_not_found_404_read_error_reports_failure_and_writes_nothing() {
+    assert_read_failure_reports_error_and_writes_nothing(
+        404,
+        json!({ "errcode": "M_UNRECOGNIZED", "error": "unrecognized" }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn pin_writes_when_the_server_has_no_pinned_state() {
+    let server = MatrixMockServer::new().await;
+    let target = owned_event_id!("$target:example.invalid");
+    let (session, room_id) = session_with_cached_pins(&server, Vec::new()).await;
+    server
+        .mock_get_room_state_event(&StateEventType::RoomPinnedEvents, "")
+        .error_not_found()
+        .mock_once()
+        .mount()
+        .await;
+    server
+        .mock_set_room_pinned_events()
+        .body_json(json!({ "pinned": [target] }))
+        .ok(event_id!("$pins:example.invalid").to_owned())
+        .mock_once()
+        .mount()
+        .await;
+
+    let outcome = pin_event(&session, room_id.as_str(), target.as_str())
+        .await
+        .expect("M_NOT_FOUND means the room has no pinned events yet");
+
+    assert_eq!(outcome, MatrixPinnedEventOutcome::Written);
+}
+
 /// Reproduces #2829 against the disposable local homeserver: the SDK's cached
 /// room state says the target is pinned while the server's current state does
 /// not. Before the fix the write was skipped; the second client must see it.

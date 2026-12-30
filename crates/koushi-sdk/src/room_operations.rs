@@ -1898,6 +1898,54 @@ pub enum MatrixPinnedEventOutcome {
     Unchanged,
 }
 
+/// Load the room's pinned event ids from the homeserver's current state.
+///
+/// `Room::load_pinned_events` treats every HTTP 404 as "no pinned state", but
+/// only a Matrix `M_NOT_FOUND` means that; any other failed read must stay an
+/// error so pin/unpin never writes an empty list over the server's state.
+async fn load_server_pinned_events(
+    room: &matrix_sdk::Room,
+) -> Result<Vec<matrix_sdk::ruma::OwnedEventId>, MatrixRoomOperationError> {
+    use matrix_sdk::ruma::api::client::state::get_state_event_for_key;
+    use matrix_sdk::ruma::api::error::ErrorKind;
+    use matrix_sdk::ruma::events::StateEventType;
+    use matrix_sdk::ruma::events::room::pinned_events::RoomPinnedEventsEventContent;
+
+    let response = room
+        .client()
+        .send(get_state_event_for_key::v3::Request::new(
+            room.room_id().to_owned(),
+            StateEventType::RoomPinnedEvents,
+            String::new(),
+        ))
+        .await;
+    match response {
+        Ok(response) => response
+            .into_content()
+            .deserialize_as_unchecked::<RoomPinnedEventsEventContent>()
+            .map(|content| content.pinned)
+            .map_err(|error| {
+                MatrixRoomOperationError::from_sdk_error(matrix_sdk::Error::SerdeJson(error))
+            }),
+        Err(http_error) => {
+            let missing_state = http_error
+                .as_client_api_error()
+                .is_some_and(|error| error.status_code.as_u16() == 404)
+                && matches!(
+                    http_error.client_api_error_kind(),
+                    Some(ErrorKind::NotFound)
+                );
+            if missing_state {
+                Ok(Vec::new())
+            } else {
+                Err(MatrixRoomOperationError::from_sdk_error(
+                    matrix_sdk::Error::Http(Box::new(http_error)),
+                ))
+            }
+        }
+    }
+}
+
 /// Build the new pinned list from the homeserver's current state, not the
 /// SDK's cached room state. A stale cache can contain the target (skipping the
 /// write) or miss another client's pins (dropping them) (#2829).
@@ -1911,11 +1959,7 @@ pub async fn pin_event(
     let room = matrix_room(session, room_id)?;
     let event_id = matrix_sdk::ruma::EventId::parse(event_id)
         .map_err(|_| MatrixRoomOperationError::InvalidEventId)?;
-    let mut pinned = room
-        .load_pinned_events()
-        .await
-        .map_err(MatrixRoomOperationError::from_sdk_error)?
-        .unwrap_or_default();
+    let mut pinned = load_server_pinned_events(&room).await?;
     if pinned.contains(&event_id) {
         return Ok(MatrixPinnedEventOutcome::Unchanged);
     }
@@ -1937,11 +1981,7 @@ pub async fn unpin_event(
     let room = matrix_room(session, room_id)?;
     let event_id = matrix_sdk::ruma::EventId::parse(event_id)
         .map_err(|_| MatrixRoomOperationError::InvalidEventId)?;
-    let mut pinned = room
-        .load_pinned_events()
-        .await
-        .map_err(MatrixRoomOperationError::from_sdk_error)?
-        .unwrap_or_default();
+    let mut pinned = load_server_pinned_events(&room).await?;
     let before = pinned.len();
     pinned.retain(|pinned_id| pinned_id != &event_id);
     if pinned.len() == before {
@@ -2181,11 +2221,7 @@ pub async fn load_pinned_event_ids(
     room_id: &str,
 ) -> Result<Vec<String>, MatrixRoomOperationError> {
     let room = matrix_room(session, room_id)?;
-    let pinned = room
-        .load_pinned_events()
-        .await
-        .map_err(MatrixRoomOperationError::from_sdk_error)?
-        .unwrap_or_default();
+    let pinned = load_server_pinned_events(&room).await?;
     Ok(pinned
         .into_iter()
         .map(|event_id| event_id.to_string())
