@@ -225,6 +225,25 @@ async fn another_accounts_eviction_does_not_expire_a_cursor() {
 }
 
 #[tokio::test]
+async fn an_append_between_the_read_and_the_wait_is_not_lost() {
+    let log = EventLog::new();
+    append(&log, A, 1);
+    let cursor = log.cursor_for(A, log.head());
+    // Simulate a poller appending after wait_for_events read no records and
+    // before it registers its wait, as happens on another thread.
+    *log.after_read_hook.lock().unwrap() = Some(Box::new(|log| append(log, A, 1)));
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        wait_for_events(&log, A, Some(&cursor), 1),
+    )
+    .await
+    .expect("wait_for_events must return before the outer timeout")
+    .expect("wait");
+    assert_eq!(result["events"].as_array().map(Vec::len), Some(1));
+    assert_eq!(result["cursor"], log.cursor_for(A, log.head()).as_str());
+}
+
+#[tokio::test]
 async fn waiting_returns_immediately_when_records_exist() {
     let log = EventLog::new();
     log.observe(A, &[room("!r:example.invalid", "$e1")]);

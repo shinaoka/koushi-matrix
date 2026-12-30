@@ -110,6 +110,8 @@ pub(crate) struct EventLog {
     /// Latest `latest_event.event_id` seen per `(account, room)`.
     seen: Mutex<HashMap<(String, String), Option<String>>>,
     notify: Notify,
+    #[cfg(test)]
+    after_read_hook: Mutex<Option<Box<dyn Fn(&EventLog) + Send + Sync>>>,
 }
 
 impl EventLog {
@@ -129,6 +131,8 @@ impl EventLog {
             }),
             seen: Mutex::new(HashMap::new()),
             notify: Notify::new(),
+            #[cfg(test)]
+            after_read_hook: Mutex::new(None),
         }
     }
 
@@ -358,6 +362,8 @@ pub(crate) async fn wait_for_events(
         // Register interest before reading, so a record appended between the
         // read and the wait cannot be missed.
         let notified = log.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         // A wait can outlive the window: re-check that nothing after the
         // start was evicted meanwhile.
         if log.expired(account_id, start) {
@@ -370,6 +376,17 @@ pub(crate) async fn wait_for_events(
                 "cursor": log.cursor_for(account_id, last.seq),
                 "coverage": COVERAGE,
             }));
+        }
+        #[cfg(test)]
+        {
+            let hook = log
+                .after_read_hook
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(hook) = hook {
+                hook(log);
+            }
         }
         if tokio::time::Instant::now() >= deadline {
             return Ok(empty());
