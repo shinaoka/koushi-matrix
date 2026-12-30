@@ -20,10 +20,10 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     protocol::{AppCommand, CoreCommand, RoomCommand},
     state::{
-        AppState, InviteHistoryReadiness, InviteOperationState, InviteScopeSelection,
-        InviteTargetCandidate, InviteTargetCandidateStatus, InviteWorkflowState,
-        RoomHistoryVisibility, RoomMemberMembership, RoomMemberRole, RoomMemberSummary,
-        RoomModerationAction, SessionState, normalize_cjk_search_text,
+        AppState, InviteDestinationKind, InviteHistoryReadiness, InviteOperationState,
+        InviteScopeSelection, InviteTargetCandidate, InviteTargetCandidateStatus,
+        InviteWorkflowState, RoomHistoryVisibility, RoomMemberMembership, RoomMemberRole,
+        RoomMemberSummary, RoomModerationAction, SessionState, normalize_cjk_search_text,
     },
 };
 
@@ -465,6 +465,20 @@ fn includes_earlier(visibility: RoomHistoryVisibility) -> bool {
     )
 }
 
+/// The catalogue id of the note next to an invite candidate, if it has one.
+fn invite_candidate_note(status: InviteTargetCandidateStatus) -> Option<&'static str> {
+    match status {
+        InviteTargetCandidateStatus::AlreadyInRoom => Some("dialog.inviteAlreadyInRoom"),
+        InviteTargetCandidateStatus::InvitedToRoom => Some("dialog.inviteInvitedToRoom"),
+        InviteTargetCandidateStatus::AlreadyInSpace => Some("dialog.inviteAlreadyInSpace"),
+        InviteTargetCandidateStatus::InvitedToSpace => Some("dialog.inviteInvitedToSpace"),
+        InviteTargetCandidateStatus::InvalidMatrixId => Some("dialog.inviteInvalidMatrixId"),
+        InviteTargetCandidateStatus::Selectable | InviteTargetCandidateStatus::AlreadySelected => {
+            None
+        }
+    }
+}
+
 const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl InviteDialog {
@@ -595,6 +609,11 @@ impl Render for InviteDialog {
         }
         let state = self.store.read(cx).state().clone();
         let workflow = &state.invite_workflow;
+        let destination_kind = workflow
+            .scope_plan
+            .as_ref()
+            .map(|plan| plan.destination_kind)
+            .unwrap_or(InviteDestinationKind::Room);
         let mine = workflow.query.room_id.as_deref() == Some(self.room_id.as_str());
         let mut candidates: Vec<InviteTargetCandidate> = Vec::new();
         if mine {
@@ -660,18 +679,10 @@ impl Render for InviteDialog {
                     .overflow_y_scrollbar()
                     .id("invite-candidates")
                     .children(candidates.iter().map(|c| {
-                        let selectable = c.status == InviteTargetCandidateStatus::Selectable;
+                        let selectable = c.status.is_selectable_for(destination_kind);
                         let user_id = c.user_id.clone();
                         let picture = c.avatar.clone();
-                        let note = match c.status {
-                            InviteTargetCandidateStatus::AlreadyInDestination => {
-                                Some(t("dialog.inviteAlreadyInSpace"))
-                            }
-                            InviteTargetCandidateStatus::InvalidMatrixId => {
-                                Some(t("dialog.inviteInvalidMatrixId"))
-                            }
-                            _ => None,
-                        };
+                        let note = invite_candidate_note(c.status).map(t);
                         h_flex()
                             .gap_2()
                             .py_1()
@@ -896,6 +907,142 @@ mod tests {
         assert_eq!(matching(&members, " ALI "), vec![0]);
         assert_eq!(matching(&members, "@b:"), vec![1]);
         assert!(matching(&members, "carol").is_empty());
+    }
+
+    #[core::prelude::v1::test]
+    fn invite_candidate_note_matches_the_membership_and_exists_everywhere() {
+        assert_eq!(
+            invite_candidate_note(InviteTargetCandidateStatus::Selectable),
+            None
+        );
+        assert_eq!(
+            invite_candidate_note(InviteTargetCandidateStatus::AlreadySelected),
+            None
+        );
+        assert_eq!(
+            invite_candidate_note(InviteTargetCandidateStatus::AlreadyInRoom),
+            Some("dialog.inviteAlreadyInRoom")
+        );
+        assert_eq!(
+            invite_candidate_note(InviteTargetCandidateStatus::InvitedToRoom),
+            Some("dialog.inviteInvitedToRoom")
+        );
+        assert_eq!(
+            invite_candidate_note(InviteTargetCandidateStatus::AlreadyInSpace),
+            Some("dialog.inviteAlreadyInSpace")
+        );
+        assert_eq!(
+            invite_candidate_note(InviteTargetCandidateStatus::InvitedToSpace),
+            Some("dialog.inviteInvitedToSpace")
+        );
+        assert_eq!(
+            invite_candidate_note(InviteTargetCandidateStatus::InvalidMatrixId),
+            Some("dialog.inviteInvalidMatrixId")
+        );
+        for id in [
+            "dialog.inviteAlreadyInRoom",
+            "dialog.inviteInvitedToRoom",
+            "dialog.inviteAlreadyInSpace",
+            "dialog.inviteInvitedToSpace",
+        ] {
+            crate::i18n::assert_in_every_catalogue(id);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn rendered_invite_candidates_enable_parent_space_members_for_a_room(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::store::Store;
+        use gpui_kit::AppContext as _;
+        use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use koushi_gpui_bridge::{Bridge, BridgeMsg, state::AppState};
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("koushi-people-invite-{}", std::process::id()));
+        let (bridge, _) = Bridge::start(dir).unwrap();
+        let mut state = AppState::default();
+        state.invite_workflow = serde_json::from_value(serde_json::json!({
+            "query": {
+                "room_id": "!room:example.invalid",
+                "query": "person",
+                "candidates": [
+                    {
+                        "user_id": "@space-joined:example.invalid",
+                        "display_label": "Space Joined",
+                        "source": "profile",
+                        "status": "alreadyInSpace",
+                    },
+                    {
+                        "user_id": "@space-invited:example.invalid",
+                        "display_label": "Space Invited",
+                        "source": "profile",
+                        "status": "invitedToSpace",
+                    },
+                    {
+                        "user_id": "@room-joined:example.invalid",
+                        "display_label": "Room Joined",
+                        "source": "profile",
+                        "status": "alreadyInRoom",
+                    },
+                    {
+                        "user_id": "@room-invited:example.invalid",
+                        "display_label": "Room Invited",
+                        "source": "profile",
+                        "status": "invitedToRoom",
+                    },
+                ],
+                "explicit_user_id": null,
+            },
+            "selected_targets": [],
+            "scope_plan": {
+                "room_id": "!room:example.invalid",
+                "destination_kind": "room",
+                "default_scope": {"kind": "roomOnly"},
+                "options": [],
+            },
+            "selected_scope": {"kind": "roomOnly"},
+            "history_policy": null,
+            "operation": {"kind": "idle"},
+        }))
+        .unwrap();
+        let store = cx.new(|cx| {
+            Store::new(
+                bridge,
+                futures::stream::iter([BridgeMsg::State(Arc::new(state))]),
+                cx,
+            )
+        });
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            let dialog = cx.new(|cx| {
+                InviteDialog::new(
+                    store.clone(),
+                    "!room:example.invalid".into(),
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            Root::new(dialog, window, cx)
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        for (user_id, disabled) in [
+            ("@space-joined:example.invalid", false),
+            ("@space-invited:example.invalid", false),
+            ("@room-joined:example.invalid", true),
+            ("@room-invited:example.invalid", true),
+        ] {
+            let snapshot = vcx.update(|window, _| window.find(format!("pick-{user_id}")));
+            assert_eq!(
+                snapshot.disabled(),
+                disabled.then_some(true),
+                "pick button for {user_id}"
+            );
+        }
     }
 
     #[core::prelude::v1::test]
