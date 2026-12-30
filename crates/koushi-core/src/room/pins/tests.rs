@@ -637,8 +637,8 @@ async fn pin_writes_server_state_and_records_write_and_refresh_outcomes() {
             action,
             koushi_state::AppAction::RoomPinnedEventsUpdated { room_id: id, pinned }
                 if id == &room_id
-                    && pinned.iter().any(|event| event.event_id == existing.to_string())
-                    && pinned.iter().any(|event| event.event_id == target.to_string())
+                    && pinned.iter().any(|event| event.event_id.as_str() == existing.as_str())
+                    && pinned.iter().any(|event| event.event_id.as_str() == target.as_str())
         )),
         "the refresh must project the server's updated pinned list: {updated:?}"
     );

@@ -176,7 +176,7 @@ async fn a_failed_pin_write_is_an_error() {
 async fn pin_writes_server_state_against_local_homeserver() {
     use std::process::Command;
 
-    use koushi_sdk::{MatrixCreateRoomOptions, MatrixCreateRoomVisibility, load_pinned_event_ids};
+    use koushi_sdk::{MatrixCreateRoomOptions, MatrixCreateRoomVisibility};
     use koushi_state::{AuthSecret, LoginRequest};
     use matrix_sdk::ruma::api::client::sync::sync_events::msc4186 as sliding;
 
@@ -261,9 +261,25 @@ async fn pin_writes_server_state_against_local_homeserver() {
     let second = koushi_sdk::login_with_password(&request)
         .await
         .expect("second login");
+    let get = matrix_sdk::ruma::api::client::state::get_state_event_for_key::v3::Request::new(
+        parsed_room_id,
+        StateEventType::RoomPinnedEvents,
+        String::new(),
+    );
+    let response = second
+        .client()
+        .send(get)
+        .await
+        .expect("second client reads pinned state");
+    let content = response
+        .into_content()
+        .deserialize_as_unchecked::<
+            matrix_sdk::ruma::events::room::pinned_events::RoomPinnedEventsEventContent,
+        >()
+        .expect("pinned state content");
     assert_eq!(
-        load_pinned_event_ids(&second, &room_id).await,
-        Ok(vec![target.to_string()]),
+        content.pinned,
+        vec![target],
         "the server must contain the pin exactly once"
     );
 }
