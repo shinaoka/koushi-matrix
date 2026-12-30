@@ -1571,6 +1571,7 @@ export const zhHant: Catalog = {
   "settings.typography": "字型排版",
   "settings.uiFont": "介面字型",
   "scheduled.cancel": "取消排程傳送",
+  "scheduled.attachmentsUnsupported": "排程訊息不能新增附件。",
   "scheduled.bodyInput": "排程訊息",
   "scheduled.edit": "編輯排程傳送",
   "scheduled.localFallback": "本機備援",

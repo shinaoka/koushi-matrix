@@ -19,6 +19,7 @@ use std::{
 };
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -41,10 +42,10 @@ use koushi_gpui_bridge::{
         TimelineItem, TimelineItemId, TimelineKey, TimelineKind,
     },
     state::{
-        ComposerDocument, ComposerDraftRevision, ComposerTarget, MediaPreparationFailureKind,
-        MentionSurface, StagedUploadFormatChoice, StagedUploadItem, StagedUploadKind,
-        StagedUploadOutputSelection, StagedUploadPreparation, StagedUploadResizeChoice,
-        ThreadPaneState, staged_uploads_are_sendable,
+        AppState, ComposerDocument, ComposerDraftRevision, ComposerTarget,
+        MediaPreparationFailureKind, MentionSurface, StagedUploadFormatChoice, StagedUploadItem,
+        StagedUploadKind, StagedUploadOutputSelection, StagedUploadPreparation,
+        StagedUploadResizeChoice, ThreadPaneState, staged_uploads_are_sendable,
     },
 };
 
@@ -161,6 +162,8 @@ pub struct Composer {
     upload_dialog: Option<Entity<upload_dialog::UploadDialog>>,
     /// The user closed the dialog; Core has yet to let go of the files.
     upload_dismissed: bool,
+    /// True while external files are dragged over the composer.
+    file_drag_over: bool,
     submit_attempts: usize,
     /// A GIF chosen in the picker, waiting to be sent with the message.
     gif: Option<gif::Pending>,
@@ -272,6 +275,7 @@ impl Composer {
             sending_staged: false,
             upload_dialog: None,
             upload_dismissed: false,
+            file_drag_over: false,
             submit_attempts: 0,
             gif: None,
             _subscriptions: vec![field_sub, field_drawn, store_sub, failed_sub],
@@ -401,6 +405,8 @@ impl Composer {
             FieldEvent::Changed => self.changed(cx),
             FieldEvent::Submit => self.submit(window, cx),
             FieldEvent::Files { paths, temporary } => self.add_paths(paths.clone(), *temporary, cx),
+            // The composer's fields take files, so this never reaches it.
+            FieldEvent::FilesRefused => {}
             FieldEvent::Escape if self.mode_is_active() => self.cancel_mode(window, cx),
             FieldEvent::Escape => cx.emit(DismissRequested),
             FieldEvent::Up => {
@@ -705,14 +711,12 @@ impl Composer {
         for item in &items {
             if !self.staged.contains_key(&item.staged_id) {
                 self.caption_seq += 1;
+                let filename = upload_dialog::display_filename(&item.filename);
                 let options = FieldOptions {
                     index: self.caption_seq,
                     room_id: self.key.room_id().to_owned(),
                     surface: surface_of(&self.key),
-                    placeholder: tf(
-                        "upload.captionForFile",
-                        &[("filename", item.filename.as_str())],
-                    ),
+                    placeholder: tf("upload.captionForFile", &[("filename", filename.as_ref())]),
                     rows: (2, 5),
                     files: true,
                     report_keys: false,
@@ -1654,9 +1658,22 @@ impl Composer {
     }
 }
 
+/// Core error code indicating that local scheduled-send changes were not persisted to disk.
+pub const SCHEDULED_SEND_PERSISTENCE_FAILED_CODE: &str = "scheduled_send_persistence_failed";
+
+/// Whether Core currently reports a scheduled-send persistence failure.
+pub fn has_scheduled_send_persistence_failure(state: &AppState) -> bool {
+    state
+        .errors
+        .iter()
+        .any(|error| error.code == SCHEDULED_SEND_PERSISTENCE_FAILED_CODE)
+}
+
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let admitted = self.send_admitted(cx);
+        let scheduled_persistence_failed =
+            has_scheduled_send_persistence_failure(self.store.read(cx).state());
         let notice: Option<SharedString> = if let Some(notice) = &self.notice {
             Some(notice.clone())
         } else if !admitted {
@@ -1700,6 +1717,10 @@ impl Render for Composer {
                 )
             });
         let footer = self.footer(polls, cx);
+        if self.file_drag_over && !cx.has_active_drag() {
+            self.file_drag_over = false;
+        }
+        let file_drag_over = self.file_drag_over;
         let theme = cx.theme();
         let side = if matches!(self.key.kind, TimelineKind::Thread { .. }) {
             16.
@@ -1716,7 +1737,23 @@ impl Render for Composer {
             .pb(px(bottom))
             .gap_1()
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().accent))
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    let over = event.bounds.contains(&event.event.position);
+                    if this.file_drag_over != over {
+                        this.file_drag_over = over;
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_file_drop_exit(cx.listener(|this, _, _, cx| {
+                if this.file_drag_over {
+                    this.file_drag_over = false;
+                    cx.notify();
+                }
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.file_drag_over = false;
                 this.add_paths(paths.paths().to_vec(), false, cx);
             }))
             .child(
@@ -1753,6 +1790,23 @@ impl Render for Composer {
                             .text_color(danger)
                             .child(text)
                     }))
+                    .when(scheduled_persistence_failed, |this| {
+                        let warning = t("scheduled.persistenceFailed");
+                        this.child(
+                            div()
+                                .id("composer-scheduled-persistence-failed")
+                                .debug_selector(|| "scheduled-persistence-failed".to_owned())
+                                .w_full()
+                                .px_3()
+                                .py(px(6.))
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .text_xs()
+                                .text_color(danger)
+                                .child(warning.clone())
+                                .test_text(warning),
+                        )
+                    })
                     .children(backup_actions)
                     .children(assistant)
                     .children(mode_bar)
@@ -1761,7 +1815,29 @@ impl Render for Composer {
                     .children(preparing)
                     .child(editor)
                     .children(emoji_chips)
-                    .child(footer),
+                    .child(footer)
+                    .when(file_drag_over, |this| {
+                        let text = t("composer.dropFiles");
+                        this.child(
+                            div()
+                                .id("composer-drop-overlay")
+                                .test_support()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(8.))
+                                .bg(theme.accent.opacity(0.92))
+                                .border_2()
+                                .border_color(theme.primary)
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(text.clone())
+                                .test_text(text),
+                        )
+                    }),
             )
     }
 }

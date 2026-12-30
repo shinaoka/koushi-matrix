@@ -60,6 +60,11 @@ pub enum AccountsMsg {
     Sound(oneshot::Sender<NativeAttentionSoundOutcome>),
     /// Take the banners of this tab away.
     ClearBanners(AccountTabId),
+    /// A close request settled: whether the tab was removed.
+    CloseResult {
+        tab: AccountTabId,
+        closed: bool,
+    },
 }
 
 /// A banner and the account it was raised for.
@@ -419,8 +424,9 @@ impl Inner {
                     || matches!(self.manager.remove_signed_out_tab(&tab).await, Ok(true));
                 if closed {
                     self.tracker.lock().unwrap().forget(&tab);
-                    self.send(AccountsMsg::ClearBanners(tab));
+                    self.send(AccountsMsg::ClearBanners(tab.clone()));
                 }
+                self.send(AccountsMsg::CloseResult { tab, closed });
             }
         }
         self.watch().await;
@@ -669,6 +675,36 @@ mod tests {
                 && record.event.stage == "shutdown_incomplete"
         }));
         drop(accounts);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_reports_when_the_tab_cannot_be_removed() {
+        let dir = std::env::temp_dir().join(format!("koushi-gpui-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut accounts, mut events) = Accounts::start(dir.clone(), Credentials::Files).unwrap();
+        let tab = AccountTabId::from_string(accounts.tabs().selected_tab_id);
+        accounts.close(tab.clone());
+        let start = Instant::now();
+        let closed = 'result: loop {
+            while let Ok(msg) = events.try_recv() {
+                if let AccountsMsg::CloseResult {
+                    tab: closed_tab,
+                    closed,
+                } = msg
+                {
+                    assert_eq!(closed_tab, tab);
+                    break 'result closed;
+                }
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "timed out waiting for close result"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(!closed, "the last tab must stay");
+        accounts.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

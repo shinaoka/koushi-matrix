@@ -524,7 +524,16 @@ fn failed(n: u32, reason: &str) -> TimelineItem {
 
 #[gpui_kit::test]
 fn a_failed_message_offers_retry_and_remove_when_retrying_can_help(cx: &mut TestAppContext) {
-    let (_room, vcx) = open(cx, "failed", vec![failed(1, "recoverable")]);
+    let mut state = AppState::default();
+    state.session =
+        koushi_gpui_bridge::state::SessionState::Ready(koushi_gpui_bridge::state::SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: "@me:example.invalid".into(),
+            device_id: "DEVICE".into(),
+            authentication_method: koushi_gpui_bridge::state::SessionAuthenticationMethod::Unknown,
+        });
+    state.secure_backup_gate = koushi_gpui_bridge::state::SecureBackupGateState::Ready;
+    let (_room, vcx) = open_as(cx, "failed", state, vec![failed(1, "recoverable")]);
     assert!(vcx.debug_bounds("send-retry").is_some());
     assert!(vcx.debug_bounds("send-remove").is_some());
     // Both only ask Core; neither may touch the row itself.
@@ -3432,4 +3441,67 @@ fn too_large_attachment_preserves_too_large_in_text_and_pdf_previews(cx: &mut Te
             ));
         });
     });
+}
+
+#[gpui_kit::test]
+fn pin_action_watches_failure_and_keeps_the_count_unchanged(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use koushi_gpui_bridge::state::{
+        SecureBackupGateState, SessionAuthenticationMethod, SessionInfo, SessionState,
+    };
+
+    let mut state = density_state(true, &[]);
+    state.session = SessionState::Ready(SessionInfo {
+        homeserver: "https://example.invalid".into(),
+        user_id: "@me:example.invalid".into(),
+        device_id: "DEVICE".into(),
+        authentication_method: SessionAuthenticationMethod::Unknown,
+    });
+    state.secure_backup_gate = SecureBackupGateState::Ready;
+    let item = message(
+        1,
+        serde_json::json!({
+            "actions": {
+                "can_copy": true,
+                "can_forward": false,
+                "can_reply": false,
+                "can_pin": true,
+                "can_permalink": false,
+                "can_view_source": false,
+            },
+        }),
+    );
+    let (store, _timeline, _tx, _key, _events, vcx) = open_live_timeline_with_width_and_events(
+        cx,
+        "pin-action-watch",
+        px(800.),
+        state,
+        vec![item],
+    );
+
+    let row = bounds(vcx, "row").center();
+    vcx.simulate_mouse_move(row, None, Default::default());
+    vcx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+    vcx.update(|window, cx| window.click("$e1:example.invalid:pin", cx));
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        vcx.read(|cx| store.read(cx).has_watched_action("pin the message")),
+        "clicking Pin must register the action for failure feedback"
+    );
+    let pinned = vcx.read(|cx| {
+        store
+            .read(cx)
+            .state()
+            .room_interactions
+            .get("!room:example.invalid")
+            .map_or(0, |interactions| interactions.pinned_events.len())
+    });
+    assert_eq!(
+        pinned, 0,
+        "a dispatched pin must not raise the count by itself"
+    );
 }

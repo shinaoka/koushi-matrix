@@ -15,6 +15,7 @@ use koushi_gpui_bridge::{
 };
 
 use crate::{
+    i18n::t,
     pdf::{self, PdfFailure},
     row::file_text,
     store::Store,
@@ -33,6 +34,87 @@ const TEXTS_KEPT: usize = 24;
 const PDFS_KEPT: usize = 24;
 /// The box a first page is shown in, in points, as in the shipped client.
 pub const PDF_THUMBNAIL: (f32, f32) = (160., 200.);
+
+const GENERIC_IMAGE_STEMS: [&str; 4] = ["", "download", "image", "screenshot"];
+const GENERIC_IMAGE_STEM_PREFIXES: [&str; 2] = ["clipboard", "pasted image"];
+
+fn safe_save_filename(input: &str) -> String {
+    let trimmed = input.trim();
+    let candidate = if trimmed.is_empty() {
+        "download"
+    } else {
+        trimmed
+    };
+    candidate
+        .chars()
+        .map(|character| match character {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            other => other,
+        })
+        .collect()
+}
+
+fn split_filename(filename: &str) -> (&str, &str) {
+    match filename.rfind('.') {
+        Some(index) if index > 0 => (&filename[..index], &filename[index..]),
+        _ => (filename, ""),
+    }
+}
+
+fn is_generic_image_stem(stem: &str) -> bool {
+    let normalized = stem.trim().to_lowercase();
+    GENERIC_IMAGE_STEMS.contains(&normalized.as_str())
+        || GENERIC_IMAGE_STEM_PREFIXES
+            .iter()
+            .any(|prefix| normalized.starts_with(prefix))
+}
+
+/// Proposes the default save filename for a downloaded attachment, matching
+/// Core's naming policy: meaningful names stay as-is, while generic image
+/// upload names (`image.png`, `screenshot.png`, `Pasted image 1.png`,
+/// `clipboard.png`, etc.) receive a timestamped name prefixed with the
+/// catalogue's `timeline.downloadDefaultImageName`.
+pub fn default_save_filename(
+    filename: &str,
+    is_image: bool,
+    timestamp_ms: Option<u64>,
+    utc_offset_minutes: i32,
+) -> String {
+    let sanitized = safe_save_filename(filename);
+    if !is_image {
+        return sanitized;
+    }
+    let (stem, extension) = split_filename(&sanitized);
+    if !is_generic_image_stem(stem) {
+        return sanitized;
+    }
+    let Some(timestamp_ms) = timestamp_ms else {
+        return sanitized;
+    };
+    let Some(shifted) = i64::try_from(timestamp_ms)
+        .ok()
+        .and_then(|ms| ms.checked_add(i64::from(utc_offset_minutes).checked_mul(60_000)?))
+    else {
+        return sanitized;
+    };
+    let Ok(stamp) = jiff::Timestamp::from_millisecond(shifted) else {
+        return sanitized;
+    };
+    let formatted = stamp
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .strftime("%Y%m%d_%H%M%S")
+        .to_string();
+    let prefix = safe_save_filename(&t("timeline.downloadDefaultImageName"));
+    format!("{prefix}_{formatted}{extension}")
+}
+
+fn local_utc_offset_minutes(timestamp_ms: u64) -> i32 {
+    i64::try_from(timestamp_ms)
+        .ok()
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        .map(|ts| jiff::tz::TimeZone::system().to_offset(ts).seconds() / 60)
+        .unwrap_or(0)
+}
 
 /// Files the system may be asked to open: ones an application shows and that
 /// run nothing. Anything else a member of a room can send (a program, a script,
@@ -685,6 +767,20 @@ impl MediaCache {
 
     /// Downloads the original, asks where to keep it, and copies it there.
     pub fn save(&mut self, room_id: &str, event_id: &str, filename: &str, cx: &mut Context<Self>) {
+        self.save_with_meta(room_id, event_id, filename, false, None, cx);
+    }
+
+    /// Downloads the original and suggests a default save filename using
+    /// `timeline.downloadDefaultImageName` for generic image upload names.
+    pub fn save_with_meta(
+        &mut self,
+        room_id: &str,
+        event_id: &str,
+        filename: &str,
+        is_image: bool,
+        timestamp_ms: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         if self.too_large.contains(event_id) || self.saves.get(event_id) == Some(&SaveState::Saving)
         {
             return;
@@ -701,7 +797,9 @@ impl MediaCache {
                 let _ = tx.send(result);
             },
         );
-        let (event_id, filename) = (event_id.to_owned(), filename.to_owned());
+        let offset = timestamp_ms.map(local_utc_offset_minutes).unwrap_or(0);
+        let suggested = default_save_filename(filename, is_image, timestamp_ms, offset);
+        let event_id = event_id.to_owned();
         cx.spawn(async move |this, cx| {
             enum SaveOutcome {
                 Saved,
@@ -716,7 +814,7 @@ impl MediaCache {
                         .map(|home| PathBuf::from(home).join("Downloads"))
                         .unwrap_or_default();
                     match this.update(cx, |_, cx| {
-                        cx.prompt_for_new_path(&directory, Some(&filename))
+                        cx.prompt_for_new_path(&directory, Some(&suggested))
                     }) {
                         Ok(prompt) => match prompt.await {
                             // Leaving the picker is not a failure.

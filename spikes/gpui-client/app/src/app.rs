@@ -1,9 +1,10 @@
 //! The window: session screens, or sidebar + room + thread.
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, Size, StyledExt as _,
         WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
@@ -21,9 +22,9 @@ use koushi_gpui_bridge::{
         TimelineKind,
     },
     state::{
-        EventNavigationSource, EventNavigationState, MissingTargetPolicy, NativeNotificationTarget,
-        RoomListItem, RoomSummary, SessionState, ThemePreference, ThreadOpenIntent,
-        ThreadPaneState, compose_sidebar_for_state,
+        AppState, EventNavigationSource, EventNavigationState, MissingTargetPolicy,
+        NativeNotificationTarget, OperationFailureKind, RoomListItem, RoomSummary, SessionState,
+        ThemePreference, ThreadOpenIntent, ThreadPaneState, compose_sidebar_for_state,
     },
 };
 
@@ -1819,7 +1820,7 @@ impl KoushiApp {
     /// The thread as Core reports it: opening takes a server round trip.
     fn thread_pane(&self, cx: &mut Context<Self>) -> Option<Div> {
         if let Some(thread) = &self.thread {
-            return Some(pane(self.thread_header(cx), thread));
+            return Some(pane(self.thread_header(cx), None, thread));
         }
         let state = self.store.read(cx).state().clone();
         let body = match &state.thread {
@@ -1828,12 +1829,20 @@ impl KoushiApp {
                 room_id,
                 root_event_id,
                 intent,
-                ..
+                failure_kind,
             } => {
                 let (room_id, root_event_id, intent) =
                     (room_id.clone(), root_event_id.clone(), intent.clone());
+                let failure_text = thread_failure_text(*failure_kind);
                 empty_pane(cx)
-                    .child(i18n::t("timeline.threadLoadFailed"))
+                    .px_4()
+                    .child(
+                        div()
+                            .debug_selector(|| "thread-load-error".to_owned())
+                            .text_center()
+                            .child(failure_text.clone())
+                            .test_text(failure_text),
+                    )
                     .child(
                         Button::new("retry-thread")
                             .small()
@@ -1876,6 +1885,54 @@ impl KoushiApp {
                 intent,
             })
         });
+    }
+
+    /// In-progress notice while Core opens an event navigation target (#1146, #1848).
+    fn navigation_opening(&self, state: &AppState, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !matches!(
+            state.navigation.event_navigation,
+            EventNavigationState::Opening { .. }
+        ) {
+            return None;
+        }
+        let text = i18n::t("navigation.opening");
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .id("navigation-opening")
+                .test_support()
+                .w_full()
+                .flex_none()
+                .px_4()
+                .py_2()
+                .gap_2()
+                .items_center()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.muted)
+                .child(Spinner::new().with_size(Size::XSmall))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(theme.foreground)
+                        .child(text.clone())
+                        .test_text(text),
+                )
+                .child(
+                    Button::new("navigation-opening-cancel")
+                        .ghost()
+                        .small()
+                        .label(i18n::t("action.cancel"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.read(cx).bridge().send(|request_id| {
+                                CoreCommand::App(AppCommand::CloseFocusedContext { request_id })
+                            });
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     fn thread_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1930,12 +1987,74 @@ fn header(cx: &App) -> Div {
         .bg(cx.theme().background)
 }
 
-fn pane(header: impl IntoElement, pane: &Pane) -> Div {
+/// The error copy shown in the thread pane when opening a thread fails.
+pub fn thread_failure_text(kind: OperationFailureKind) -> SharedString {
+    i18n::t(match kind {
+        OperationFailureKind::Forbidden | OperationFailureKind::NotFound => {
+            "timeline.threadRootNotVisible"
+        }
+        _ => "timeline.threadLoadFailed",
+    })
+}
+
+/// Clickable banner above a room's timeline showing the count of pinned
+/// messages (`Pinned · {count}`), hidden when the room has no pinned messages.
+pub fn pinned_messages_banner(room_id: String, count: usize, cx: &App) -> Option<AnyElement> {
+    if count == 0 {
+        return None;
+    }
+    let theme = cx.theme();
+    let label = i18n::tf(
+        "timeline.pinnedMessagesCount",
+        &[("count", &count.to_string())],
+    );
+    Some(
+        h_flex()
+            .id("pinned-messages-entry")
+            .debug_selector(|| "pinned-messages-banner".to_owned())
+            .test_support()
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .w_full()
+            .flex_none()
+            .px_4()
+            .py(px(6.))
+            .gap(px(6.))
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.muted.opacity(0.45))
+            .hover(|s| s.bg(theme.muted))
+            .cursor_pointer()
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.foreground)
+            .child(
+                Icon::empty()
+                    .path("icons/pin.svg")
+                    .size(px(13.))
+                    .text_color(theme.muted_foreground),
+            )
+            .child(div().child(label.clone()).test_text(label))
+            .on_click(move |_, _, cx| {
+                crate::panels::open(
+                    Panel::Pinned {
+                        room_id: room_id.clone(),
+                    },
+                    cx,
+                );
+            })
+            .into_any_element(),
+    )
+}
+
+fn pane(header: impl IntoElement, banner: Option<AnyElement>, pane: &Pane) -> Div {
     v_flex()
         .flex_1()
         .min_w_0()
         .h_full()
         .child(header)
+        .children(banner)
         .child(
             v_flex()
                 .flex_1()
@@ -1999,7 +2118,18 @@ impl Render for KoushiApp {
         let (main, thread) = match (other, &self.room, thread) {
             (_, _, Some(thread)) if !beside => (thread, None),
             (Some(view), _, thread) => (v_flex().flex_1().min_w_0().h_full().child(view), thread),
-            (None, Some(room), thread) => (pane(self.room_header(window, cx), room), thread),
+            (None, Some(room), thread) => {
+                let pinned_count = state
+                    .room_interactions
+                    .get(room.timeline.read(cx).key().room_id())
+                    .map_or(0, |r| r.pinned_events.len());
+                let banner = pinned_messages_banner(
+                    room.timeline.read(cx).key().room_id().to_owned(),
+                    pinned_count,
+                    cx,
+                );
+                (pane(self.room_header(window, cx), banner, room), thread)
+            }
             (None, None, thread) => (empty_pane(cx).child(i18n::t("room.noRoomSelected")), thread),
         };
         h_flex()
@@ -2080,6 +2210,7 @@ impl Render for KoushiApp {
                     .h_full()
                     .child(self.own_sessions.clone())
                     .child(self.key_question.clone())
+                    .children(self.navigation_opening(&state, cx))
                     .child(div().flex().w_full().flex_1().min_h_0().child(main)),
             )
             .children(thread.map(|thread| {

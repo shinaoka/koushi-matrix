@@ -6,11 +6,12 @@
 //! JSON pasted into the import box becomes a pack or replaces its entries.
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{InputState, TextareaState},
+        input::{Input, InputState, TextareaState},
         scroll::ScrollableElement as _,
         select::{Select, SelectEvent, SelectItem, SelectState},
         v_flex,
@@ -80,6 +81,7 @@ pub struct ImagePacksSection {
     room_scope: bool,
     room: Option<String>,
     room_filter: Entity<InputState>,
+    state_key: Entity<InputState>,
     pack_name: Entity<InputState>,
     shortcode: Entity<InputState>,
     body: Entity<InputState>,
@@ -114,7 +116,8 @@ fn failure_id(kind: ImagePacksFailureKind) -> &'static str {
     use ImagePacksFailureKind as K;
     match kind {
         K::InvalidShortcode => "imagePacks.errorInvalidShortcode",
-        K::ShortcodeAlreadyExists | K::PackAlreadyExists => "imagePacks.errorDuplicateShortcode",
+        K::ShortcodeAlreadyExists => "imagePacks.errorDuplicateShortcode",
+        K::PackAlreadyExists => "imagePacks.errorPackAlreadyExists",
         K::InvalidMxcUri => "imagePacks.errorInvalidMxc",
         K::InvalidImportJson => "imagePacks.errorInvalidJson",
         K::InvalidImage => "imagePacks.errorInvalidImage",
@@ -169,6 +172,7 @@ impl ImagePacksSection {
             placeholder_language: crate::i18n::language_tag(),
             exported: None,
             room_filter: filter,
+            state_key: ui::text_input("imagePacks.stateKeyPlaceholder", window, cx),
             pack_name: ui::text_input("imagePacks.displayNamePlaceholder", window, cx),
             shortcode: ui::text_input("imagePacks.shortcodePlaceholder", window, cx),
             body: ui::text_input("imagePacks.bodyPlaceholder", window, cx),
@@ -207,14 +211,14 @@ impl ImagePacksSection {
         });
     }
 
-    fn scope(&self) -> Option<ImagePackScope> {
+    fn scope(&self, cx: &App) -> Option<ImagePackScope> {
         if !self.room_scope {
             return Some(ImagePackScope::Account);
         }
-        self.room.clone().map(|room_id| ImagePackScope::Room {
-            room_id,
-            state_key: String::new(),
-        })
+        let state_key = self.state_key.read(cx).value().trim().to_owned();
+        self.room
+            .clone()
+            .map(|room_id| ImagePackScope::Room { room_id, state_key })
     }
 
     fn packs(&self, cx: &App) -> Vec<ImagePack> {
@@ -231,7 +235,7 @@ impl ImagePacksSection {
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(scope) = self.scope() else { return };
+        let Some(scope) = self.scope(cx) else { return };
         let name = ui::take(&self.pack_name, window, cx);
         self.request(
             ImagePacksRequest::CreatePack {
@@ -320,7 +324,7 @@ impl ImagePacksSection {
     }
 
     fn import_pack(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(scope) = self.scope() else { return };
+        let Some(scope) = self.scope(cx) else { return };
         let json = self.import_json.read(cx).value().to_string();
         if json.trim().is_empty() {
             return;
@@ -419,6 +423,7 @@ impl ImagePacksSection {
     }
 
     fn room_picker(&self, cx: &mut Context<Self>) -> Div {
+        let has_rooms = !self.store.read(cx).state().rooms.is_empty();
         let rooms = room_choices(
             &self.store.read(cx).state().rooms,
             &self.room_filter.read(cx).value(),
@@ -459,6 +464,23 @@ impl ImagePacksSection {
                         );
                     }))
             }))
+            .when(has_rooms, |this| {
+                let label = t("imagePacks.stateKeyLabel");
+                this.child(
+                    v_flex()
+                        .id("image-pack-state-key")
+                        .test_support()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(label.clone())
+                                .test_text(label),
+                        )
+                        .child(Input::new(&self.state_key)),
+                )
+            })
     }
 
     fn pack_view(&self, index: usize, pack: ImagePack, cx: &mut Context<Self>) -> Div {
@@ -684,7 +706,7 @@ impl Render for ImagePacksSection {
         let packs = self.packs(cx);
         let status = self.status(cx);
         let danger = cx.theme().danger;
-        let scope_ready = self.scope().is_some();
+        let scope_ready = self.scope(cx).is_some();
         let busy = matches!(
             self.store.read(cx).state().image_packs.operation,
             ImagePacksOperationState::Working { .. }
@@ -735,9 +757,12 @@ impl Render for ImagePacksSection {
             .when_some(status, |this, (text, failed)| {
                 this.child(
                     div()
+                        .id("image-packs-status")
+                        .test_support()
                         .text_xs()
                         .when(failed, |d| d.text_color(danger))
-                        .child(text),
+                        .child(text.clone())
+                        .test_text(text),
                 )
             })
             .children(

@@ -53,6 +53,7 @@ impl Shell {
                         let _ = done.send(NativeAttentionSoundOutcome::Played);
                     }
                     AccountsMsg::ClearBanners(tab) => self.banners.retain(|b| b.tab != tab),
+                    AccountsMsg::CloseResult { .. } => {}
                     AccountsMsg::IdentityMismatch => panic!("identity mismatch"),
                 }
             }

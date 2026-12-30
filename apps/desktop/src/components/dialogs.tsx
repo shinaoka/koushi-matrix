@@ -27,7 +27,9 @@ import type {
   RoomAddressAvailabilityState,
   RoomAddressPreview,
   DirectoryPreviewState,
+  InviteDestinationKind,
   InviteScopeSelection,
+  InviteTargetCandidateStatus,
   InviteWorkflowState,
   ResolveComposerKeyAction,
   ComposerDocument,
@@ -1150,6 +1152,19 @@ export function UserIdDialog({
   );
 }
 
+function isInviteCandidateSelectable(
+  status: InviteTargetCandidateStatus,
+  destinationKind: InviteDestinationKind
+): boolean {
+  if (status === "selectable") {
+    return true;
+  }
+  return (
+    destinationKind === "room" &&
+    (status === "alreadyInSpace" || status === "invitedToSpace")
+  );
+}
+
 export function InviteTargetsDialog({
   isBusy,
   query,
@@ -1185,6 +1200,7 @@ export function InviteTargetsDialog({
   const selectedScope = workflow.selected_scope ?? workflow.scope_plan?.default_scope ?? {
     kind: "roomOnly" as const
   };
+  const destinationKind = workflow.scope_plan?.destination_kind ?? "room";
 
   return (
     <NativeModal onDismiss={onCancel} dismissible={!isBusy} initialFocusRef={searchRef}
@@ -1251,7 +1267,7 @@ export function InviteTargetsDialog({
               type="button"
               key={candidate.user_id}
               className="invite-target-candidate"
-              disabled={candidate.status !== "selectable"}
+              disabled={!isInviteCandidateSelectable(candidate.status, destinationKind)}
               onClick={() => onSelectCandidate(candidate.user_id)}
             >
               <span dir="auto">{candidate.display_label}</span>
@@ -1262,7 +1278,12 @@ export function InviteTargetsDialog({
             <button
               type="button"
               className="invite-target-candidate"
-              disabled={workflow.query.explicit_user_id.status !== "selectable"}
+              disabled={
+                !isInviteCandidateSelectable(
+                  workflow.query.explicit_user_id.status,
+                  destinationKind
+                )
+              }
               onClick={() => onSelectCandidate(workflow.query.explicit_user_id!.user_id)}
             >
               <span dir="auto">{workflow.query.explicit_user_id.display_label}</span>
