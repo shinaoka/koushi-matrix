@@ -61,9 +61,10 @@ the first installation. If the server's key backup was deleted from outside
 Koushi, creating a new recovery key returns to the Secure Backup gate and the
 room list stays closed; signing in and reading work normally otherwise
 ([#2843](https://github.com/shinaoka/koushi-matrix/issues/2843)). Newly
-received messages can take a few minutes, and up to a day in low-priority
-rooms, before search finds them; Search history can show "Complete" while they
-still wait ([#2844](https://github.com/shinaoka/koushi-matrix/issues/2844)).
+received messages can take up to about 15 minutes, and up to a day in
+low-priority rooms, before search finds them; Search history can show
+"Complete" while they still wait
+([#2844](https://github.com/shinaoka/koushi-matrix/issues/2844)).
 
 Tell us what you miss, compared with the stable release, in the
 [issues](https://github.com/shinaoka/koushi-matrix/issues).
@@ -75,11 +76,10 @@ Tell us what you miss, compared with the stable release, in the
 - Formatted messages draw correctly: text before a list or a quote is shown outside it; quotes with bold text, a link, a bare URL or a second line stay together; a space at the end of bold text is kept; and tables keep empty cells and separate paragraphs or lists in a cell ([#2831](https://github.com/shinaoka/koushi-matrix/pull/2831)).
 - Koushi uses less CPU and memory in the background: it avoids repeated SQLite history reads and history replay work, computes unread counts from an index, and does timeline and account projection work only for what is shown ([#2797](https://github.com/shinaoka/koushi-matrix/pull/2797), [#2798](https://github.com/shinaoka/koushi-matrix/pull/2798), [#2802](https://github.com/shinaoka/koushi-matrix/pull/2802), [#2804](https://github.com/shinaoka/koushi-matrix/pull/2804), [#2810](https://github.com/shinaoka/koushi-matrix/pull/2810), [#2811](https://github.com/shinaoka/koushi-matrix/pull/2811), [#2813](https://github.com/shinaoka/koushi-matrix/pull/2813)).
 - Updated the Linux desktop integration libraries zbus and zvariant in the native client to fix RUSTSEC-2026-0740 and RUSTSEC-2026-0741 ([#2841](https://github.com/shinaoka/koushi-matrix/pull/2841)).
-- Pinned messages stay in step with the server: pinning and unpinning a message now writes the room's pinned list from the server's state, so a pin is not silently lost when the list changed meanwhile ([#2835](https://github.com/shinaoka/koushi-matrix/pull/2835)).
-- Invite search now says whether a person is already in this room or in the Space, and whether they were joined or only invited ([#2833](https://github.com/shinaoka/koushi-matrix/pull/2833)).
-- Pasting a file into the scheduled-message edit box attaches it instead of inserting text ([#2834](https://github.com/shinaoka/koushi-matrix/pull/2834)).
+- Pinned messages stay in step with the server: pinning and unpinning a message now writes the room's pinned list from the server's state, so a pin is not silently lost when the room's pinned list changed since it was loaded ([#2835](https://github.com/shinaoka/koushi-matrix/pull/2835)).
+- Invite search now says whether a person is already in this room or in the Space, and whether they have joined or are only invited ([#2833](https://github.com/shinaoka/koushi-matrix/pull/2833)).
+- Pasting a file into the scheduled-message edit box is refused with a notice instead of inserting the file's name or bytes; the draft text stays as it is ([#2834](https://github.com/shinaoka/koushi-matrix/pull/2834)).
 - A room-list update no longer rebuilds unrelated room data, so the room list stays responsive on large accounts ([#2832](https://github.com/shinaoka/koushi-matrix/pull/2832)).
 - If closing a signed-out tab fails, the sign-in form is shown again instead of leaving the tab stuck in "Closing" ([#2838](https://github.com/shinaoka/koushi-matrix/pull/2838)).
-- A message edit in a room that has threads now updates the right message ([#2847](https://github.com/shinaoka/koushi-matrix/pull/2847)).
 
 **Full Changelog**: https://github.com/shinaoka/koushi-matrix/compare/v0.43.0-beta.7...v0.43.0-beta.8
