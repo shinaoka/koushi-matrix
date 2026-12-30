@@ -954,6 +954,7 @@ impl PendingRoomUpdates {
 fn drain_pending_room_updates(
     session: &MatrixClientSession,
     room_updates_rx: &mut broadcast::Receiver<matrix_sdk_base::sync::RoomUpdates>,
+    room_updates_closed: &mut bool,
 ) -> PendingRoomUpdates {
     let mut batch = PendingRoomUpdates::new();
     loop {
@@ -976,18 +977,21 @@ fn drain_pending_room_updates(
             }
             Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
             Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
-                record(
-                    DiagnosticEvent::new(
-                        DiagnosticLevel::Warn,
-                        "core.room",
-                        "live_observer_auxiliary_closed",
-                    )
-                    .field(DiagnosticField::token("source", "base_room_updates"))
-                    .field(DiagnosticField::count(
-                        "drained_update_count",
-                        batch.update_count,
-                    )),
-                );
+                if !*room_updates_closed {
+                    *room_updates_closed = true;
+                    record(
+                        DiagnosticEvent::new(
+                            DiagnosticLevel::Warn,
+                            "core.room",
+                            "live_observer_auxiliary_closed",
+                        )
+                        .field(DiagnosticField::token("source", "base_room_updates"))
+                        .field(DiagnosticField::count(
+                            "drained_update_count",
+                            batch.update_count,
+                        )),
+                    );
+                }
                 break;
             }
         }
@@ -1483,6 +1487,15 @@ async fn run_live_room_list_observation_with_sources(
                         );
                     }
                 }
+                // Drain queued base room updates before projecting, matching
+                // entries.next(): a command-only wake must not strand a ready
+                // m.fully_read/order invalidation in pending_invalidation.
+                let drained_updates = drain_pending_room_updates(
+                    &session,
+                    &mut room_updates_rx,
+                    &mut room_updates_closed,
+                );
+                invalidation.merge(&drained_updates.invalidation);
                 let invalidation = merge_and_drain_pending_invalidation(
                     &session,
                     &mut pending_invalidation,
@@ -1508,6 +1521,14 @@ async fn run_live_room_list_observation_with_sources(
                     &invalidation,
                     &mut traced,
                 ).await;
+                drained_updates
+                    .finish_side_effects(
+                        timeline_residency.as_ref(),
+                        generation,
+                        source,
+                        &room_tx,
+                    )
+                    .await;
             }
             next_loading_state = loading_state.next() => {
                 let Some(next_loading_state) = next_loading_state else {
@@ -1577,8 +1598,11 @@ async fn run_live_room_list_observation_with_sources(
                     observe_entries_diffs(&diffs, &mut invalidation);
                     // Combine base room updates already queued for the same
                     // committed change so the room is projected once.
-                    let drained_updates =
-                        drain_pending_room_updates(&session, &mut room_updates_rx);
+                    let drained_updates = drain_pending_room_updates(
+                        &session,
+                        &mut room_updates_rx,
+                        &mut room_updates_closed,
+                    );
                     invalidation.merge(&drained_updates.invalidation);
                     let invalidation = merge_and_drain_pending_invalidation(
                         &session,

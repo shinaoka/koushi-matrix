@@ -142,6 +142,7 @@ fn delta(
         membership_enumerations: after.membership_enumerations - before.membership_enumerations,
         profile_lookups: after.profile_lookups - before.profile_lookups,
         receipt_reads: after.receipt_reads - before.receipt_reads,
+        state_reads: after.state_reads - before.state_reads,
     }
 }
 
@@ -1003,10 +1004,255 @@ async fn account_data_and_space_relation_duplicates_do_not_repeat_projection() {
             &mut ledger,
         )
         .await;
+    let duplicate = delta(RoomListProjectionCounters::default(), state.counters());
+    assert_eq!(duplicate.room_projections, 0);
+    assert_eq!(duplicate.space_projections, 0);
     assert_eq!(
-        delta(RoomListProjectionCounters::default(), state.counters()),
-        RoomListProjectionCounters::default(),
-        "a duplicate SpaceRelations wake does nothing"
+        duplicate.state_reads, 2,
+        "a duplicate SpaceRelations wake counts the parent/child state reads it performs"
     );
     let _ = own;
+}
+
+#[tokio::test]
+async fn partial_fact_update_does_not_cover_concurrent_room_change() {
+    use matrix_sdk::ruma::events::room::join_rules::JoinRule;
+
+    let (server, client) = build_client(2, 2, true).await;
+    let changed_id = room_id!("!changed:example.invalid");
+    let own = client.user_id().expect("own user").to_owned();
+    let direct = direct_targets(true);
+    let (mut state, mut ledger) = warm_state(&client, &direct).await;
+
+    // A concurrent profile change is already visible in the SDK store while
+    // only the Access fact is invalidated.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(changed_id)
+                .add_state_event(
+                    EventFactory::new()
+                        .room(changed_id)
+                        .sender(&own)
+                        .room_name("Concurrent name")
+                        .into_raw_sync_state(),
+                )
+                .add_state_event(
+                    EventFactory::new()
+                        .room(changed_id)
+                        .sender(&own)
+                        .room_join_rules(JoinRule::Public)
+                        .into_raw_sync_state(),
+                ),
+        )
+        .await;
+    state.reset_counters();
+    let mut partial = RoomListProjectionInvalidation::default();
+    partial.invalidate_room(changed_id.as_str(), RoomListFact::Access);
+    let partial_result = state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &partial,
+            &mut ledger,
+        )
+        .await;
+    let partial_room = partial_result
+        .snapshot
+        .rooms
+        .iter()
+        .find(|room| room.room_id == changed_id.as_str())
+        .expect("changed room");
+    assert_eq!(
+        partial_room.display_name, "Changed",
+        "the Access-only projection must not claim the concurrent profile change"
+    );
+    assert_eq!(state.counters().room_projections, 0);
+
+    let mut observed = RoomListProjectionInvalidation::default();
+    observed.observed_rooms.insert(changed_id.to_string());
+    let observed_result = state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &observed,
+            &mut ledger,
+        )
+        .await;
+    let observed_room = observed_result
+        .snapshot
+        .rooms
+        .iter()
+        .find(|room| room.room_id == changed_id.as_str())
+        .expect("changed room");
+    assert_eq!(observed_room.display_name, "Concurrent name");
+    assert_eq!(
+        state.counters().room_projections,
+        1,
+        "the entries wake must project the concurrent profile change"
+    );
+}
+
+#[tokio::test]
+async fn dm_profile_change_after_entries_wake_is_projected() {
+    let (server, client) = build_client(2, 2, true).await;
+    let dm_id = room_id!("!dm:example.invalid");
+    let dm_target = user_id!("@dm-target:example.invalid");
+    let own = client.user_id().expect("own user").to_owned();
+    let direct = direct_targets(true);
+    let (mut state, mut ledger) = warm_state(&client, &direct).await;
+
+    // An entries-stream wake that projects the DM room must not make later
+    // membership/profile invalidations sticky-covered.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(dm_id).add_state_event(
+                EventFactory::new()
+                    .room(dm_id)
+                    .sender(&own)
+                    .room_name("DM updated")
+                    .into_raw_sync_state(),
+            ),
+        )
+        .await;
+    let mut entries = RoomListProjectionInvalidation::default();
+    entries.observed_rooms.insert(dm_id.to_string());
+    state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &entries,
+            &mut ledger,
+        )
+        .await;
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(dm_id).add_state_event(
+                EventFactory::new()
+                    .room(dm_id)
+                    .sender(&own)
+                    .member(dm_target)
+                    .display_name("Renamed DM Target")
+                    .into_raw_sync_state(),
+            ),
+        )
+        .await;
+    state.reset_counters();
+    let mut invalidation = RoomListProjectionInvalidation::default();
+    invalidation.invalidate_room(dm_id.as_str(), RoomListFact::Membership);
+    invalidation.invalidate_room(dm_id.as_str(), RoomListFact::Profiles);
+    let incremental = state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &invalidation,
+            &mut ledger,
+        )
+        .await;
+    let profile = incremental
+        .snapshot
+        .user_profiles
+        .iter()
+        .find(|profile| profile.user_id == dm_target.as_str())
+        .expect("DM target profile");
+    assert_eq!(profile.display_name.as_deref(), Some("Renamed DM Target"));
+    assert_eq!(state.counters().room_projections, 1);
+    let (expected_snapshot, _) =
+        full_projection(ordered_joined(&client), Vec::new(), &direct).await;
+    assert_eq!(incremental.snapshot, expected_snapshot);
+}
+
+#[tokio::test]
+async fn space_leave_and_join_after_entries_wake_is_projected() {
+    use matrix_sdk::ruma::events::room::member::MembershipState;
+
+    let (server, client) = build_client(2, 2, true).await;
+    let space_id = room_id!("!space:example.invalid");
+    let removed = space_member(0);
+    let added = space_member(99);
+    let own = client.user_id().expect("own user").to_owned();
+    let direct = direct_targets(true);
+    let (mut state, mut ledger) = warm_state(&client, &direct).await;
+
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(space_id).add_state_event(
+                EventFactory::new()
+                    .room(space_id)
+                    .sender(&own)
+                    .room_name("Space updated")
+                    .into_raw_sync_state(),
+            ),
+        )
+        .await;
+    let mut entries = RoomListProjectionInvalidation::default();
+    entries.observed_rooms.insert(space_id.to_string());
+    state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &entries,
+            &mut ledger,
+        )
+        .await;
+
+    // One member leaves and another joins in the same sync: the member count
+    // is unchanged, but the member id list is not.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(space_id)
+                .add_state_event(
+                    EventFactory::new()
+                        .room(space_id)
+                        .sender(&own)
+                        .member(&removed)
+                        .membership(MembershipState::Leave)
+                        .into_raw_sync_state(),
+                )
+                .add_state_event(
+                    EventFactory::new()
+                        .room(space_id)
+                        .sender(&own)
+                        .member(&added)
+                        .display_name("Added Member")
+                        .into_raw_sync_state(),
+                ),
+        )
+        .await;
+    state.reset_counters();
+    let mut invalidation = RoomListProjectionInvalidation::default();
+    invalidation.invalidate_room(space_id.as_str(), RoomListFact::Membership);
+    invalidation.invalidate_room(space_id.as_str(), RoomListFact::Profiles);
+    let incremental = state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &invalidation,
+            &mut ledger,
+        )
+        .await;
+    let space = incremental
+        .snapshot
+        .spaces
+        .iter()
+        .find(|space| space.space_id == space_id.as_str())
+        .expect("space");
+    assert!(space.member_user_ids.contains(&added.to_string()));
+    assert!(!space.member_user_ids.contains(&removed.to_string()));
+    assert_eq!(state.counters().space_projections, 1);
+    assert_eq!(state.counters().membership_enumerations, 1);
+    let (expected_snapshot, _) =
+        full_projection(ordered_joined(&client), Vec::new(), &direct).await;
+    assert_eq!(incremental.snapshot, expected_snapshot);
 }
