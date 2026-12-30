@@ -806,6 +806,85 @@ fn sign_out_and_remove_lifecycle_and_failure_safety(cx: &mut TestAppContext) {
         vec!["tab-1".to_owned()],
         "matching LoggedOut after SignedOut must close only tab-1 and leave tab-2 untouched"
     );
+
+    // 6. A failed Accounts::close leaves the tab in place: it leaves Closing
+    //    and reopens the prefilled sign-in form.
+    recorded.lock().unwrap().clear();
+    send_tabs(AccountTabStatus::Ready, AccountTabStatus::Ready);
+    settle(&mut vcx);
+    vcx.update(|window, cx| {
+        shell_entity.update(cx, |shell, cx| {
+            shell.mount_store(
+                AccountTabId::from_string("tab-1".into()),
+                store.clone(),
+                window,
+                cx,
+            );
+        });
+    });
+    settle(&mut vcx);
+    open_remove_dialog(&mut vcx);
+    let prev_fail = vcx.update(|_, cx| {
+        store
+            .read(cx)
+            .bridge()
+            .send(|request_id| CoreCommand::App(AppCommand::CloseFocusedContext { request_id }))
+    });
+    click_button_with_label(&mut vcx, remove_action.as_ref());
+    let fail_req = RequestId {
+        connection_id: prev_fail.connection_id,
+        sequence: prev_fail.sequence + 1,
+    };
+    snapshots
+        .unbounded_send(BridgeMsg::Event(CoreEvent::Account(
+            AccountEvent::LoggedOut {
+                request_id: fail_req,
+                account_key: AccountKey("@alice:example.invalid".into()),
+            },
+        )))
+        .unwrap();
+    settle(&mut vcx);
+    send_tabs(AccountTabStatus::SignedOut, AccountTabStatus::Ready);
+    settle(&mut vcx);
+    assert_eq!(
+        closed_tabs(&recorded),
+        vec!["tab-1".to_owned()],
+        "confirmed sign-out-and-remove must request closing tab-1"
+    );
+    accounts_tx
+        .unbounded_send(AccountsMsg::CloseResult {
+            tab: AccountTabId::from_string("tab-1".into()),
+            closed: false,
+        })
+        .unwrap();
+    settle(&mut vcx);
+    assert!(
+        exists(&mut vcx, "sign-in"),
+        "a failed close must reopen the sign-in form"
+    );
+    let prefilled: Vec<String> = vcx.update(|window, _| {
+        window
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.value().map(str::to_owned))
+            .collect()
+    });
+    assert!(
+        prefilled
+            .iter()
+            .any(|value| value.contains("@alice:example.invalid")),
+        "the reopened sign-in form must be prefilled: {prefilled:?}"
+    );
+
+    // A later sign-in and sign-out in the same view opens the form again.
+    send_tabs(AccountTabStatus::Ready, AccountTabStatus::Ready);
+    settle(&mut vcx);
+    send_tabs(AccountTabStatus::SignedOut, AccountTabStatus::Ready);
+    settle(&mut vcx);
+    assert!(
+        exists(&mut vcx, "sign-in"),
+        "a later sign-out after a failed close must reopen the sign-in form"
+    );
 }
 
 #[gpui::test]
