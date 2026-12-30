@@ -16,7 +16,8 @@ use crate::unread_trace;
 use koushi_diagnostics::{DiagnosticEvent, DiagnosticField, DiagnosticLevel, record};
 use koushi_protocol::event::{CoreEvent, RoomEvent};
 use koushi_sdk::{
-    MatrixClientSession, MatrixRoomListRoom, MatrixRoomListSnapshot, MatrixRoomListSpace,
+    MatrixClientSession, MatrixRoomAccessFacts, MatrixRoomListRoom, MatrixRoomListSnapshot,
+    MatrixRoomListSpace, RoomListFact, RoomListProjectionInvalidation, RoomListProjectionState,
 };
 use koushi_state::{AppAction, RoomListSource, RoomSummary};
 use matrix_sdk::ruma::events::direct::DirectEvent;
@@ -44,6 +45,9 @@ pub(super) struct RoomListObservation {
 
 pub(super) enum RoomListObservationCommand {
     Refresh,
+    /// Post-commit/membership wake: compare cheap per-room signatures and only
+    /// rebuild entries whose covered facts actually changed.
+    RefreshObserved,
     RefreshRoom {
         room_id: String,
     },
@@ -254,6 +258,8 @@ async fn project_live_entries_and_ack_if_reconciled(
     authoritative: &Arc<AtomicBool>,
     sliding_sync_diagnostics: &crate::SlidingSyncDiagnostics,
     timeline_residency: Option<&TimelineSubscriptionResidencyHandle>,
+    projection_state: &mut RoomListProjectionState,
+    invalidation: &RoomListProjectionInvalidation,
     traced: &mut RoomListTraceLedgers,
 ) {
     let entries_count = current.len();
@@ -297,6 +303,8 @@ async fn project_live_entries_and_ack_if_reconciled(
         authoritative,
         Some(direct_state),
         Some(sliding_sync_diagnostics),
+        projection_state,
+        invalidation,
         traced,
     )
     .await;
@@ -603,6 +611,455 @@ fn record_direct_event_stream_closed(state: &DirectClassificationState) {
     );
 }
 
+fn observe_all_entries(
+    entries: &eyeball_im::Vector<matrix_sdk_ui::room_list_service::RoomListItem>,
+    invalidation: &mut RoomListProjectionInvalidation,
+) {
+    for entry in entries {
+        invalidation
+            .observed_rooms
+            .insert(entry.room_id().to_string());
+    }
+}
+
+fn observe_entries_diffs(
+    diffs: &[eyeball_im::VectorDiff<matrix_sdk_ui::room_list_service::RoomListItem>],
+    invalidation: &mut RoomListProjectionInvalidation,
+) {
+    for diff in diffs {
+        match diff {
+            eyeball_im::VectorDiff::Append { values } => {
+                for value in values {
+                    invalidation
+                        .observed_rooms
+                        .insert(value.room_id().to_string());
+                }
+            }
+            eyeball_im::VectorDiff::Clear => invalidation.mark_full(),
+            eyeball_im::VectorDiff::PushFront { value }
+            | eyeball_im::VectorDiff::PushBack { value }
+            | eyeball_im::VectorDiff::Insert { value, .. }
+            | eyeball_im::VectorDiff::Set { value, .. } => {
+                invalidation
+                    .observed_rooms
+                    .insert(value.room_id().to_string());
+            }
+            eyeball_im::VectorDiff::PopFront
+            | eyeball_im::VectorDiff::PopBack
+            | eyeball_im::VectorDiff::Remove { .. }
+            | eyeball_im::VectorDiff::Truncate { .. } => {}
+            eyeball_im::VectorDiff::Reset { values } => {
+                invalidation.mark_full();
+                for value in values {
+                    invalidation
+                        .observed_rooms
+                        .insert(value.room_id().to_string());
+                }
+            }
+        }
+    }
+}
+
+fn raw_event_type<T>(raw: &matrix_sdk::ruma::serde::Raw<T>) -> Option<String> {
+    raw.get_field::<String>("type").ok().flatten()
+}
+
+fn raw_member_join_state_key<T>(raw: &matrix_sdk::ruma::serde::Raw<T>) -> Option<String> {
+    if raw_event_type(raw).as_deref() != Some("m.room.member") {
+        return None;
+    }
+    let state_key = raw.get_field::<String>("state_key").ok().flatten()?;
+    let content = raw
+        .get_field::<serde_json::Value>("content")
+        .ok()
+        .flatten()?;
+    (content
+        .get("membership")
+        .and_then(serde_json::Value::as_str)
+        == Some("join"))
+    .then_some(state_key)
+}
+
+fn invalidate_state_event(
+    room_id: &str,
+    event_type: Option<&str>,
+    state_key: Option<&str>,
+    invalidation: &mut RoomListProjectionInvalidation,
+) {
+    match event_type {
+        Some("m.room.member") => {
+            invalidation.invalidate_room(room_id, RoomListFact::Membership);
+            invalidation.invalidate_room(room_id, RoomListFact::Profiles);
+        }
+        Some("m.space.child") => {
+            invalidation.invalidate_room(room_id, RoomListFact::SpaceRelations);
+            // The state key is the child room id: its parent-Space list
+            // depends on this child event as much as the Space's list does.
+            if let Some(child_room_id) = state_key.filter(|key| !key.is_empty()) {
+                invalidation.invalidate_room(child_room_id, RoomListFact::SpaceRelations);
+            }
+        }
+        Some("m.space.parent") => {
+            invalidation.invalidate_room(room_id, RoomListFact::SpaceRelations);
+            // The state key is the parent Space id.
+            if let Some(parent_space_id) = state_key.filter(|key| !key.is_empty()) {
+                invalidation.invalidate_room(parent_space_id, RoomListFact::SpaceRelations);
+            }
+        }
+        Some("m.room.join_rules" | "m.room.history_visibility") => {
+            invalidation.invalidate_room(room_id, RoomListFact::Access);
+        }
+        Some("m.room.create") => {
+            invalidation.invalidate_room_all_facts(room_id);
+            // A room's create event decides allow-target kinds for every
+            // restricted room that references it.
+            invalidation.invalidate_global(RoomListFact::Access);
+            invalidation.invalidate_space_relation_root(room_id);
+        }
+        Some("m.room.power_levels") => {
+            invalidation.invalidate_room_all_facts(room_id);
+            // A Space's power levels decide whether a child's `m.space.parent`
+            // is accepted, so referencing rooms must re-resolve parent Spaces.
+            invalidation.invalidate_space_relation_root(room_id);
+        }
+        Some(
+            "m.room.name"
+            | "m.room.avatar"
+            | "m.room.topic"
+            | "m.room.canonical_alias"
+            | "m.room.encryption",
+        ) => {
+            // Covered by the cached cheap room signature; this combines an
+            // entries Set and the matching base update without repeated work.
+            invalidation.observed_rooms.insert(room_id.to_owned());
+        }
+        _ => invalidation.invalidate_room_all_facts(room_id),
+    }
+}
+
+fn invalidate_account_data_event(
+    room_id: &str,
+    event_type: Option<&str>,
+    invalidation: &mut RoomListProjectionInvalidation,
+) {
+    match event_type {
+        Some("m.fully_read" | "m.marked_unread" | "org.matrix.msc2867.marked_unread") => {
+            invalidation.invalidate_room(room_id, RoomListFact::Receipts);
+        }
+        Some("m.tag") => {
+            invalidation.invalidate_room(room_id, RoomListFact::Profiles);
+        }
+        Some("m.space_order" | "org.matrix.msc3230.space_order") => {
+            invalidation.invalidate_room(room_id, RoomListFact::SpaceOrder);
+        }
+        _ => invalidation.invalidate_room_all_facts(room_id),
+    }
+}
+
+fn invalidate_timeline_event(
+    room_id: &str,
+    event_type: Option<&str>,
+    invalidation: &mut RoomListProjectionInvalidation,
+) {
+    match event_type {
+        Some("m.receipt") => {
+            invalidation.invalidate_room(room_id, RoomListFact::Receipts);
+        }
+        Some(
+            "m.room.member"
+            | "m.space.child"
+            | "m.space.parent"
+            | "m.room.join_rules"
+            | "m.room.history_visibility"
+            | "m.room.create"
+            | "m.room.power_levels"
+            | "m.room.name"
+            | "m.room.avatar"
+            | "m.room.topic"
+            | "m.room.canonical_alias"
+            | "m.room.encryption",
+        ) => invalidate_state_event(room_id, event_type, None, invalidation),
+        _ => {
+            invalidation.invalidate_room(room_id, RoomListFact::LatestEvents);
+            invalidation.invalidate_room(room_id, RoomListFact::Receipts);
+        }
+    }
+}
+
+fn observe_room_updates(
+    updates: &matrix_sdk_base::sync::RoomUpdates,
+    invalidation: &mut RoomListProjectionInvalidation,
+) {
+    use matrix_sdk_base::sync::State;
+    for (room_id, update) in &updates.joined {
+        let room_id = room_id.as_str();
+        match &update.state {
+            State::Before(events) | State::After(events) => {
+                for event in events {
+                    let event_type = raw_event_type(event);
+                    let state_key = event.get_field::<String>("state_key").ok().flatten();
+                    invalidate_state_event(
+                        room_id,
+                        event_type.as_deref(),
+                        state_key.as_deref(),
+                        invalidation,
+                    );
+                }
+            }
+        }
+        for event in &update.timeline.events {
+            let event_type = event.raw().get_field::<String>("type").ok().flatten();
+            let state_key = event.raw().get_field::<String>("state_key").ok().flatten();
+            if let Some(state_key) = state_key {
+                // State events can arrive in the timeline (State::Before):
+                // treat them as state updates rather than message events.
+                invalidate_state_event(
+                    room_id,
+                    event_type.as_deref(),
+                    Some(state_key.as_str()),
+                    invalidation,
+                );
+            } else {
+                invalidate_timeline_event(room_id, event_type.as_deref(), invalidation);
+            }
+        }
+        for event in &update.account_data {
+            let event_type = raw_event_type(event);
+            invalidate_account_data_event(room_id, event_type.as_deref(), invalidation);
+        }
+        for event in &update.ephemeral {
+            let event_type = raw_event_type(event);
+            if event_type.as_deref() == Some("m.receipt") {
+                invalidation.invalidate_room(room_id, RoomListFact::Receipts);
+            }
+        }
+    }
+    for room_id in updates
+        .left
+        .keys()
+        .chain(updates.invited.keys())
+        .chain(updates.knocked.keys())
+    {
+        invalidation.invalidate_room_all_facts(room_id.as_str());
+        // A Space leaving or being invited changes which referencing rooms
+        // can resolve it as their parent.
+        invalidation.invalidate_space_relation_root(room_id.as_str());
+    }
+}
+
+struct PendingRoomUpdates {
+    update_count: u64,
+    lagged: bool,
+    projection_required: bool,
+    invite_update_observed: bool,
+    invite_membership_changed: bool,
+    updated_joined_room_ids: BTreeSet<String>,
+    pinned_event_room_ids: BTreeSet<String>,
+    membership_batches: Vec<Vec<RoomMembershipTransition>>,
+    invalidation: RoomListProjectionInvalidation,
+}
+
+impl PendingRoomUpdates {
+    fn new() -> Self {
+        Self {
+            update_count: 0,
+            lagged: false,
+            projection_required: false,
+            invite_update_observed: false,
+            invite_membership_changed: false,
+            updated_joined_room_ids: BTreeSet::new(),
+            pinned_event_room_ids: BTreeSet::new(),
+            membership_batches: Vec::new(),
+            invalidation: RoomListProjectionInvalidation::default(),
+        }
+    }
+
+    fn push(
+        &mut self,
+        session: &MatrixClientSession,
+        updates: &matrix_sdk_base::sync::RoomUpdates,
+    ) {
+        self.update_count = self.update_count.saturating_add(1);
+        self.membership_batches
+            .push(room_membership_transitions(updates));
+        self.projection_required |= room_updates_require_room_list_projection(updates);
+        self.invite_update_observed |= !updates.invited.is_empty() || !updates.left.is_empty();
+        self.invite_membership_changed |= room_updates_include_joined_state(updates);
+        self.updated_joined_room_ids
+            .extend(updates.joined.keys().map(ToString::to_string));
+        self.pinned_event_room_ids
+            .extend(crate::room::pins::pinned_event_room_ids(session, updates));
+        observe_room_updates(updates, &mut self.invalidation);
+        if let Some(own_user_id) = session.client().user_id() {
+            let own_user_id = own_user_id.to_string();
+            for (room_id, update) in &updates.joined {
+                let own_join = match &update.state {
+                    matrix_sdk_base::sync::State::Before(events)
+                    | matrix_sdk_base::sync::State::After(events) => events.iter().any(|event| {
+                        raw_member_join_state_key(event).as_deref() == Some(own_user_id.as_str())
+                    }),
+                } || update.timeline.events.iter().any(|event| {
+                    raw_member_join_state_key(event.raw()).as_deref() == Some(own_user_id.as_str())
+                });
+                if own_join
+                    && session
+                        .client()
+                        .get_room(room_id)
+                        .is_some_and(|room| room.is_space())
+                {
+                    self.invalidation
+                        .invalidate_space_relation_root(room_id.as_str());
+                }
+            }
+        }
+    }
+
+    fn mark_lagged(&mut self) {
+        self.lagged = true;
+        self.projection_required = true;
+        self.invalidation.mark_full();
+    }
+
+    async fn finish_side_effects(
+        self,
+        timeline_residency: Option<&TimelineSubscriptionResidencyHandle>,
+        generation: u64,
+        source: RoomListSource,
+        room_tx: &mpsc::Sender<RoomMessage>,
+    ) {
+        let _ = forward_membership_batches(timeline_residency, generation, self.membership_batches)
+            .await;
+        if self.invite_update_observed {
+            let _ = room_tx
+                .send(RoomMessage::RefreshMembershipProjection {
+                    source,
+                    room_generation: generation,
+                })
+                .await;
+        }
+        if self.lagged || !self.updated_joined_room_ids.is_empty() {
+            let _ = room_tx
+                .send(RoomMessage::MentionMembershipChanged {
+                    room_ids: (!self.lagged).then_some(self.updated_joined_room_ids),
+                })
+                .await;
+        }
+        if !self.pinned_event_room_ids.is_empty() {
+            let _ = room_tx
+                .send(RoomMessage::PinnedEventsChanged {
+                    room_ids: self.pinned_event_room_ids,
+                })
+                .await;
+        }
+    }
+}
+
+fn drain_pending_room_updates(
+    session: &MatrixClientSession,
+    room_updates_rx: &mut broadcast::Receiver<matrix_sdk_base::sync::RoomUpdates>,
+    room_updates_closed: &mut bool,
+) -> PendingRoomUpdates {
+    let mut batch = PendingRoomUpdates::new();
+    loop {
+        match room_updates_rx.try_recv() {
+            Ok(updates) => batch.push(session, &updates),
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                batch.mark_lagged();
+                record(
+                    DiagnosticEvent::new(
+                        DiagnosticLevel::Warn,
+                        "core.room",
+                        "live_observer_base_lagged",
+                    )
+                    .field(DiagnosticField::token("source", "base_room_updates"))
+                    .field(DiagnosticField::count(
+                        "drained_update_count",
+                        batch.update_count,
+                    )),
+                );
+            }
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+            Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
+                if !*room_updates_closed {
+                    *room_updates_closed = true;
+                    record(
+                        DiagnosticEvent::new(
+                            DiagnosticLevel::Warn,
+                            "core.room",
+                            "live_observer_auxiliary_closed",
+                        )
+                        .field(DiagnosticField::token("source", "base_room_updates"))
+                        .field(DiagnosticField::count(
+                            "drained_update_count",
+                            batch.update_count,
+                        )),
+                    );
+                }
+                break;
+            }
+        }
+    }
+    batch
+}
+
+async fn resolve_space_relation_roots(
+    session: &MatrixClientSession,
+    invalidation: &mut RoomListProjectionInvalidation,
+) {
+    let roots = std::mem::take(&mut invalidation.space_relation_roots);
+    if roots.is_empty() {
+        return;
+    }
+    use matrix_sdk::ruma::events::space::parent::SpaceParentEventContent;
+    let joined_rooms = session
+        .client()
+        .rooms()
+        .into_iter()
+        .filter(|room| room.state() == matrix_sdk::RoomState::Joined)
+        .collect::<Vec<_>>();
+    for root in roots {
+        invalidation.invalidate_room(&root, RoomListFact::SpaceRelations);
+        let root_is_non_space = joined_rooms
+            .iter()
+            .any(|room| room.room_id().as_str() == root && !room.is_space());
+        if root_is_non_space {
+            continue;
+        }
+        for room in &joined_rooms {
+            if room.room_id().as_str() == root {
+                continue;
+            }
+            let Ok(parent) = room
+                .get_state_event_static_for_key::<SpaceParentEventContent, _>(root.as_str())
+                .await
+            else {
+                continue;
+            };
+            if parent.is_some() {
+                invalidation.invalidate_room(room.room_id().as_str(), RoomListFact::SpaceRelations);
+            }
+        }
+    }
+}
+
+async fn merge_and_drain_pending_invalidation(
+    session: &MatrixClientSession,
+    pending: &mut RoomListProjectionInvalidation,
+    extra: &RoomListProjectionInvalidation,
+) -> RoomListProjectionInvalidation {
+    pending.merge(extra);
+    drain_pending_invalidation(session, pending).await
+}
+
+async fn drain_pending_invalidation(
+    session: &MatrixClientSession,
+    pending: &mut RoomListProjectionInvalidation,
+) -> RoomListProjectionInvalidation {
+    let mut merged = std::mem::take(pending);
+    resolve_space_relation_roots(session, &mut merged).await;
+    merged
+}
+
 /// SyncService-path observation loop (Async rule 1: relay the SDK's
 /// observable streams). Subscribes to the live `RoomListService`'s
 /// `all_rooms()` entries stream (`entries_with_dynamic_adapters` with the
@@ -821,6 +1278,11 @@ async fn run_live_room_list_observation_with_sources(
     // #1915: session-owned trace dedup. This task is created per session start
     // and dropped on restart, so its ledgers die with the session they describe.
     let mut traced = RoomListTraceLedgers::default();
+    let mut projection_state = RoomListProjectionState::new();
+    // Invalidation hints that arrive on a wake which does not itself project
+    // (for example account-data/timeline base updates without state changes)
+    // are kept here and drained into the next projection.
+    let mut pending_invalidation = RoomListProjectionInvalidation::default();
 
     loop {
         tokio::select! {
@@ -853,8 +1315,14 @@ async fn run_live_room_list_observation_with_sources(
                 let observed_snapshot: eyeball_im::Vector<
                     matrix_sdk_ui::room_list_service::RoomListItem,
                 >;
+                let mut invalidation = RoomListProjectionInvalidation::default();
                 match command {
-                    RoomListObservationCommand::Refresh => {
+                    command @ (RoomListObservationCommand::Refresh
+                    | RoomListObservationCommand::RefreshObserved) => {
+                        let observe_only = matches!(
+                            &command,
+                            RoomListObservationCommand::RefreshObserved
+                        );
                         let snapshot = all_rooms.current_entries_snapshot();
                         let invited_entries = snapshot
                             .entries()
@@ -888,8 +1356,15 @@ async fn run_live_room_list_observation_with_sources(
                             reconciliation.report_range_fully_loaded(range_fully_loaded);
                         }
                         observed_snapshot = snapshot.into_entries();
+                        if observe_only {
+                            observe_all_entries(&observed_snapshot, &mut invalidation);
+                        } else {
+                            invalidation.mark_full();
+                        }
                     }
                     RoomListObservationCommand::HydrateSpaceMembers { space_id } => {
+                        invalidation.invalidate_room(&space_id, RoomListFact::Membership);
+                        invalidation.invalidate_room(&space_id, RoomListFact::SpaceRelations);
                         let mut attempted = false;
                         let mut succeeded = false;
                         let mut complete = false;
@@ -931,6 +1406,7 @@ async fn run_live_room_list_observation_with_sources(
                         observed_snapshot = snapshot.into_entries();
                     }
                     RoomListObservationCommand::RefreshRoom { room_id } => {
+                        invalidation.invalidate_room_all_facts(&room_id);
                         let requested_room_id =
                             matrix_sdk::ruma::OwnedRoomId::try_from(room_id.as_str()).ok();
                         if let Some(room_id) = requested_room_id.as_ref() {
@@ -1010,6 +1486,7 @@ async fn run_live_room_list_observation_with_sources(
                         reconciliation.report_maximum(maximum_number_of_rooms);
                         reconciliation.report_range_fully_loaded(true);
                         observed_snapshot = snapshot.into_entries();
+                        observe_all_entries(&observed_snapshot, &mut invalidation);
                         reconciliation.begin(
                             backend_generation,
                             snapshot_sequence
@@ -1019,6 +1496,21 @@ async fn run_live_room_list_observation_with_sources(
                         );
                     }
                 }
+                // Drain queued base room updates before projecting, matching
+                // entries.next(): a command-only wake must not strand a ready
+                // m.fully_read/order invalidation in pending_invalidation.
+                let drained_updates = drain_pending_room_updates(
+                    &session,
+                    &mut room_updates_rx,
+                    &mut room_updates_closed,
+                );
+                invalidation.merge(&drained_updates.invalidation);
+                let invalidation = merge_and_drain_pending_invalidation(
+                    &session,
+                    &mut pending_invalidation,
+                    &invalidation,
+                )
+                .await;
                 project_live_entries_and_ack_if_reconciled(
                     &mut reconciliation,
                     &session,
@@ -1034,8 +1526,18 @@ async fn run_live_room_list_observation_with_sources(
                     &authoritative,
                     &sliding_sync_diagnostics,
                     timeline_residency.as_ref(),
+                    &mut projection_state,
+                    &invalidation,
                     &mut traced,
                 ).await;
+                drained_updates
+                    .finish_side_effects(
+                        timeline_residency.as_ref(),
+                        generation,
+                        source,
+                        &room_tx,
+                    )
+                    .await;
             }
             next_loading_state = loading_state.next() => {
                 let Some(next_loading_state) = next_loading_state else {
@@ -1057,6 +1559,14 @@ async fn run_live_room_list_observation_with_sources(
                     }
                     if reconciliation.has_pending_reconciliation() {
                         let observed = all_rooms.current_entries_snapshot().into_entries();
+                        let mut invalidation = RoomListProjectionInvalidation::default();
+                        observe_all_entries(&observed, &mut invalidation);
+                        let invalidation = merge_and_drain_pending_invalidation(
+                            &session,
+                            &mut pending_invalidation,
+                            &invalidation,
+                        )
+                        .await;
                         project_live_entries_and_ack_if_reconciled(
                             &mut reconciliation,
                             &session,
@@ -1072,6 +1582,8 @@ async fn run_live_room_list_observation_with_sources(
                             &authoritative,
                             &sliding_sync_diagnostics,
                             timeline_residency.as_ref(),
+                            &mut projection_state,
+                            &invalidation,
                             &mut traced,
                         ).await;
                     }
@@ -1087,10 +1599,26 @@ async fn run_live_room_list_observation_with_sources(
                     );
                     break;
                 },
-                Some(_diffs) => {
+                Some(diffs) => {
                     rls_wake_count = rls_wake_count.saturating_add(1);
                     entries_observed = true;
                     let observed = all_rooms.current_entries_snapshot().into_entries();
+                    let mut invalidation = RoomListProjectionInvalidation::default();
+                    observe_entries_diffs(&diffs, &mut invalidation);
+                    // Combine base room updates already queued for the same
+                    // committed change so the room is projected once.
+                    let drained_updates = drain_pending_room_updates(
+                        &session,
+                        &mut room_updates_rx,
+                        &mut room_updates_closed,
+                    );
+                    invalidation.merge(&drained_updates.invalidation);
+                    let invalidation = merge_and_drain_pending_invalidation(
+                        &session,
+                        &mut pending_invalidation,
+                        &invalidation,
+                    )
+                    .await;
                     if rls_wake_count.is_power_of_two() {
                         record(
                             DiagnosticEvent::new(
@@ -1118,6 +1646,8 @@ async fn run_live_room_list_observation_with_sources(
                         &authoritative,
                         &sliding_sync_diagnostics,
                         timeline_residency.as_ref(),
+                        &mut projection_state,
+                        &invalidation,
                         &mut traced,
                     ).await;
                     #[cfg(test)]
@@ -1128,51 +1658,30 @@ async fn run_live_room_list_observation_with_sources(
                             entries_len: observed.len(),
                         },
                     );
+                    drained_updates
+                        .finish_side_effects(
+                            timeline_residency.as_ref(),
+                            generation,
+                            source,
+                            &room_tx,
+                        )
+                        .await;
                 }
             },
             room_update = room_updates_rx.recv(), if !room_updates_closed => {
-                let mut update_count = 0_u64;
-                let mut lagged = false;
-                let mut updated_joined_room_ids = BTreeSet::new();
-                let mut projection_required = false;
-                let mut invite_update_observed = false;
-                let mut invite_membership_changed = false;
-                let mut pinned_event_room_ids = BTreeSet::new();
-                let mut membership_batches = Vec::new();
+                let mut batch = PendingRoomUpdates::new();
                 match room_update {
-                    Ok(updates) => {
-                        update_count = 1;
-                        membership_batches.push(room_membership_transitions(&updates));
-                        projection_required = room_updates_require_room_list_projection(&updates);
-                        invite_update_observed =
-                            !updates.invited.is_empty() || !updates.left.is_empty();
-                        invite_membership_changed = room_updates_include_joined_state(&updates);
-                        updated_joined_room_ids.extend(
-                            updates.joined.keys().map(ToString::to_string),
-                        );
-                        pinned_event_room_ids.extend(crate::room::pins::pinned_event_room_ids(&session, &updates));
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => lagged = true,
+                    Ok(updates) => batch.push(&session, &updates),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => batch.mark_lagged(),
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                         room_updates_closed = true;
                     }
                 }
                 loop {
                     match room_updates_rx.try_recv() {
-                        Ok(updates) => {
-                            update_count = update_count.saturating_add(1);
-                            membership_batches.push(room_membership_transitions(&updates));
-                            projection_required |= room_updates_require_room_list_projection(&updates);
-                            invite_update_observed |=
-                                !updates.invited.is_empty() || !updates.left.is_empty();
-                            invite_membership_changed |= room_updates_include_joined_state(&updates);
-                            updated_joined_room_ids.extend(
-                                updates.joined.keys().map(ToString::to_string),
-                            );
-                            pinned_event_room_ids.extend(crate::room::pins::pinned_event_room_ids(&session, &updates));
-                        }
+                        Ok(updates) => batch.push(&session, &updates),
                         Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
-                            lagged = true;
+                            batch.mark_lagged()
                         }
                         Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
                         Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
@@ -1182,7 +1691,6 @@ async fn run_live_room_list_observation_with_sources(
                     }
                 }
 
-                projection_required |= lagged;
                 if room_updates_closed {
                     record(
                         DiagnosticEvent::new(
@@ -1206,23 +1714,26 @@ async fn run_live_room_list_observation_with_sources(
                         )
                         .field(DiagnosticField::token("source", "base_room_updates"))
                         .field(DiagnosticField::count("wake_count", base_wake_count))
-                        .field(DiagnosticField::count("drained_update_count", update_count))
-                        .field(DiagnosticField::boolean("lagged", lagged))
+                        .field(DiagnosticField::count(
+                            "drained_update_count",
+                            batch.update_count,
+                        ))
+                        .field(DiagnosticField::boolean("lagged", batch.lagged))
                         .field(DiagnosticField::boolean(
                             "invite_update_observed",
-                            invite_update_observed,
+                            batch.invite_update_observed,
                         ))
                         .field(DiagnosticField::boolean(
                             "invite_membership_changed",
-                            invite_membership_changed,
+                            batch.invite_membership_changed,
                         ))
                         .field(DiagnosticField::boolean(
                             "projection_required",
-                            projection_required,
+                            batch.projection_required,
                         )),
                     );
                 }
-                if lagged {
+                if batch.lagged {
                     record(
                         DiagnosticEvent::new(
                             DiagnosticLevel::Warn,
@@ -1231,14 +1742,23 @@ async fn run_live_room_list_observation_with_sources(
                         )
                         .field(DiagnosticField::count("rls_wake_count", rls_wake_count))
                         .field(DiagnosticField::count("base_wake_count", base_wake_count))
-                        .field(DiagnosticField::count("drained_update_count", update_count))
+                        .field(DiagnosticField::count(
+                            "drained_update_count",
+                            batch.update_count,
+                        ))
                         .field(DiagnosticField::boolean(
                             "projection_required",
-                            projection_required,
+                            batch.projection_required,
                         )),
                     );
                 }
-                if projection_required {
+                pending_invalidation.merge(&batch.invalidation);
+                if batch.projection_required {
+                    let invalidation = drain_pending_invalidation(
+                        &session,
+                        &mut pending_invalidation,
+                    )
+                    .await;
                     let observed = all_rooms.current_entries_snapshot().into_entries();
                     project_live_entries_and_ack_if_reconciled(
                         &mut reconciliation,
@@ -1255,38 +1775,20 @@ async fn run_live_room_list_observation_with_sources(
                         &authoritative,
                         &sliding_sync_diagnostics,
                         timeline_residency.as_ref(),
+                        &mut projection_state,
+                        &invalidation,
                         &mut traced,
                     )
                     .await;
                 }
-                let _ = forward_membership_batches(
-                    timeline_residency.as_ref(),
-                    generation,
-                    membership_batches,
-                )
-                .await;
-                if invite_update_observed {
-                    let _ = room_tx
-                        .send(RoomMessage::RefreshMembershipProjection {
-                            source,
-                            room_generation: generation,
-                        })
-                        .await;
-                }
-                if lagged || !updated_joined_room_ids.is_empty() {
-                    let _ = room_tx
-                        .send(RoomMessage::MentionMembershipChanged {
-                            room_ids: (!lagged).then_some(updated_joined_room_ids),
-                        })
-                        .await;
-                }
-                if !pinned_event_room_ids.is_empty() {
-                    let _ = room_tx
-                        .send(RoomMessage::PinnedEventsChanged {
-                            room_ids: pinned_event_room_ids,
-                        })
-                        .await;
-                }
+                batch
+                    .finish_side_effects(
+                        timeline_residency.as_ref(),
+                        generation,
+                        source,
+                        &room_tx,
+                    )
+                    .await;
             }
             next_rules = push_rules_events.next(), if !push_rules_closed => {
                 if next_rules.is_none() { push_rules_closed = true; }
@@ -1294,11 +1796,19 @@ async fn run_live_room_list_observation_with_sources(
                     if action_tx.send(vec![AppAction::RoomNotificationPolicySynced { generation }]).await.is_err() { break; }
 
                     let observed = all_rooms.current_entries_snapshot().into_entries();
+                    let mut invalidation = RoomListProjectionInvalidation::default();
+                    invalidation.invalidate_global(RoomListFact::NotificationRules);
+                    let invalidation = merge_and_drain_pending_invalidation(
+                        &session,
+                        &mut pending_invalidation,
+                        &invalidation,
+                    )
+                    .await;
                     project_live_entries_and_ack_if_reconciled(
                         &mut reconciliation, &session, &observed, &direct_state,
                         &known_room_ids, &known_dm_rooms, &room_tx, &action_tx, &event_tx,
                         generation, source, &authoritative, &sliding_sync_diagnostics,
-                        timeline_residency.as_ref(),
+                        timeline_residency.as_ref(), &mut projection_state, &invalidation,
                         &mut traced,
                     ).await;
                 }
@@ -1331,38 +1841,56 @@ async fn run_live_room_list_observation_with_sources(
                                 applied_update_count: direct_state.applied_update_count(),
                             },
                         );
-                        if changed && entries_observed {
-                            let observed = all_rooms.current_entries_snapshot().into_entries();
-                            project_live_entries_and_ack_if_reconciled(
-                                &mut reconciliation,
-                                &session,
-                                &observed,
-                                &direct_state,
-                                &known_room_ids,
-                                &known_dm_rooms,
-                                &room_tx,
-                                &action_tx,
-                                &event_tx,
-                                generation,
-                                source,
-                                &authoritative,
-                                &sliding_sync_diagnostics,
-                                timeline_residency.as_ref(),
-                                &mut traced,
-                            )
-                            .await;
-                            #[cfg(test)]
-                            emit_live_observer_test_event(
-                                &test_event_tx,
-                                LiveObserverTestEvent::DirectClassificationProjected {
-                                    event_wake_count: direct_state.event_wake_count(),
-                                    applied_update_count: direct_state.applied_update_count(),
-                                    projected_dm_count: projected_direct_room_count(
-                                        &observed,
-                                        &direct_state,
-                                    ),
-                                },
-                            );
+                        if changed {
+                            if entries_observed {
+                                let observed =
+                                    all_rooms.current_entries_snapshot().into_entries();
+                                let mut invalidation = RoomListProjectionInvalidation::default();
+                                invalidation.invalidate_global(RoomListFact::DirectTargets);
+                                let invalidation = merge_and_drain_pending_invalidation(
+                                    &session,
+                                    &mut pending_invalidation,
+                                    &invalidation,
+                                )
+                                .await;
+                                project_live_entries_and_ack_if_reconciled(
+                                    &mut reconciliation,
+                                    &session,
+                                    &observed,
+                                    &direct_state,
+                                    &known_room_ids,
+                                    &known_dm_rooms,
+                                    &room_tx,
+                                    &action_tx,
+                                    &event_tx,
+                                    generation,
+                                    source,
+                                    &authoritative,
+                                    &sliding_sync_diagnostics,
+                                    timeline_residency.as_ref(),
+                                    &mut projection_state,
+                                    &invalidation,
+                                    &mut traced,
+                                )
+                                .await;
+                                #[cfg(test)]
+                                emit_live_observer_test_event(
+                                    &test_event_tx,
+                                    LiveObserverTestEvent::DirectClassificationProjected {
+                                        event_wake_count: direct_state.event_wake_count(),
+                                        applied_update_count: direct_state.applied_update_count(),
+                                        projected_dm_count: projected_direct_room_count(
+                                            &observed,
+                                            &direct_state,
+                                        ),
+                                    },
+                                );
+                            } else {
+                                // The first entries projection may not have happened yet;
+                                // keep the direct-target invalidation for it.
+                                pending_invalidation
+                                    .invalidate_global(RoomListFact::DirectTargets);
+                            }
                         }
                     }
                     None => {
@@ -1454,9 +1982,20 @@ fn room_membership_transitions(
 }
 
 fn room_updates_include_joined_state(updates: &matrix_sdk_base::sync::RoomUpdates) -> bool {
-    updates.joined.values().any(|update| match &update.state {
-        matrix_sdk_base::sync::State::Before(events)
-        | matrix_sdk_base::sync::State::After(events) => !events.is_empty(),
+    updates.joined.values().any(|update| {
+        let state_nonempty = match &update.state {
+            matrix_sdk_base::sync::State::Before(events)
+            | matrix_sdk_base::sync::State::After(events) => !events.is_empty(),
+        };
+        state_nonempty
+            || update.timeline.events.iter().any(|event| {
+                event
+                    .raw()
+                    .get_field::<String>("state_key")
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
     })
 }
 
@@ -1545,6 +2084,8 @@ async fn normalize_and_project_entries(
     authoritative: &Arc<AtomicBool>,
     direct_state: Option<&DirectClassificationState>,
     sliding_sync_diagnostics: Option<&crate::SlidingSyncDiagnostics>,
+    projection_state: &mut RoomListProjectionState,
+    invalidation: &RoomListProjectionInvalidation,
     traced: &mut RoomListTraceLedgers,
 ) -> bool {
     // Collect before the await: mapping lazily across the await trips a
@@ -1568,59 +2109,32 @@ async fn normalize_and_project_entries(
     }
     let joined_count = joined_rooms.len();
     let invited_count = invited_rooms.len();
+    let mut result = Box::pin(projection_state.project(
+        joined_rooms,
+        invited_rooms,
+        direct_targets_by_room,
+        invalidation,
+        &mut traced.sdk,
+    ))
+    .await;
+    let snapshot = &mut result.snapshot;
     // #1166: each joined room's own access condition. Collected from the SDK
     // rooms, then restricted to the rooms the completed snapshot actually
     // projects, so an action never describes a room normalization dropped.
-    let mut joined_access = std::collections::BTreeMap::new();
-    for room in &joined_rooms {
-        let facts = Box::pin(koushi_sdk::matrix_room_access_facts(room)).await;
-        joined_access.insert(
-            room.room_id().to_string(),
-            koushi_state::RoomAccessObservation {
-                access: koushi_state::RoomAccessCondition {
-                    join_rule: facts
-                        .join_rule
-                        .map(super::management::room_join_rule_from_sdk),
-                    restricted: facts
-                        .restricted
-                        .map(super::management::restricted_conditions_from_sdk),
-                    allow_targets: facts
-                        .allow_targets
-                        .into_iter()
-                        .map(|target| koushi_state::RoomAllowTarget {
-                            kind: super::management::allow_target_kind_from_sdk(target.kind),
-                            room_id: target.room_id,
-                        })
-                        .collect(),
-                },
-                history_visibility: super::management::room_history_visibility_from_sdk(
-                    facts.history_visibility,
-                ),
-            },
-        );
-    }
-    let mut snapshot = Box::pin(
-        koushi_sdk::room_list_snapshot_from_sdk_rooms_with_direct_targets(
-            joined_rooms,
-            direct_targets_by_room,
-            &mut traced.sdk,
-        ),
-    )
-    .await;
-    // Spaces carry their own condition on the rail, so their facts are projected
-    // alongside the joined rooms (#1166); anything the snapshot dropped is not.
     let room_access = snapshot
         .rooms
         .iter()
         .map(|room| room.room_id.as_str())
         .chain(snapshot.spaces.iter().map(|space| space.space_id.as_str()))
         .filter_map(|room_id| {
-            joined_access
-                .get(room_id)
-                .map(|condition| (room_id.to_owned(), condition.clone()))
+            result.access_facts.get(room_id).cloned().map(|facts| {
+                (
+                    room_id.to_owned(),
+                    room_access_observation_from_facts(facts),
+                )
+            })
         })
         .collect::<std::collections::BTreeMap<_, _>>();
-    snapshot.invites = Box::pin(koushi_sdk::matrix_invite_previews_from_rooms(invited_rooms)).await;
     if let (Some(direct_state), Some(diagnostics)) = (direct_state, sliding_sync_diagnostics) {
         let projected_dms = snapshot.rooms.iter().filter(|room| room.is_dm).count();
         let explicit_dms = direct_state.authoritative_targets().map_or(0, |targets| {
@@ -1699,10 +2213,10 @@ async fn normalize_and_project_entries(
     // trigger the server write that repairs a missing `m.space.child`. Only an
     // authoritative snapshot may relay links.
     if authoritative.load(Ordering::Acquire) {
-        Box::pin(relay_missing_space_child_links(&snapshot, room_tx)).await;
+        Box::pin(relay_missing_space_child_links(snapshot, room_tx)).await;
     }
     Box::pin(project_room_list_snapshot(
-        &snapshot,
+        snapshot,
         known_room_ids,
         known_dm_rooms,
         action_tx,
@@ -1714,6 +2228,32 @@ async fn normalize_and_project_entries(
         traced,
     ))
     .await
+}
+
+fn room_access_observation_from_facts(
+    facts: MatrixRoomAccessFacts,
+) -> koushi_state::RoomAccessObservation {
+    koushi_state::RoomAccessObservation {
+        access: koushi_state::RoomAccessCondition {
+            join_rule: facts
+                .join_rule
+                .map(super::management::room_join_rule_from_sdk),
+            restricted: facts
+                .restricted
+                .map(super::management::restricted_conditions_from_sdk),
+            allow_targets: facts
+                .allow_targets
+                .into_iter()
+                .map(|target| koushi_state::RoomAllowTarget {
+                    kind: super::management::allow_target_kind_from_sdk(target.kind),
+                    room_id: target.room_id,
+                })
+                .collect(),
+        },
+        history_visibility: super::management::room_history_visibility_from_sdk(
+            facts.history_visibility,
+        ),
+    }
 }
 
 async fn relay_missing_space_child_links(
@@ -1914,6 +2454,12 @@ impl RoomActor {
         self.refresh_room_list_with_command(RoomListObservationCommand::Refresh);
     }
 
+    /// Post-commit/membership refresh: compare cheap per-room signatures
+    /// instead of rebuilding every cached room.
+    pub(super) fn refresh_room_list_observed(&self) {
+        self.refresh_room_list_with_command(RoomListObservationCommand::RefreshObserved);
+    }
+
     /// Seed the same live service with a room returned by a successful local
     /// operation, then use its normal snapshot projection. This is needed for
     /// newly-created DMs whose list position is not present until a later
@@ -1927,11 +2473,13 @@ impl RoomActor {
     fn refresh_room_list_with_command(&self, command: RoomListObservationCommand) {
         if let Some(observation) = &self.observation {
             let retry_room_id = match &command {
-                RoomListObservationCommand::Refresh => None,
+                RoomListObservationCommand::Refresh
+                | RoomListObservationCommand::RefreshObserved => None,
                 RoomListObservationCommand::RefreshRoom { room_id } => Some(room_id.clone()),
                 RoomListObservationCommand::HydrateSpaceMembers { .. }
                 | RoomListObservationCommand::Reconcile { .. } => return,
             };
+            let observe_only = matches!(command, RoomListObservationCommand::RefreshObserved);
             let command_tx = observation.command_tx.clone();
             let _ = command_tx.try_send(command);
             // A successful local mutation can update the SDK room store just
@@ -1951,6 +2499,7 @@ impl RoomActor {
                         Some(room_id) => RoomListObservationCommand::RefreshRoom {
                             room_id: room_id.to_owned(),
                         },
+                        None if observe_only => RoomListObservationCommand::RefreshObserved,
                         None => RoomListObservationCommand::Refresh,
                     };
                     if command_tx.send(retry_command).await.is_err() {
@@ -1962,5 +2511,7 @@ impl RoomActor {
     }
 }
 
+#[cfg(test)]
+mod projection_cache_tests;
 #[cfg(test)]
 mod tests;

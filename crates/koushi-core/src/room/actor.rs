@@ -818,7 +818,7 @@ impl RoomActor {
                         // must not spawn retry work for every response.
                         let _ = observation
                             .command_tx
-                            .try_send(RoomListObservationCommand::Refresh);
+                            .try_send(RoomListObservationCommand::RefreshObserved);
                     }
                 }
                 RoomMessage::RefreshMembershipProjection {
@@ -829,10 +829,10 @@ impl RoomActor {
                         && self.room_list_generation == room_generation
                     {
                         // Membership updates are sparse and can precede the
-                        // SDK room-store publication. Use the existing
-                        // bounded refresh path so the single live service is
-                        // re-read after that publication window closes.
-                        self.refresh_room_list();
+                        // SDK room-store publication. Use the bounded observed
+                        // refresh path so only entries whose covered facts
+                        // changed are rebuilt after that publication window closes.
+                        self.refresh_room_list_observed();
                     }
                 }
                 RoomMessage::StopSyncObservation {

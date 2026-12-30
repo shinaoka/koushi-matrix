@@ -905,6 +905,8 @@ async fn normalize_and_project_entries_uses_cached_direct_map_before_timeline_up
         &Arc::new(AtomicBool::new(false)),
         None,
         None,
+        &mut koushi_sdk::RoomListProjectionState::new(),
+        &koushi_sdk::RoomListProjectionInvalidation::default(),
         &mut super::RoomListTraceLedgers::default(),
     )
     .await;
@@ -1002,6 +1004,8 @@ async fn live_projection_does_not_import_base_client_only_invites() {
         &Arc::new(AtomicBool::new(true)),
         None,
         None,
+        &mut koushi_sdk::RoomListProjectionState::new(),
+        &koushi_sdk::RoomListProjectionInvalidation::default(),
         &mut super::RoomListTraceLedgers::default(),
     )
     .await;
@@ -1863,4 +1867,253 @@ async fn edit_only_sync_republishes_the_pinned_row() {
     action_drain.abort();
     assert!(handle.send(RoomMessage::Shutdown).await);
     let _ = tokio::time::timeout(Duration::from_secs(5), handle.join()).await;
+}
+
+#[tokio::test]
+async fn non_projection_base_update_keeps_pending_invalidation_for_next_projection() {
+    use matrix_sdk::{
+        ruma::{
+            events::{AnyRoomAccountDataEvent, tag::Tags},
+            room_id,
+            serde::Raw,
+            user_id,
+        },
+        test_utils::mocks::MatrixMockServer,
+    };
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!pending-tag:example.invalid");
+    let mut first_tag = matrix_sdk::ruma::events::tag::TagInfo::new();
+    first_tag.order = Some(0.1);
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_account_data(EventFactory::new().tag(Tags::from([(
+                    matrix_sdk::ruma::events::tag::TagName::Favorite,
+                    first_tag,
+                )])))
+                .add_state_event(
+                    EventFactory::new()
+                        .room(room_id)
+                        .sender(user_id!("@sender:example.invalid").to_owned())
+                        .room_name("Pending tag")
+                        .into_raw_sync_state(),
+                ),
+        )
+        .await;
+    let (updates_tx, updates_rx) = broadcast::channel(16);
+    let (entries_start_tx, entries_start_rx) = mpsc::channel(1);
+    let mut harness = spawn_live_observer_test_harness(
+        client.clone(),
+        server.uri(),
+        2,
+        updates_rx,
+        LiveDirectEventTestSource::SdkAndInjected,
+        Some(entries_start_rx),
+    )
+    .await;
+    harness
+        .command_tx
+        .send(RoomListObservationCommand::Refresh)
+        .await
+        .expect("initial refresh command");
+    let _ = harness.next_actions("initial projection").await;
+
+    let mut second_tag = matrix_sdk::ruma::events::tag::TagInfo::new();
+    second_tag.order = Some(0.2);
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_account_data(EventFactory::new().tag(Tags::from(
+                [(matrix_sdk::ruma::events::tag::TagName::Favorite, second_tag)],
+            ))),
+        )
+        .await;
+    let account_data: Raw<AnyRoomAccountDataEvent> = serde_json::from_value(serde_json::json!({
+        "type": "m.tag",
+        "content": {"tags": {"m.favourite": {"order": 0.2}}}
+    }))
+    .unwrap();
+    let mut updates = matrix_sdk_base::sync::RoomUpdates::default();
+    let update = matrix_sdk_base::sync::JoinedRoomUpdate {
+        account_data: vec![account_data],
+        ..Default::default()
+    };
+    updates.joined.insert(room_id.to_owned(), update);
+    updates_tx.send(updates).expect("room update wake");
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), harness.action_rx.recv())
+            .await
+            .is_err(),
+        "a non-state base update must not project by itself"
+    );
+
+    harness
+        .command_tx
+        .send(RoomListObservationCommand::RefreshObserved)
+        .await
+        .expect("observed refresh command");
+    let projected = harness
+        .next_actions("observed refresh with pending tag")
+        .await;
+    let rooms = projected
+        .iter()
+        .find_map(|action| match action {
+            AppAction::RoomListSnapshotProvisional { rooms, .. }
+            | AppAction::RoomListSnapshotAuthoritative { rooms, .. } => Some(rooms),
+            _ => None,
+        })
+        .expect("room list snapshot action");
+    let order = rooms
+        .iter()
+        .find(|room| room.room_id == room_id.as_str())
+        .and_then(|room| room.tags.favourite.as_ref())
+        .and_then(|tag| tag.order.as_deref());
+    assert_eq!(order, Some("0.2"));
+    drop(entries_start_tx);
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn refresh_observed_drains_ready_m_fully_read_before_projecting() {
+    use matrix_sdk::{
+        deserialized_responses::TimelineEvent,
+        latest_events::LatestEventValue,
+        ruma::{
+            OwnedEventId,
+            events::{AnyRoomAccountDataEvent, AnySyncTimelineEvent},
+            room_id,
+            serde::Raw,
+            user_id,
+        },
+        test_utils::mocks::MatrixMockServer,
+    };
+    use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!pending-fully-read:example.invalid");
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_state_event(
+                EventFactory::new()
+                    .room(room_id)
+                    .sender(user_id!("@sender:example.invalid").to_owned())
+                    .room_name("Pending read")
+                    .into_raw_sync_state(),
+            ),
+        )
+        .await;
+    let (updates_tx, updates_rx) = broadcast::channel(16);
+    let (entries_start_tx, entries_start_rx) = mpsc::channel(1);
+    let mut harness = spawn_live_observer_test_harness(
+        client.clone(),
+        server.uri(),
+        2,
+        updates_rx,
+        LiveDirectEventTestSource::SdkAndInjected,
+        Some(entries_start_rx),
+    )
+    .await;
+    harness
+        .command_tx
+        .send(RoomListObservationCommand::Refresh)
+        .await
+        .expect("initial refresh command");
+    let _ = harness.next_actions("initial projection").await;
+    let room = client.get_room(room_id).expect("room");
+    let snapshot_unread = |actions: &[AppAction]| {
+        actions
+            .iter()
+            .find_map(|action| match action {
+                AppAction::RoomListSnapshotProvisional { rooms, .. }
+                | AppAction::RoomListSnapshotAuthoritative { rooms, .. } => rooms
+                    .iter()
+                    .find(|room| room.room_id == room_id.as_str())
+                    .map(|room| room.unread_count),
+                _ => None,
+            })
+            .expect("room summary")
+    };
+
+    // Repeat enough times that the select's ready-branch choice cannot hide a
+    // missing drain by always picking the base-update branch first.
+    for index in 0..16_u64 {
+        let event_id = format!("$read-{index}:example.invalid");
+        let raw: Raw<AnySyncTimelineEvent> = serde_json::from_value(serde_json::json!({
+            "type": "m.room.message",
+            "event_id": event_id,
+            "sender": "@sender:example.invalid",
+            "origin_server_ts": 10 + index,
+            "content": {"msgtype": "m.text", "body": "latest"}
+        }))
+        .unwrap();
+        room.update_room_info(|mut info| {
+            info.set_latest_event(LatestEventValue::Remote(TimelineEvent::from_plaintext(
+                raw.clone(),
+            )));
+            info.set_read_receipts(matrix_sdk_base::read_receipts::ReadReceipts {
+                num_unread: 5,
+                num_notifications: 5,
+                ..Default::default()
+            });
+            (
+                info,
+                matrix_sdk_base::RoomInfoNotableUpdateReasons::LATEST_EVENT
+                    | matrix_sdk_base::RoomInfoNotableUpdateReasons::READ_RECEIPT,
+            )
+        })
+        .await;
+        harness
+            .command_tx
+            .send(RoomListObservationCommand::Refresh)
+            .await
+            .expect("baseline refresh command");
+        let baseline = harness.next_actions("baseline unread projection").await;
+        assert_eq!(snapshot_unread(&baseline), 5, "iteration {index}");
+
+        let owned_event_id = OwnedEventId::try_from(event_id.as_str()).expect("event id");
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id)
+                    .add_account_data(EventFactory::new().fully_read(owned_event_id)),
+            )
+            .await;
+        let account_data: Raw<AnyRoomAccountDataEvent> =
+            serde_json::from_value(serde_json::json!({
+                "type": "m.fully_read",
+                "content": {"event_id": event_id}
+            }))
+            .unwrap();
+        let mut updates = matrix_sdk_base::sync::RoomUpdates::default();
+        updates.joined.insert(
+            room_id.to_owned(),
+            matrix_sdk_base::sync::JoinedRoomUpdate {
+                account_data: vec![account_data],
+                ..Default::default()
+            },
+        );
+        updates_tx.send(updates).expect("room update wake");
+        harness
+            .command_tx
+            .send(RoomListObservationCommand::RefreshObserved)
+            .await
+            .expect("observed refresh command");
+        let projected = harness
+            .next_actions("observed refresh with pending fully_read")
+            .await;
+        assert_eq!(
+            snapshot_unread(&projected),
+            0,
+            "iteration {index}: RefreshObserved must drain the ready m.fully_read update before projecting"
+        );
+    }
+    drop(entries_start_tx);
+    harness.stop().await;
 }
