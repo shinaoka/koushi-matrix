@@ -281,7 +281,7 @@ pub(crate) fn classify_room_error(error: &MatrixRoomOperationError) -> RoomFailu
     }
 }
 
-fn room_failure_token(kind: RoomFailureKind) -> &'static str {
+pub(super) fn room_failure_token(kind: RoomFailureKind) -> &'static str {
     match kind {
         RoomFailureKind::AliasInUse => "failed_alias_in_use",
         RoomFailureKind::Forbidden => "failed_forbidden",
@@ -328,7 +328,7 @@ fn trace_space_child_link(
     record(event);
 }
 
-fn trace_room_operation(kind: &'static str, stage: &'static str, request_id: RequestId) {
+pub(super) fn trace_room_operation(kind: &'static str, stage: &'static str, request_id: RequestId) {
     record(
         DiagnosticEvent::new(DiagnosticLevel::Debug, "core.room", stage)
             .field(DiagnosticField::token("operation", kind))

@@ -7,7 +7,7 @@ use koushi_protocol::event::CoreEvent;
 use koushi_protocol::failure::CoreFailure;
 
 use crate::room::actor::make_request_id;
-use crate::room::actor::{RoomActor, RoomMessage};
+use crate::room::actor::{RoomActor, RoomActorHandle, RoomMessage};
 
 use koushi_state::PinnedEventState;
 
@@ -495,4 +495,246 @@ fn an_older_usable_edit_beats_a_newer_unusable_one() {
         Some("The meeting is at nine."),
         "the original text survives when no replacement is usable"
     );
+}
+
+async fn actor_with_pinned_room(
+    server: &matrix_sdk::test_utils::mocks::MatrixMockServer,
+) -> (
+    RoomActorHandle,
+    mpsc::Receiver<Vec<koushi_state::AppAction>>,
+    broadcast::Receiver<CoreEvent>,
+    String,
+) {
+    let client = server.client_builder().build().await;
+    let room_id = matrix_sdk::ruma::room_id!("!pins:example.invalid").to_owned();
+    server.sync_joined_room(&client, &room_id).await;
+    let session = std::sync::Arc::new(koushi_sdk::MatrixClientSession::from_client_for_testing(
+        client.clone(),
+        koushi_state::SessionInfo {
+            homeserver: server.uri(),
+            user_id: client.user_id().expect("user id").to_string(),
+            device_id: client.device_id().expect("device id").to_string(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    ));
+    let (action_tx, action_rx) = mpsc::channel(32);
+    let (event_tx, event_rx) = broadcast::channel(32);
+    let handle = RoomActor::spawn(
+        action_tx,
+        event_tx,
+        crate::SlidingSyncDiagnostics::default(),
+    );
+    assert!(
+        handle
+            .send(RoomMessage::SessionEstablished {
+                account_epoch: 0,
+                session,
+            })
+            .await
+    );
+    assert!(
+        handle.test_set_known_rooms([room_id.to_string()]).await,
+        "test actor accepts the known room"
+    );
+    (handle, action_rx, event_rx, room_id.to_string())
+}
+
+async fn next_action(
+    actions: &mut mpsc::Receiver<Vec<koushi_state::AppAction>>,
+) -> Vec<koushi_state::AppAction> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), actions.recv())
+        .await
+        .expect("action timeout")
+        .expect("action channel")
+}
+
+fn has_diagnostic(
+    records: &[koushi_diagnostics::DiagnosticRecord],
+    operation: &'static str,
+    stage: &'static str,
+) -> bool {
+    records.iter().any(|record| {
+        record.event.source == "core.room"
+            && record.event.stage == stage
+            && record.event.fields.iter().any(|field| {
+                field.key == "operation"
+                    && field.value == koushi_diagnostics::DiagnosticValue::Token(operation)
+            })
+    })
+}
+
+#[tokio::test]
+async fn pin_writes_server_state_and_records_write_and_refresh_outcomes() {
+    use koushi_protocol::command::RoomCommand;
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use serde_json::json;
+
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
+    let server = MatrixMockServer::new().await;
+    let (handle, mut actions, mut events, room_id) = actor_with_pinned_room(&server).await;
+    let existing = matrix_sdk::ruma::owned_event_id!("$existing:example.invalid");
+    let target = matrix_sdk::ruma::owned_event_id!("$target:example.invalid");
+    server
+        .mock_get_room_state_event(
+            &matrix_sdk::ruma::events::StateEventType::RoomPinnedEvents,
+            "",
+        )
+        .ok_json(json!({ "pinned": [existing] }))
+        .mock_once()
+        .mount()
+        .await;
+    server
+        .mock_set_room_pinned_events()
+        .body_json(json!({ "pinned": [existing, target] }))
+        .ok(matrix_sdk::ruma::event_id!("$pins:example.invalid").to_owned())
+        .mock_once()
+        .mount()
+        .await;
+    server
+        .mock_get_room_state_event(
+            &matrix_sdk::ruma::events::StateEventType::RoomPinnedEvents,
+            "",
+        )
+        .ok_json(json!({ "pinned": [existing, target] }))
+        .mount()
+        .await;
+
+    let cursor = koushi_diagnostics::test_support::detail_cursor();
+    let request_id = make_request_id(2829);
+    assert!(
+        handle
+            .send(RoomMessage::Command(RoomCommand::PinEvent {
+                request_id,
+                room_id: room_id.clone(),
+                event_id: target.to_string(),
+            }))
+            .await
+    );
+
+    let mut saw_requested = false;
+    let mut saw_completed = false;
+    while !(saw_requested && saw_completed) {
+        for action in next_action(&mut actions).await {
+            match action {
+                koushi_state::AppAction::PinEventRequested { .. } => saw_requested = true,
+                koushi_state::AppAction::PinEventCompleted { .. } => saw_completed = true,
+                _ => {}
+            }
+        }
+    }
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+        .await
+        .expect("event timeout")
+        .expect("event");
+    assert!(matches!(
+        event,
+        CoreEvent::Room(koushi_protocol::event::RoomEvent::PinEventCompleted { request_id: id, .. })
+            if id == request_id
+    ));
+    let updated = next_action(&mut actions).await;
+    assert!(
+        updated.iter().any(|action| matches!(
+            action,
+            koushi_state::AppAction::RoomPinnedEventsUpdated { room_id: id, pinned }
+                if id == &room_id
+                    && pinned.iter().any(|event| event.event_id == existing.to_string())
+                    && pinned.iter().any(|event| event.event_id == target.to_string())
+        )),
+        "the refresh must project the server's updated pinned list: {updated:?}"
+    );
+
+    let records = koushi_diagnostics::test_support::detail_records_since(cursor);
+    assert!(has_diagnostic(&records, "pin_event", "submitted"));
+    assert!(has_diagnostic(&records, "pin_event", "written"));
+    assert!(has_diagnostic(
+        &records,
+        "pinned_events_refresh",
+        "succeeded"
+    ));
+    let serialized = serde_json::to_string(&records).expect("diagnostics json");
+    assert!(
+        !serialized.contains(room_id.as_str()) && !serialized.contains(target.as_str()),
+        "pin diagnostics must not carry room or event ids"
+    );
+
+    assert!(handle.send(RoomMessage::Shutdown).await);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle.join()).await;
+}
+
+#[tokio::test]
+async fn failed_pin_write_emits_failure_and_never_updates_the_count() {
+    use koushi_protocol::command::RoomCommand;
+    use koushi_protocol::event::RoomEvent;
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use serde_json::json;
+
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
+    let server = MatrixMockServer::new().await;
+    let (handle, mut actions, mut events, room_id) = actor_with_pinned_room(&server).await;
+    let target = matrix_sdk::ruma::owned_event_id!("$target:example.invalid");
+    server
+        .mock_get_room_state_event(
+            &matrix_sdk::ruma::events::StateEventType::RoomPinnedEvents,
+            "",
+        )
+        .ok_json(json!({ "pinned": [] }))
+        .mock_once()
+        .mount()
+        .await;
+    server
+        .mock_set_room_pinned_events()
+        .unauthorized()
+        .mock_once()
+        .mount()
+        .await;
+
+    let cursor = koushi_diagnostics::test_support::detail_cursor();
+    let request_id = make_request_id(2830);
+    assert!(
+        handle
+            .send(RoomMessage::Command(RoomCommand::PinEvent {
+                request_id,
+                room_id: room_id.clone(),
+                event_id: target.to_string(),
+            }))
+            .await
+    );
+
+    let mut saw_failed = false;
+    while !saw_failed {
+        for action in next_action(&mut actions).await {
+            match action {
+                koushi_state::AppAction::RoomPinnedEventsUpdated { .. } => {
+                    panic!("a failed write must not project a pinned count increase")
+                }
+                koushi_state::AppAction::PinEventFailed { .. } => saw_failed = true,
+                _ => {}
+            }
+        }
+    }
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+        .await
+        .expect("event timeout")
+        .expect("event");
+    assert!(
+        matches!(
+            event,
+            CoreEvent::OperationFailed { request_id: id, failure: CoreFailure::RoomOperationFailed { .. } }
+                if id == request_id
+        ),
+        "a failed pin write must report OperationFailed, got {event:?}"
+    );
+    assert!(
+        !matches!(
+            events.try_recv(),
+            Ok(CoreEvent::Room(RoomEvent::PinEventCompleted { .. }))
+        ),
+        "a failed write must not emit PinEventCompleted"
+    );
+    let records = koushi_diagnostics::test_support::detail_records_since(cursor);
+    assert!(has_diagnostic(&records, "pin_event", "submitted"));
+    assert!(!has_diagnostic(&records, "pin_event", "written"));
+
+    assert!(handle.send(RoomMessage::Shutdown).await);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle.join()).await;
 }

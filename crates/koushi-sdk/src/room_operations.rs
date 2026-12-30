@@ -1888,32 +1888,70 @@ pub async fn remove_room_tag(
     .map_err(MatrixRoomOperationError::from_sdk_error)
 }
 
+/// Whether a pin or unpin command actually sent an updated
+/// `m.room.pinned_events` state event.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MatrixPinnedEventOutcome {
+    /// The server accepted a new `m.room.pinned_events` state event.
+    Written,
+    /// The server's pinned list already matched the request; nothing was sent.
+    Unchanged,
+}
+
+/// Build the new pinned list from the homeserver's current state, not the
+/// SDK's cached room state. A stale cache can contain the target (skipping the
+/// write) or miss another client's pins (dropping them) (#2829).
 pub async fn pin_event(
     session: &MatrixClientSession,
     room_id: &str,
     event_id: &str,
-) -> Result<(), MatrixRoomOperationError> {
+) -> Result<MatrixPinnedEventOutcome, MatrixRoomOperationError> {
+    use matrix_sdk::ruma::events::room::pinned_events::RoomPinnedEventsEventContent;
+
     let room = matrix_room(session, room_id)?;
     let event_id = matrix_sdk::ruma::EventId::parse(event_id)
         .map_err(|_| MatrixRoomOperationError::InvalidEventId)?;
-    room.pin_event(&event_id)
+    let mut pinned = room
+        .load_pinned_events()
         .await
-        .map(|_| ())
-        .map_err(MatrixRoomOperationError::from_sdk_error)
+        .map_err(MatrixRoomOperationError::from_sdk_error)?
+        .unwrap_or_default();
+    if pinned.contains(&event_id) {
+        return Ok(MatrixPinnedEventOutcome::Unchanged);
+    }
+    pinned.push(event_id);
+    let content = RoomPinnedEventsEventContent::new(pinned);
+    room.send_state_event(content)
+        .await
+        .map_err(MatrixRoomOperationError::from_sdk_error)?;
+    Ok(MatrixPinnedEventOutcome::Written)
 }
 
 pub async fn unpin_event(
     session: &MatrixClientSession,
     room_id: &str,
     event_id: &str,
-) -> Result<(), MatrixRoomOperationError> {
+) -> Result<MatrixPinnedEventOutcome, MatrixRoomOperationError> {
+    use matrix_sdk::ruma::events::room::pinned_events::RoomPinnedEventsEventContent;
+
     let room = matrix_room(session, room_id)?;
     let event_id = matrix_sdk::ruma::EventId::parse(event_id)
         .map_err(|_| MatrixRoomOperationError::InvalidEventId)?;
-    room.unpin_event(&event_id)
+    let mut pinned = room
+        .load_pinned_events()
         .await
-        .map(|_| ())
-        .map_err(MatrixRoomOperationError::from_sdk_error)
+        .map_err(MatrixRoomOperationError::from_sdk_error)?
+        .unwrap_or_default();
+    let before = pinned.len();
+    pinned.retain(|pinned_id| pinned_id != &event_id);
+    if pinned.len() == before {
+        return Ok(MatrixPinnedEventOutcome::Unchanged);
+    }
+    let content = RoomPinnedEventsEventContent::new(pinned);
+    room.send_state_event(content)
+        .await
+        .map_err(MatrixRoomOperationError::from_sdk_error)?;
+    Ok(MatrixPinnedEventOutcome::Written)
 }
 
 pub async fn mark_room_as_read(
