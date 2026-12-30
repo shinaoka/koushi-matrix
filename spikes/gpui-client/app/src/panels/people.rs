@@ -954,15 +954,14 @@ mod tests {
         cx: &mut gpui_kit::TestAppContext,
     ) {
         use crate::store::Store;
+        use gpui_kit::AppContext as _;
         use gpui_kit::component::Root;
         use gpui_kit::test::TestWindowExt as _;
-        use gpui_kit::AppContext as _;
         use koushi_gpui_bridge::{Bridge, BridgeMsg, state::AppState};
 
         cx.update(gpui_kit::init);
         cx.executor().allow_parking();
-        let dir =
-            std::env::temp_dir().join(format!("koushi-people-invite-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("koushi-people-invite-{}", std::process::id()));
         let (bridge, _) = Bridge::start(dir).unwrap();
         let mut state = AppState::default();
         state.invite_workflow = serde_json::from_value(serde_json::json!({
@@ -1037,8 +1036,7 @@ mod tests {
             ("@room-joined:example.invalid", true),
             ("@room-invited:example.invalid", true),
         ] {
-            let snapshot =
-                vcx.update(|window, _| window.find(format!("pick-{user_id}")));
+            let snapshot = vcx.update(|window, _| window.find(format!("pick-{user_id}")));
             assert_eq!(
                 snapshot.disabled(),
                 disabled.then_some(true),
