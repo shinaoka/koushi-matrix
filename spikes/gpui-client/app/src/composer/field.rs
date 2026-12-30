@@ -305,6 +305,7 @@ impl MessageField {
             // than typing its name (or bytes) into the message (#2825).
             if item
                 .entries()
+                .iter()
                 .any(|entry| !matches!(entry, ClipboardEntry::String(_)))
             {
                 cx.emit(FieldEvent::FilesRefused);

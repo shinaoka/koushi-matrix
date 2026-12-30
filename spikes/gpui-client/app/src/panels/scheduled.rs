@@ -24,7 +24,7 @@ use crate::composer::{
     document,
     field::{FieldEvent, FieldOptions, MessageField},
 };
-use crate::ui::{muted, note, problem};
+use crate::ui::{note, problem};
 use crate::{i18n::t, sidebar::dispatch, store::Store};
 
 const FORMAT: &str = "%Y-%m-%d %H:%M";
@@ -140,8 +140,10 @@ impl ScheduledPanel {
                 cx.notify();
             }
             FieldEvent::Changed => {
-                if let Some(editing) = &mut this.editing {
-                    editing.files_refused = false;
+                if let Some(editing) = &mut this.editing
+                    && std::mem::replace(&mut editing.files_refused, false)
+                {
+                    cx.notify();
                 }
             }
             _ => {}
@@ -345,8 +347,9 @@ impl Render for ScheduledPanel {
                             })
                             .when(editing.files_refused, |this| {
                                 this.child(
-                                    muted(t("scheduled.attachmentsUnsupported"), cx)
-                                        .id("sched-files-refused"),
+                                    crate::ui::muted(t("scheduled.attachmentsUnsupported"), cx)
+                                        .id("sched-files-refused")
+                                        .test_support(),
                                 )
                             })
                             .into_any_element(),

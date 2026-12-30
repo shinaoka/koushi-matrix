@@ -188,9 +188,7 @@ fn a_scheduled_message_is_edited_with_its_mention(cx: &mut TestAppContext) {
 #[gpui::test]
 fn pasting_a_file_into_a_scheduled_edit_is_refused(cx: &mut TestAppContext) {
     use gpui_kit::{ClipboardEntry, ClipboardItem, ExternalPaths, Image, ImageFormat};
-    use koushi_gpui_bridge::state::{
-        ComposerDocument, ComposerInline, ScheduledSendsListState,
-    };
+    use koushi_gpui_bridge::state::{ComposerDocument, ComposerInline, ScheduledSendsListState};
     use koushi_gpui_client::{composer::field, panels::scheduled::ScheduledPanel};
     cx.update(gpui_kit::init);
     // Core wakes tasks from threads of its own.
