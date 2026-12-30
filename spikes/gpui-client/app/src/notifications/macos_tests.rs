@@ -664,9 +664,16 @@ fn delayed_query_prevents_overlap_stale_dismissal_and_lost_clicks(cx: &mut TestA
 
     // Resolve delayed query #1 with a stale snapshot missing BOTH B (posted later)
     // and C (simulating C disappearing right before a racing click arrives).
+    // Only C (not B, whose posted_seq > query_seq) may be evaluated by query #1.
+    let checks_before_stale = harness.owner.reconcile_waiter_checks();
     harness.center.set_hold_queries(false);
     harness.center.resolve_next_query(Ok(vec![]));
     cx.run_until_parked();
+    assert_eq!(
+        harness.owner.reconcile_waiter_checks() - checks_before_stale,
+        1,
+        "delayed query must only check waiters posted before it started (C, not newer post B)"
+    );
 
     // Neither B (newer post) nor C (single missed poll / racing click) may be dismissed!
     assert_eq!(*res_b.lock().unwrap(), None);
@@ -680,7 +687,13 @@ fn delayed_query_prevents_overlap_stale_dismissal_and_lost_clicks(cx: &mut TestA
     cx.run_until_parked();
     assert_eq!(*res_c.lock().unwrap(), Some(true));
 
-    // A failed query must NEVER be treated as an empty list.
+    // Even if B is absent on the very next query, B had 0 missed polls from the stale
+    // snapshot so one missing query after posting does not dismiss it either.
+    harness.center.silently_dismiss(&id_b);
+    harness.tick(cx);
+    assert_eq!(*res_b.lock().unwrap(), None);
+
+    // A failed query after a missed poll must NEVER be treated as an empty list.
     harness.center.set_fail_next_query(true);
     harness.tick(cx);
     assert_eq!(*res_b.lock().unwrap(), None);
@@ -690,7 +703,10 @@ fn delayed_query_prevents_overlap_stale_dismissal_and_lost_clicks(cx: &mut TestA
     harness.tick(cx);
     assert_eq!(*res_b.lock().unwrap(), None);
 
-    // B is still clickable after all of that.
+    // Re-appearing resets B's missed poll count, and B remains clickable.
+    harness.center.add_external_delivered(id_b.clone());
+    harness.tick(cx);
+    assert_eq!(*res_b.lock().unwrap(), None);
     harness.delegate.click(&id_b);
     cx.run_until_parked();
     assert_eq!(*res_b.lock().unwrap(), Some(true));
@@ -786,11 +802,22 @@ fn mixed_click_silent_dismissal_withdrawal_grace_signout_and_eviction(cx: &mut T
     assert_eq!(*other_account.lock().unwrap(), Some(false));
     assert!(harness.center.removed_ids().contains(&other_account_id));
 
-    // 4. Cancellation releases registrations cleanly.
+    // 4. Cancellation (both mid-wait and during posting) releases registrations cleanly.
     let canceled_task = harness.show_task(cx, &tab_1, "cancel-me");
     cx.run_until_parked();
     assert_eq!(harness.owner.active_waiters(), 1);
     drop(canceled_task);
+    cx.run_until_parked();
+    assert_eq!(harness.owner.active_waiters(), 0);
+    assert_eq!(harness.runtime.active_timers(), 0);
+
+    harness.center.set_hold_posts(true);
+    let canceled_during_post = harness.show_task(cx, &tab_1, "cancel-during-post");
+    cx.run_until_parked();
+    assert_eq!(harness.owner.active_waiters(), 1);
+    drop(canceled_during_post);
+    let _ = harness.center.resolve_next_post(true);
+    harness.center.set_hold_posts(false);
     cx.run_until_parked();
     assert_eq!(harness.owner.active_waiters(), 0);
     assert_eq!(harness.runtime.active_timers(), 0);
