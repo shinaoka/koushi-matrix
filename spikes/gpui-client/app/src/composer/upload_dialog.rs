@@ -3,7 +3,20 @@
 //! that sends the files. The message draft underneath stays untouched.
 
 use super::*;
-use gpui_kit::component::{WindowExt as _, dialog::DialogId, scroll::ScrollableElement as _};
+use gpui_kit::{
+    base::TestTextExt as _,
+    component::{WindowExt as _, dialog::DialogId, scroll::ScrollableElement as _},
+};
+
+/// The shown filename of a staged attachment, or the localized fallback when
+/// the file has no name.
+pub(super) fn display_filename(filename: &str) -> SharedString {
+    if filename.trim().is_empty() {
+        t("composer.attachmentFallback")
+    } else {
+        filename.to_owned().into()
+    }
+}
 
 /// Clear of the window's own title bar with its buttons.
 const TOP: f32 = 48.;
@@ -250,6 +263,7 @@ impl Composer {
             "icons/file-text.svg"
         };
         let remove_id = id.clone();
+        let filename = display_filename(&item.filename);
         let head = h_flex()
             .w_full()
             .flex_none()
@@ -258,12 +272,15 @@ impl Composer {
             .child(Icon::empty().path(icon).size_4().text_color(muted))
             .child(
                 div()
+                    .id(("staged-name", index))
+                    .test_support()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(item.filename.clone()),
+                    .child(filename.clone())
+                    .test_text(filename),
             )
             .child(
                 div()
