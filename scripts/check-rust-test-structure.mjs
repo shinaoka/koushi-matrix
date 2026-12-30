@@ -1248,16 +1248,16 @@ export function checkSdkRoomManagementMethods() {
 
 export function checkSdkJoinedRoomListDirectDetection() {
   const rule = "sdk.room_projection.async_direct_detection";
-  const projection = readRustSource("crates/koushi-sdk/src/room_projection.rs");
   const cache = readRustSource("crates/koushi-sdk/src/room_projection/cache.rs");
-  const body = [
-    rustItemBody(projection, "async fn matrix_room_list_snapshot_from_rooms"),
-    rustItemBody(cache, "async fn project_room_full"),
-    rustItemBody(cache, "async fn project_room_direct_fields"),
-  ].filter(Boolean).join("\n");
+  const bodies = [
+    ["project_room_full", rustItemBody(cache, "async fn project_room_full")],
+    ["project_room_direct_fields", rustItemBody(cache, "async fn project_room_direct_fields")],
+  ];
   const failures = [];
-  for (const fragment of ["room.is_direct().await", "unwrap_or_else(|_| room.is_dm())"]) {
-    if (!body.includes(fragment)) failures.push(sourceContractFailure(rule, `joined room projection is missing ${fragment}`));
+  for (const [name, body] of bodies) {
+    for (const fragment of ["room.is_direct().await", "unwrap_or_else(|_| room.is_dm())"]) {
+      if (!body?.includes(fragment)) failures.push(sourceContractFailure(rule, `${name} is missing ${fragment}`));
+    }
   }
   return failures;
 }

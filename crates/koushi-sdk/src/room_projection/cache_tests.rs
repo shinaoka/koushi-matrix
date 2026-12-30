@@ -170,8 +170,8 @@ async fn full_projection(
 
 #[tokio::test]
 async fn duplicate_and_reorder_do_no_sdk_work_and_space_membership_is_localized() {
-    for count in [10, 100, 1000] {
-        let (server, client) = build_client(count, count, true).await;
+    for (count, space_members) in [(10, 1000), (1000, 10), (100, 100)] {
+        let (server, client) = build_client(count, space_members, true).await;
         let space_id = room_id!("!space:example.invalid");
         let own = client.user_id().expect("own user").to_owned();
         let direct = direct_targets(true);
@@ -208,7 +208,7 @@ async fn duplicate_and_reorder_do_no_sdk_work_and_space_membership_is_localized(
         assert_eq!(
             delta(before, state.counters()),
             RoomListProjectionCounters::default(),
-            "count={count}: a duplicate Set must do no SDK work"
+            "count={count}, space_members={space_members}: a duplicate Set must do no SDK work"
         );
 
         // A pure reorder changes no room or Space facts.
@@ -233,7 +233,7 @@ async fn duplicate_and_reorder_do_no_sdk_work_and_space_membership_is_localized(
         assert_eq!(
             delta(before, state.counters()),
             RoomListProjectionCounters::default(),
-            "count={count}: a pure reorder must not project any room or enumerate members"
+            "count={count}, space_members={space_members}: a pure reorder must not project any room or enumerate members"
         );
         assert_eq!(
             reordered_result
@@ -257,7 +257,7 @@ async fn duplicate_and_reorder_do_no_sdk_work_and_space_membership_is_localized(
                     EventFactory::new()
                         .room(space_id)
                         .sender(&own)
-                        .member(space_member(count))
+                        .member(space_member(space_members))
                         .display_name("Late member")
                         .into_raw_sync_state(),
                 ),
@@ -286,8 +286,8 @@ async fn duplicate_and_reorder_do_no_sdk_work_and_space_membership_is_localized(
 
 #[tokio::test]
 async fn localized_room_change_projects_only_that_room_for_varying_counts() {
-    for count in [10, 100, 1000] {
-        let (server, client) = build_client(count, count, true).await;
+    for (count, space_members) in [(10, 1000), (1000, 10), (100, 100)] {
+        let (server, client) = build_client(count, space_members, true).await;
         let changed_id = room_id!("!changed:example.invalid");
         let own = client.user_id().expect("own user").to_owned();
         let direct = direct_targets(true);
@@ -352,7 +352,6 @@ async fn incremental_projection_matches_full_recomputation_for_each_invalidation
     let room_a = room_id!("!room-a:example.invalid");
     let room_b = room_id!("!room-b:example.invalid");
     let dm_id = room_id!("!dm:example.invalid");
-    let space_id = room_id!("!space:example.invalid");
     let invite_id = room_id!("!invite:example.invalid");
     let dm_target = user_id!("@dm-target:example.invalid");
 
@@ -595,11 +594,12 @@ async fn incremental_projection_matches_full_recomputation_for_each_invalidation
     assert!(state.counters().room_projections > 0);
     assert!(state.counters().space_projections > 0);
 
-    // 6. Removed entries are evicted from the cache.
+    // 6. Removed entries are evicted without rebuilding unrelated entries.
     let mut reduced_joined = ordered_joined(&client);
-    reduced_joined.retain(|room| room.room_id() != space_id);
-    let mut invalidation = RoomListProjectionInvalidation::default();
-    invalidation.mark_full();
+    let removed_room_id = synthetic_room(0).to_string();
+    reduced_joined.retain(|room| room.room_id().as_str() != removed_room_id);
+    state.reset_counters();
+    let invalidation = RoomListProjectionInvalidation::default();
     let incremental = state
         .project(
             reduced_joined.clone(),
@@ -614,10 +614,399 @@ async fn incremental_projection_matches_full_recomputation_for_each_invalidation
     assert_eq!(incremental.snapshot, expected_snapshot);
     assert_eq!(incremental.access_facts, expected_access);
     assert_eq!(
+        delta(RoomListProjectionCounters::default(), state.counters()),
+        RoomListProjectionCounters::default(),
+        "eviction must not rebuild remaining entries"
+    );
+    assert_eq!(
         state.cached_entry_count(),
         expected_snapshot.rooms.len()
             + expected_snapshot.spaces.len()
             + expected_snapshot.invites.len()
     );
-    let _ = (own, dm_target);
+    let _ = (own, dm_target, room_a, room_b);
+}
+
+#[test]
+fn latest_event_signature_distinguishes_variant_payload_encryption_and_inviter() {
+    use super::cache::latest_event_signature;
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::latest_events::{LatestEventValue, LocalLatestEventValue};
+    use matrix_sdk::ruma::{
+        MilliSecondsSinceUnixEpoch, events::AnyMessageLikeEventContent,
+        events::room::message::RoomMessageEventContent, serde::Raw, uint,
+    };
+
+    let local = |body: &str| LocalLatestEventValue {
+        timestamp: MilliSecondsSinceUnixEpoch(uint!(1)),
+        content: matrix_sdk::store::SerializableEventContent::new(
+            &AnyMessageLikeEventContent::RoomMessage(RoomMessageEventContent::text_plain(body)),
+        )
+        .unwrap(),
+    };
+    assert_ne!(
+        latest_event_signature(&LatestEventValue::LocalIsSending(local("hello"))),
+        latest_event_signature(&LatestEventValue::LocalCannotBeSent(local("hello"))),
+        "sending and failed local echoes must differ"
+    );
+    assert_ne!(
+        latest_event_signature(&LatestEventValue::RemoteInvite {
+            event_id: None,
+            timestamp: MilliSecondsSinceUnixEpoch(uint!(1)),
+            inviter: None,
+        }),
+        latest_event_signature(&LatestEventValue::RemoteInvite {
+            event_id: None,
+            timestamp: MilliSecondsSinceUnixEpoch(uint!(1)),
+            inviter: Some(user_id!("@inviter:example.invalid").to_owned()),
+        }),
+        "invite inviter changes must differ"
+    );
+
+    let raw: Raw<matrix_sdk::ruma::events::AnySyncTimelineEvent> =
+        serde_json::from_value(serde_json::json!({
+            "type": "m.room.encrypted",
+            "event_id": "$latest:example.invalid",
+            "sender": "@sender:example.invalid",
+            "origin_server_ts": 1,
+            "content": {"algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "x"}
+        }))
+        .unwrap();
+    let plain = TimelineEvent::from_plaintext(raw.clone());
+    let utd = TimelineEvent::from_utd(
+        raw.clone(),
+        matrix_sdk::deserialized_responses::UnableToDecryptInfo {
+            session_id: None,
+            reason: matrix_sdk::deserialized_responses::UnableToDecryptReason::Unknown,
+        },
+    );
+    assert_ne!(
+        latest_event_signature(&LatestEventValue::Remote(plain.clone())),
+        latest_event_signature(&LatestEventValue::Remote(utd)),
+        "in-place UTD decryption state must differ"
+    );
+    let redacted_raw = Raw::from_json(
+        serde_json::value::to_raw_value(&serde_json::json!({
+            "type": "m.room.encrypted",
+            "event_id": "$latest:example.invalid",
+            "sender": "@sender:example.invalid",
+            "origin_server_ts": 1,
+            "content": {"algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "x"},
+            "unsigned": {"redacted_because": {"type": "m.room.redaction"}}
+        }))
+        .unwrap(),
+    );
+    assert_ne!(
+        latest_event_signature(&LatestEventValue::Remote(plain)),
+        latest_event_signature(&LatestEventValue::Remote(TimelineEvent::from_plaintext(
+            redacted_raw
+        ))),
+        "in-place redaction state must differ"
+    );
+}
+
+async fn warm_state(
+    client: &Client,
+    direct: &MatrixDirectTargetsByRoom,
+) -> (RoomListProjectionState, SdkUnreadTraceLedger) {
+    let mut state = RoomListProjectionState::new();
+    let mut ledger = SdkUnreadTraceLedger::default();
+    let mut invalidation = RoomListProjectionInvalidation::default();
+    invalidation.mark_full();
+    state
+        .project(
+            ordered_joined(client),
+            Vec::new(),
+            Some(direct),
+            &invalidation,
+            &mut ledger,
+        )
+        .await;
+    (state, ledger)
+}
+
+#[tokio::test]
+async fn entries_and_base_wakes_in_either_order_project_once() {
+    for base_first in [false, true] {
+        let (server, client) = build_client(2, 2, true).await;
+        let changed_id = room_id!("!changed:example.invalid");
+        let own = client.user_id().expect("own user").to_owned();
+        let direct = direct_targets(true);
+        let (mut state, mut ledger) = warm_state(&client, &direct).await;
+        state.reset_counters();
+
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(changed_id).add_state_event(
+                    EventFactory::new()
+                        .room(changed_id)
+                        .sender(&own)
+                        .room_name("Changed twice")
+                        .into_raw_sync_state(),
+                ),
+            )
+            .await;
+        let mut entries = RoomListProjectionInvalidation::default();
+        entries.observed_rooms.insert(changed_id.to_string());
+        let mut base = RoomListProjectionInvalidation::default();
+        base.invalidate_room(changed_id.as_str(), RoomListFact::Profiles);
+
+        if base_first {
+            state
+                .project(
+                    ordered_joined(&client),
+                    Vec::new(),
+                    Some(&direct),
+                    &base,
+                    &mut ledger,
+                )
+                .await;
+            state
+                .project(
+                    ordered_joined(&client),
+                    Vec::new(),
+                    Some(&direct),
+                    &entries,
+                    &mut ledger,
+                )
+                .await;
+        } else {
+            state
+                .project(
+                    ordered_joined(&client),
+                    Vec::new(),
+                    Some(&direct),
+                    &entries,
+                    &mut ledger,
+                )
+                .await;
+            state
+                .project(
+                    ordered_joined(&client),
+                    Vec::new(),
+                    Some(&direct),
+                    &base,
+                    &mut ledger,
+                )
+                .await;
+        }
+        let counters = state.counters();
+        assert_eq!(
+            counters.room_projections, 1,
+            "base_first={base_first}: one room projection total"
+        );
+        assert_eq!(counters.space_projections, 0, "base_first={base_first}");
+        assert_eq!(
+            counters.membership_enumerations, 0,
+            "base_first={base_first}"
+        );
+        assert_eq!(counters.profile_lookups, 0, "base_first={base_first}");
+    }
+}
+
+async fn sync_raw_state(
+    server: &MatrixMockServer,
+    client: &Client,
+    room_id: OwnedRoomId,
+    event_type: &str,
+    state_key: &str,
+    content: serde_json::Value,
+) {
+    let raw: matrix_sdk::ruma::serde::Raw<matrix_sdk::ruma::events::AnySyncStateEvent> =
+        serde_json::from_value(serde_json::json!({
+            "type": event_type,
+            "state_key": state_key,
+            "sender": "@sender:example.invalid",
+            "event_id": "$state:example.invalid",
+            "origin_server_ts": 1,
+            "content": content,
+        }))
+        .unwrap();
+    server
+        .sync_room(
+            client,
+            JoinedRoomBuilder::new(&room_id).add_state_event(raw),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn account_data_and_space_relation_duplicates_do_not_repeat_projection() {
+    use matrix_sdk::ruma::events::tag::{TagInfo, TagName, Tags};
+
+    let (server, client) = build_client(2, 2, true).await;
+    let changed_id = room_id!("!changed:example.invalid");
+    let space_id = room_id!("!space:example.invalid");
+    let own = client.user_id().expect("own user").to_owned();
+    let direct = direct_targets(true);
+    let (mut state, mut ledger) = warm_state(&client, &direct).await;
+
+    // Seed a favourite tag order, then change only its order.
+    let mut first_tag = TagInfo::new();
+    first_tag.order = Some(0.1);
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(changed_id).add_account_data(
+                EventFactory::new().tag(Tags::from([(TagName::Favorite, first_tag)])),
+            ),
+        )
+        .await;
+    let mut invalidation = RoomListProjectionInvalidation::default();
+    invalidation.invalidate_room(changed_id.as_str(), RoomListFact::Profiles);
+    state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &invalidation,
+            &mut ledger,
+        )
+        .await;
+    state.reset_counters();
+    let mut second_tag = TagInfo::new();
+    second_tag.order = Some(0.2);
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(changed_id).add_account_data(
+                EventFactory::new().tag(Tags::from([(TagName::Favorite, second_tag)])),
+            ),
+        )
+        .await;
+    let mut entries = RoomListProjectionInvalidation::default();
+    entries.observed_rooms.insert(changed_id.to_string());
+    let mut base = RoomListProjectionInvalidation::default();
+    base.invalidate_room(changed_id.as_str(), RoomListFact::Profiles);
+    state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &entries,
+            &mut ledger,
+        )
+        .await;
+    state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &base,
+            &mut ledger,
+        )
+        .await;
+    state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &base,
+            &mut ledger,
+        )
+        .await;
+    assert_eq!(
+        state.counters().room_projections,
+        1,
+        "tag order change projects once and a duplicate wake does nothing"
+    );
+
+    // m.fully_read changes only the receipt fingerprint.
+    state.reset_counters();
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(changed_id).add_account_data(
+                EventFactory::new()
+                    .fully_read(matrix_sdk::ruma::event_id!("$read:example.invalid").to_owned()),
+            ),
+        )
+        .await;
+    let mut base = RoomListProjectionInvalidation::default();
+    base.invalidate_room(changed_id.as_str(), RoomListFact::Receipts);
+    state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &entries,
+            &mut ledger,
+        )
+        .await;
+    state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &base,
+            &mut ledger,
+        )
+        .await;
+    state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &base,
+            &mut ledger,
+        )
+        .await;
+    assert_eq!(
+        state.counters().room_projections,
+        1,
+        "m.fully_read projects once and a duplicate wake does nothing"
+    );
+
+    // m.space.child / m.space.parent update both the Space and the child room.
+    state.reset_counters();
+    sync_raw_state(
+        &server,
+        &client,
+        space_id.to_owned(),
+        "m.space.child",
+        changed_id.as_str(),
+        serde_json::json!({"via": ["example.invalid"]}),
+    )
+    .await;
+    sync_raw_state(
+        &server,
+        &client,
+        changed_id.to_owned(),
+        "m.space.parent",
+        space_id.as_str(),
+        serde_json::json!({"via": ["example.invalid"]}),
+    )
+    .await;
+    let mut invalidation = RoomListProjectionInvalidation::default();
+    invalidation.invalidate_room(space_id.as_str(), RoomListFact::SpaceRelations);
+    invalidation.invalidate_room(changed_id.as_str(), RoomListFact::SpaceRelations);
+    state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &invalidation,
+            &mut ledger,
+        )
+        .await;
+    let first = delta(RoomListProjectionCounters::default(), state.counters());
+    assert_eq!(first.space_projections, 1);
+    assert_eq!(first.room_projections, 1);
+    state.reset_counters();
+    state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &invalidation,
+            &mut ledger,
+        )
+        .await;
+    assert_eq!(
+        delta(RoomListProjectionCounters::default(), state.counters()),
+        RoomListProjectionCounters::default(),
+        "a duplicate SpaceRelations wake does nothing"
+    );
+    let _ = own;
 }

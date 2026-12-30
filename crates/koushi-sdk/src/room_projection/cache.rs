@@ -60,6 +60,10 @@ pub struct RoomListProjectionInvalidation {
     pub room_facts: BTreeMap<String, BTreeSet<RoomListFact>>,
     /// Account-wide fact invalidations.
     pub global_facts: BTreeSet<RoomListFact>,
+    /// Space room ids whose membership/create/power-level change can alter
+    /// referencing rooms' parent-Space facts. The observer resolves these to
+    /// explicit `SpaceRelations` invalidations for referencing rooms.
+    pub space_relation_roots: BTreeSet<String>,
 }
 
 impl RoomListProjectionInvalidation {
@@ -100,11 +104,17 @@ impl RoomListProjectionInvalidation {
         self.global_facts.insert(fact);
     }
 
+    pub fn invalidate_space_relation_root(&mut self, room_id: &str) {
+        self.space_relation_roots.insert(room_id.to_owned());
+    }
+
     pub fn merge(&mut self, other: &Self) {
         self.full |= other.full;
         self.observed_rooms
             .extend(other.observed_rooms.iter().cloned());
         self.global_facts.extend(other.global_facts.iter().copied());
+        self.space_relation_roots
+            .extend(other.space_relation_roots.iter().cloned());
         for (room_id, facts) in &other.room_facts {
             self.room_facts
                 .entry(room_id.clone())
@@ -145,13 +155,74 @@ struct RoomSignature {
     is_favourite: bool,
     is_low_priority: bool,
     direct_targets: Vec<String>,
-    latest_event: (Option<String>, Option<u64>, bool, bool),
+    latest_event: String,
     heroes: Vec<(String, Option<String>, Option<String>)>,
+}
+
+impl RoomSignature {
+    fn changed_facts(&self, other: &Self) -> BTreeSet<RoomListFact> {
+        let mut facts = BTreeSet::new();
+        if self.direct_targets != other.direct_targets {
+            facts.insert(RoomListFact::DirectTargets);
+        }
+        if self.join_rule != other.join_rule || self.history_visibility != other.history_visibility
+        {
+            facts.insert(RoomListFact::Access);
+        }
+        if self.state != other.state
+            || self.is_space != other.is_space
+            || self.joined_members_count != other.joined_members_count
+            || self.are_members_synced != other.are_members_synced
+            || self.heroes != other.heroes
+        {
+            facts.insert(RoomListFact::Membership);
+        }
+        if self.cached_display_name != other.cached_display_name
+            || self.avatar_url != other.avatar_url
+            || self.name != other.name
+            || self.topic != other.topic
+            || self.is_favourite != other.is_favourite
+            || self.is_low_priority != other.is_low_priority
+            || self.heroes != other.heroes
+            || self.encryption_state != other.encryption_state
+        {
+            facts.insert(RoomListFact::Profiles);
+        }
+        if self.unread_messages != other.unread_messages
+            || self.server_notifications != other.server_notifications
+            || self.read_receipts != other.read_receipts
+            || self.marked_unread != other.marked_unread
+        {
+            facts.insert(RoomListFact::Receipts);
+        }
+        if self.recency_stamp != other.recency_stamp || self.latest_event != other.latest_event {
+            facts.insert(RoomListFact::LatestEvents);
+        }
+        if self != other && facts.is_empty() {
+            facts.insert(RoomListFact::Profiles);
+        }
+        facts
+    }
+}
+
+pub(super) fn latest_event_signature(
+    value: &matrix_sdk::latest_events::LatestEventValue,
+) -> String {
+    use matrix_sdk::latest_events::LatestEventValue;
+    let discriminant = match value {
+        LatestEventValue::None => "none",
+        LatestEventValue::Remote(_) => "remote",
+        LatestEventValue::RemoteInvite { .. } => "remote_invite",
+        LatestEventValue::LocalIsSending(_) => "local_is_sending",
+        LatestEventValue::LocalHasBeenSent { .. } => "local_has_been_sent",
+        LatestEventValue::LocalCannotBeSent(_) => "local_cannot_be_sent",
+    };
+    let payload = serde_json::to_string(value).unwrap_or_default();
+    format!("{discriminant}:{payload}")
 }
 
 fn room_signature(room: &matrix_sdk::Room) -> RoomSignature {
     let info = room.clone_info();
-    let latest_event = room.latest_event();
     let mut direct_targets = room
         .direct_targets()
         .into_iter()
@@ -181,14 +252,7 @@ fn room_signature(room: &matrix_sdk::Room) -> RoomSignature {
         is_favourite: room.is_favourite(),
         is_low_priority: room.is_low_priority(),
         direct_targets,
-        latest_event: (
-            latest_event.event_id().map(|id| id.to_string()),
-            latest_event
-                .timestamp()
-                .map(|timestamp| u64::from(timestamp.get())),
-            latest_event.is_unsent(),
-            latest_event.is_local(),
-        ),
+        latest_event: latest_event_signature(&room.latest_event()),
         heroes: info
             .heroes()
             .iter()
@@ -209,6 +273,11 @@ struct CachedRoom {
     notification_mode: Option<koushi_state::RoomNotificationMode>,
     signature: RoomSignature,
     access: MatrixRoomAccessFacts,
+    fully_read_event_id: Option<String>,
+    private_read_receipt_event_id: Option<String>,
+    /// The last projection of this room came from an entries-stream wake and
+    /// therefore covered the base update for the same change.
+    covered_by_observed: bool,
 }
 
 struct CachedSpace {
@@ -217,6 +286,7 @@ struct CachedSpace {
     notification_mode: Option<koushi_state::RoomNotificationMode>,
     signature: RoomSignature,
     access: MatrixRoomAccessFacts,
+    covered_by_observed: bool,
 }
 
 struct CachedInvite {
@@ -231,6 +301,7 @@ pub struct RoomListProjectionState {
     invites: BTreeMap<String, CachedInvite>,
     notification_context: Option<NotificationContext>,
     notification_context_loaded: bool,
+    direct_targets_by_room: Option<MatrixDirectTargetsByRoom>,
     counters: RoomListProjectionCounters,
 }
 
@@ -248,6 +319,7 @@ impl RoomListProjectionState {
             invites: BTreeMap::new(),
             notification_context: None,
             notification_context_loaded: false,
+            direct_targets_by_room: None,
             counters: RoomListProjectionCounters::default(),
         }
     }
@@ -293,6 +365,21 @@ impl RoomListProjectionState {
             .filter(|room| room.state() == matrix_sdk::RoomState::Invited)
             .map(|room| room.room_id().to_string())
             .collect::<BTreeSet<_>>();
+        let evicted_room_ids = self
+            .rooms
+            .keys()
+            .filter(|room_id| !joined_ids.contains(*room_id))
+            .cloned()
+            .collect::<Vec<_>>();
+        let evicted_space_ids = self
+            .spaces
+            .keys()
+            .filter(|room_id| !joined_ids.contains(*room_id))
+            .cloned()
+            .collect::<Vec<_>>();
+        for room_id in evicted_room_ids.iter().chain(evicted_space_ids.iter()) {
+            ledger.forget(room_id);
+        }
         self.rooms.retain(|room_id, _| joined_ids.contains(room_id));
         self.spaces
             .retain(|room_id, _| joined_ids.contains(room_id));
@@ -310,6 +397,25 @@ impl RoomListProjectionState {
                         | RoomListFact::SpaceOrder
                 )
             });
+        let direct_targets_full_refresh = global.contains(&RoomListFact::DirectTargets)
+            && (self.direct_targets_by_room.is_none() || direct_targets_by_room.is_none());
+        let direct_targets_changed =
+            if global.contains(&RoomListFact::DirectTargets) && !direct_targets_full_refresh {
+                match (self.direct_targets_by_room.as_ref(), direct_targets_by_room) {
+                    (Some(previous), Some(current)) => {
+                        let mut changed = BTreeSet::new();
+                        for room_id in previous.keys().chain(current.keys()) {
+                            if previous.get(room_id) != current.get(room_id) {
+                                changed.insert(room_id.clone());
+                            }
+                        }
+                        changed
+                    }
+                    _ => joined_ids.clone(),
+                }
+            } else {
+                BTreeSet::new()
+            };
         let has_joined = joined_rooms
             .iter()
             .any(|room| room.state() == matrix_sdk::RoomState::Joined);
@@ -336,19 +442,27 @@ impl RoomListProjectionState {
                 continue;
             }
             let is_space = room.is_space();
-            let mut facts = invalidation
+            let observed_room = invalidation.observed_rooms.contains(&room_id);
+            let explicit_facts = invalidation
                 .room_facts
                 .get(&room_id)
                 .cloned()
                 .unwrap_or_default();
+            let mut facts = explicit_facts.clone();
+            let mut forced = BTreeSet::new();
             if global.contains(&RoomListFact::Access) {
                 facts.insert(RoomListFact::Access);
+                forced.insert(RoomListFact::Access);
             }
             if global.contains(&RoomListFact::SpaceOrder) {
                 facts.insert(RoomListFact::SpaceOrder);
+                forced.insert(RoomListFact::SpaceOrder);
             }
-            if global.contains(&RoomListFact::DirectTargets) {
+            if global.contains(&RoomListFact::DirectTargets)
+                && (direct_targets_full_refresh || direct_targets_changed.contains(&room_id))
+            {
                 facts.insert(RoomListFact::DirectTargets);
+                forced.insert(RoomListFact::DirectTargets);
             }
 
             let cached_signature = if is_space {
@@ -360,43 +474,87 @@ impl RoomListProjectionState {
                     .get(&room_id)
                     .map(|entry| entry.signature.clone())
             };
-            let mut needs_full = full
-                || facts.iter().any(|fact| {
-                    matches!(
-                        fact,
-                        RoomListFact::Membership
-                            | RoomListFact::Profiles
-                            | RoomListFact::SpaceRelations
-                            | RoomListFact::Receipts
-                            | RoomListFact::LatestEvents
-                    )
-                });
-            let mut needs_access = full || facts.contains(&RoomListFact::Access);
-            let mut needs_mode =
-                full || reloaded_notifications || facts.contains(&RoomListFact::NotificationRules);
-            let mut needs_direct = facts.contains(&RoomListFact::DirectTargets);
-            let mut needs_order = facts.contains(&RoomListFact::SpaceOrder);
-
-            if cached_signature.is_none()
-                || (is_space && self.rooms.contains_key(&room_id))
-                || (!is_space && self.spaces.contains_key(&room_id))
-            {
-                needs_full = true;
-                needs_access = true;
-                needs_mode = true;
-                needs_direct = true;
-                needs_order = true;
+            let wrong_kind = (is_space && self.rooms.contains_key(&room_id))
+                || (!is_space && self.spaces.contains_key(&room_id));
+            let cached_covered_by_observed = if is_space {
+                self.spaces
+                    .get(&room_id)
+                    .is_some_and(|entry| entry.covered_by_observed)
+            } else {
+                self.rooms
+                    .get(&room_id)
+                    .is_some_and(|entry| entry.covered_by_observed)
+            };
+            if cached_signature.is_none() || wrong_kind {
+                for fact in all_room_list_facts() {
+                    facts.insert(fact);
+                    forced.insert(fact);
+                }
             }
+
+            let covered_facts = if !full && cached_signature.is_some() && !wrong_kind {
+                let mut covered = BTreeSet::new();
+                let to_check = explicit_facts
+                    .iter()
+                    .copied()
+                    .filter(|fact| {
+                        !forced.contains(fact)
+                            && (cached_covered_by_observed
+                                || !matches!(
+                                    fact,
+                                    RoomListFact::Membership | RoomListFact::NotificationRules
+                                ))
+                    })
+                    .collect::<Vec<_>>();
+                if !to_check.is_empty() {
+                    if is_space {
+                        if let Some(cached) = self.spaces.get(&room_id) {
+                            for fact in to_check {
+                                if space_fact_covered(&room, cached, fact).await {
+                                    covered.insert(fact);
+                                }
+                            }
+                        }
+                    } else if let Some(cached) = self.rooms.get(&room_id) {
+                        for fact in to_check {
+                            if room_fact_covered(&room, cached, fact).await {
+                                covered.insert(fact);
+                            }
+                        }
+                    }
+                }
+                covered
+            } else {
+                BTreeSet::new()
+            };
+            for fact in covered_facts {
+                facts.remove(&fact);
+            }
+
             if invalidation.observed_rooms.contains(&room_id)
                 && let Some(cached_signature) = cached_signature.as_ref()
-                && &room_signature(&room) != cached_signature
             {
-                needs_full = true;
-                needs_access = true;
-                needs_mode = true;
-                needs_direct = true;
-                needs_order = true;
+                let current_signature = room_signature(&room);
+                if &current_signature != cached_signature {
+                    facts.extend(cached_signature.changed_facts(&current_signature));
+                }
             }
+
+            let needs_full = full
+                || cached_signature.is_none()
+                || wrong_kind
+                || facts.iter().any(|fact| match fact {
+                    RoomListFact::Membership
+                    | RoomListFact::Profiles
+                    | RoomListFact::SpaceRelations => true,
+                    RoomListFact::Receipts | RoomListFact::LatestEvents => !is_space,
+                    _ => false,
+                });
+            let needs_access = full || facts.contains(&RoomListFact::Access);
+            let needs_mode =
+                full || reloaded_notifications || facts.contains(&RoomListFact::NotificationRules);
+            let needs_direct = !is_space && facts.contains(&RoomListFact::DirectTargets);
+            let needs_order = facts.contains(&RoomListFact::SpaceOrder);
 
             if needs_full {
                 let mode = if needs_mode
@@ -413,7 +571,6 @@ impl RoomListProjectionState {
                         .get(&room_id)
                         .and_then(|entry| entry.notification_mode)
                 };
-                let signature = room_signature(&room);
                 let access = if needs_access {
                     counters.access_projections = counters.access_projections.saturating_add(1);
                     matrix_room_access_facts(&room).await
@@ -430,7 +587,8 @@ impl RoomListProjectionState {
                 };
                 if is_space {
                     let (space, complete_members) =
-                        project_space_full(&room, &room_id, mode, ledger, &mut counters).await;
+                        project_space_full(&room, &room_id, ledger, &mut counters).await;
+                    let signature = room_signature(&room);
                     self.rooms.remove(&room_id);
                     self.spaces.insert(
                         room_id.clone(),
@@ -440,18 +598,20 @@ impl RoomListProjectionState {
                             notification_mode: mode,
                             signature,
                             access,
+                            covered_by_observed: observed_room,
                         },
                     );
                 } else {
-                    let (list_room, profiles) = project_room_full(
-                        &room,
-                        &room_id,
-                        direct_targets_by_room,
-                        mode,
-                        ledger,
-                        &mut counters,
-                    )
-                    .await;
+                    let (list_room, profiles, fully_read_event_id, private_read_receipt_event_id) =
+                        project_room_full(
+                            &room,
+                            &room_id,
+                            direct_targets_by_room,
+                            ledger,
+                            &mut counters,
+                        )
+                        .await;
+                    let signature = room_signature(&room);
                     self.spaces.remove(&room_id);
                     self.rooms.insert(
                         room_id.clone(),
@@ -461,11 +621,19 @@ impl RoomListProjectionState {
                             notification_mode: mode,
                             signature,
                             access,
+                            fully_read_event_id,
+                            private_read_receipt_event_id,
+                            covered_by_observed: observed_room,
                         },
                     );
                 }
             } else if is_space {
                 if let Some(cached) = self.spaces.get_mut(&room_id) {
+                    let touched = needs_mode
+                        || needs_access
+                        || needs_order
+                        || !facts.is_empty()
+                        || invalidation.observed_rooms.contains(&room_id);
                     if needs_mode {
                         cached.notification_mode = notification_mode_for_room(
                             self.notification_context.as_ref(),
@@ -481,11 +649,18 @@ impl RoomListProjectionState {
                     if needs_order {
                         cached.space.order = matrix_space_order(&room).await;
                     }
-                    if needs_direct {
-                        // Direct targets do not alter a Space row.
+                    if touched {
+                        cached.signature = room_signature(&room);
                     }
+                    let did_work = needs_mode || needs_access || needs_order;
+                    cached.covered_by_observed = observed_room && did_work;
                 }
             } else if let Some(cached) = self.rooms.get_mut(&room_id) {
+                let touched = needs_mode
+                    || needs_access
+                    || needs_direct
+                    || !facts.is_empty()
+                    || invalidation.observed_rooms.contains(&room_id);
                 if needs_mode {
                     cached.notification_mode =
                         notification_mode_for_room(self.notification_context.as_ref(), &room_id)
@@ -507,6 +682,11 @@ impl RoomListProjectionState {
                     cached.room.dm_user_ids = dm_user_ids;
                     cached.profiles = profiles;
                 }
+                if touched {
+                    cached.signature = room_signature(&room);
+                }
+                let did_work = needs_mode || needs_access || needs_direct;
+                cached.covered_by_observed = observed_room && did_work;
             }
 
             if is_space {
@@ -539,11 +719,15 @@ impl RoomListProjectionState {
         }
         snapshot.user_profiles = user_profiles.into_values().collect();
 
+        let mut seen_invited = BTreeSet::new();
         for room in invited_rooms {
             if room.state() != matrix_sdk::RoomState::Invited {
                 continue;
             }
             let room_id = room.room_id().to_string();
+            if !seen_invited.insert(room_id.clone()) {
+                continue;
+            }
             let signature = room_signature(&room);
             let forced = full
                 || invalidation
@@ -568,10 +752,120 @@ impl RoomListProjectionState {
         }
 
         self.counters = counters;
+        self.direct_targets_by_room = direct_targets_by_room.cloned();
         RoomListProjectionResult {
             snapshot,
             access_facts,
         }
+    }
+}
+
+fn all_room_list_facts() -> [RoomListFact; 9] {
+    [
+        RoomListFact::Membership,
+        RoomListFact::Profiles,
+        RoomListFact::SpaceRelations,
+        RoomListFact::SpaceOrder,
+        RoomListFact::Access,
+        RoomListFact::DirectTargets,
+        RoomListFact::NotificationRules,
+        RoomListFact::Receipts,
+        RoomListFact::LatestEvents,
+    ]
+}
+
+async fn room_fact_covered(
+    room: &matrix_sdk::Room,
+    cached: &CachedRoom,
+    fact: RoomListFact,
+) -> bool {
+    match fact {
+        RoomListFact::Access => {
+            let signature = room_signature(room);
+            signature.join_rule == cached.signature.join_rule
+                && signature.history_visibility == cached.signature.history_visibility
+        }
+        RoomListFact::DirectTargets => {
+            let signature = room_signature(room);
+            signature.direct_targets == cached.signature.direct_targets
+        }
+        RoomListFact::NotificationRules => false,
+        RoomListFact::SpaceOrder => true,
+        RoomListFact::Membership => {
+            let signature = room_signature(room);
+            signature.state == cached.signature.state
+                && signature.is_space == cached.signature.is_space
+                && signature.joined_members_count == cached.signature.joined_members_count
+                && signature.are_members_synced == cached.signature.are_members_synced
+                && signature.heroes == cached.signature.heroes
+        }
+        RoomListFact::Profiles => {
+            let signature = room_signature(room);
+            signature.cached_display_name == cached.signature.cached_display_name
+                && signature.avatar_url == cached.signature.avatar_url
+                && signature.name == cached.signature.name
+                && signature.topic == cached.signature.topic
+                && signature.is_favourite == cached.signature.is_favourite
+                && signature.is_low_priority == cached.signature.is_low_priority
+                && signature.heroes == cached.signature.heroes
+                && signature.encryption_state == cached.signature.encryption_state
+                && matrix_room_tags(room).await == cached.room.tags
+        }
+        RoomListFact::Receipts => {
+            let signature = room_signature(room);
+            signature.unread_messages == cached.signature.unread_messages
+                && signature.server_notifications == cached.signature.server_notifications
+                && signature.read_receipts == cached.signature.read_receipts
+                && signature.marked_unread == cached.signature.marked_unread
+                && matrix_room_fully_read_event_id(room).await == cached.fully_read_event_id
+                && matrix_room_private_read_receipt_event_id(room).await
+                    == cached.private_read_receipt_event_id
+        }
+        RoomListFact::SpaceRelations => {
+            matrix_parent_space_ids(room).await == cached.room.parent_space_ids
+        }
+        RoomListFact::LatestEvents => {
+            let signature = room_signature(room);
+            signature.latest_event == cached.signature.latest_event
+                && signature.recency_stamp == cached.signature.recency_stamp
+        }
+    }
+}
+
+async fn space_fact_covered(
+    room: &matrix_sdk::Room,
+    cached: &CachedSpace,
+    fact: RoomListFact,
+) -> bool {
+    match fact {
+        RoomListFact::Access => {
+            let signature = room_signature(room);
+            signature.join_rule == cached.signature.join_rule
+                && signature.history_visibility == cached.signature.history_visibility
+        }
+        RoomListFact::NotificationRules => false,
+        RoomListFact::Membership => {
+            let signature = room_signature(room);
+            signature.state == cached.signature.state
+                && signature.is_space == cached.signature.is_space
+                && signature.joined_members_count == cached.signature.joined_members_count
+                && signature.are_members_synced == cached.signature.are_members_synced
+                && signature.heroes == cached.signature.heroes
+        }
+        RoomListFact::Profiles => {
+            let signature = room_signature(room);
+            signature.cached_display_name == cached.signature.cached_display_name
+                && signature.avatar_url == cached.signature.avatar_url
+                && signature.name == cached.signature.name
+                && signature.topic == cached.signature.topic
+                && signature.is_favourite == cached.signature.is_favourite
+                && signature.is_low_priority == cached.signature.is_low_priority
+        }
+        RoomListFact::SpaceRelations => {
+            matrix_space_child_room_ids(room).await == cached.space.child_room_ids
+        }
+        RoomListFact::SpaceOrder => matrix_space_order(room).await == cached.space.order,
+        RoomListFact::DirectTargets | RoomListFact::Receipts | RoomListFact::LatestEvents => true,
     }
 }
 
@@ -623,7 +917,6 @@ async fn notification_mode_for_room(
 async fn project_space_full(
     room: &matrix_sdk::Room,
     room_id: &str,
-    notification_mode: Option<koushi_state::RoomNotificationMode>,
     _ledger: &mut SdkUnreadTraceLedger,
     counters: &mut RoomListProjectionCounters,
 ) -> (MatrixRoomListSpace, bool) {
@@ -632,7 +925,6 @@ async fn project_space_full(
     counters.membership_enumerations = counters.membership_enumerations.saturating_add(1);
     let member_user_ids = matrix_space_member_user_ids_no_sync(room).await;
     let complete_members = member_user_ids.is_some() && room.are_members_synced();
-    let _ = notification_mode;
     let space = MatrixRoomListSpace {
         space_id: room_id.to_owned(),
         raw_name: room
@@ -657,12 +949,15 @@ async fn project_room_full(
     room: &matrix_sdk::Room,
     room_id: &str,
     direct_targets_by_room: Option<&MatrixDirectTargetsByRoom>,
-    notification_mode: Option<koushi_state::RoomNotificationMode>,
     ledger: &mut SdkUnreadTraceLedger,
     counters: &mut RoomListProjectionCounters,
-) -> (MatrixRoomListRoom, BTreeMap<String, MatrixUserProfile>) {
+) -> (
+    MatrixRoomListRoom,
+    BTreeMap<String, MatrixUserProfile>,
+    Option<String>,
+    Option<String>,
+) {
     counters.room_projections = counters.room_projections.saturating_add(1);
-    let _ = notification_mode;
     let cached_display_name = room.cached_display_name();
     let display_name_placeholder = cached_display_name
         .as_ref()
@@ -748,14 +1043,19 @@ async fn project_room_full(
         recency_stamp,
         conversation_activity,
         latest_event,
-        fully_read_event_id,
-        private_read_receipt_event_id,
+        fully_read_event_id.clone(),
+        private_read_receipt_event_id.clone(),
         parent_space_ids,
         is_encrypted,
         joined_members,
     );
     list_room.display_name_placeholder = display_name_placeholder;
-    (list_room, profiles)
+    (
+        list_room,
+        profiles,
+        fully_read_event_id,
+        private_read_receipt_event_id,
+    )
 }
 
 async fn project_room_direct_fields(
