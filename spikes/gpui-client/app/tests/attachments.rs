@@ -3,8 +3,9 @@ extern crate gpui_kit as gpui;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{
-    AppContext as _, Entity, ExternalPaths, FileDropEvent, InputEvent as _, TestAppContext,
-    VisualTestContext, component::Root, test::TestWindowExt as _,
+    AppContext as _, ClipboardEntry, ClipboardItem, ClipboardString, Entity, ExternalPaths,
+    FileDropEvent, InputEvent as _, TestAppContext, VisualTestContext, component::Root,
+    test::TestWindowExt as _,
 };
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
@@ -105,6 +106,26 @@ fn notice(composer: &Entity<Composer>, vcx: &mut VisualTestContext) -> Option<St
     vcx.update(|_, cx| composer.read(cx).notice().map(|n| n.to_string()))
 }
 
+fn paste(vcx: &mut VisualTestContext, item: ClipboardItem) {
+    vcx.update(|_, cx| cx.write_to_clipboard(item));
+    vcx.update(|window, cx| window.press("secondary-v", cx));
+}
+
+fn draft(composer: &Entity<Composer>, vcx: &mut VisualTestContext) -> String {
+    vcx.update(|_, cx| composer.read(cx).text(cx))
+}
+
+fn external_path(path: &Path) -> ClipboardEntry {
+    ClipboardEntry::ExternalPaths(ExternalPaths([path.to_path_buf()].into_iter().collect()))
+}
+
+/// A small PDF header and trailer; enough to be a PDF file for paste handling.
+fn synthetic_pdf() -> Vec<u8> {
+    b"%PDF-1.4\n% SYNTHETIC-PDF-RAW-BYTES\n1 0 obj\n<< /Type /Catalog >>\nendobj\n\
+      trailer\n<< /Root 1 0 R >>\nstartxref\n0\n%%EOF\n"
+        .to_vec()
+}
+
 #[gpui_kit::test]
 fn dropped_files_pass_the_limits_and_are_never_deleted(cx: &mut TestAppContext) {
     let scratch = Scratch::new("attach-drop");
@@ -121,7 +142,7 @@ fn dropped_files_pass_the_limits_and_are_never_deleted(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn pasted_files_and_images_pass_the_limits_and_the_private_copy_goes(cx: &mut TestAppContext) {
-    use gpui_kit::{ClipboardEntry, ClipboardItem, Image, ImageFormat};
+    use gpui_kit::{Image, ImageFormat};
     let scratch = Scratch::new("attach-paste");
     let file = scratch.file("c.txt", b"three");
     let (composer, vcx) = open(cx, &scratch);
@@ -207,6 +228,109 @@ fn files_over_the_limits_are_refused_before_staging(cx: &mut TestAppContext) {
     let refs: Vec<&Path> = many.iter().map(PathBuf::as_path).collect();
     drop_files(vcx, &refs);
     assert_eq!(handed(&composer, vcx), 4 + MAX_LOCAL_UPLOAD_FILES as u64);
+}
+
+#[gpui_kit::test]
+fn a_pasted_synthetic_pdf_is_one_attachment_and_keeps_the_draft(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("attach-pdf");
+    let pdf = scratch.file("paper.pdf", &synthetic_pdf());
+    let (composer, vcx) = open(cx, &scratch);
+    vcx.update(|window, cx| composer.update(cx, |c, cx| c.type_text("existing draft", window, cx)));
+
+    paste(
+        vcx,
+        ClipboardItem {
+            entries: vec![external_path(&pdf)],
+        },
+    );
+    assert_eq!(handed(&composer, vcx), 1, "the PDF is one attachment");
+    assert_eq!(draft(&composer, vcx), "existing draft");
+    let text = draft(&composer, vcx);
+    assert!(!text.contains("%PDF") && !text.contains("SYNTHETIC-PDF-RAW-BYTES"));
+}
+
+#[gpui_kit::test]
+fn a_pasted_pdf_with_a_text_representation_adds_only_the_attachment(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("attach-pdf-text");
+    let bytes = synthetic_pdf();
+    let pdf = scratch.file("paper.pdf", &bytes);
+    let (composer, vcx) = open(cx, &scratch);
+    vcx.update(|window, cx| composer.update(cx, |c, cx| c.type_text("existing draft", window, cx)));
+
+    // The file name as the clipboard's text representation.
+    paste(
+        vcx,
+        ClipboardItem {
+            entries: vec![
+                external_path(&pdf),
+                ClipboardEntry::String(ClipboardString::new("paper.pdf".into())),
+            ],
+        },
+    );
+    assert_eq!(handed(&composer, vcx), 1);
+    assert_eq!(draft(&composer, vcx), "existing draft");
+
+    // The PDF bytes themselves as the clipboard's text representation.
+    let pdf_text = String::from_utf8(bytes).unwrap();
+    paste(
+        vcx,
+        ClipboardItem {
+            entries: vec![
+                ClipboardEntry::String(ClipboardString::new(pdf_text)),
+                external_path(&pdf),
+            ],
+        },
+    );
+    assert_eq!(handed(&composer, vcx), 2, "each paste adds one attachment");
+    assert_eq!(draft(&composer, vcx), "existing draft");
+    assert!(!draft(&composer, vcx).contains("%PDF"));
+}
+
+#[gpui_kit::test]
+fn plain_text_copied_from_a_pdf_viewer_still_pastes_as_text(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("attach-pdf-viewer-text");
+    let (composer, vcx) = open(cx, &scratch);
+    let copied = "Lemma 1. Text copied from a PDF viewer.";
+
+    paste(vcx, ClipboardItem::new_string(copied.into()));
+    assert_eq!(handed(&composer, vcx), 0);
+    assert_eq!(draft(&composer, vcx), copied);
+}
+
+#[gpui_kit::test]
+fn refused_or_failed_pasted_pdf_keeps_the_draft_and_reports_it(cx: &mut TestAppContext) {
+    use koushi_gpui_client::i18n::t;
+    let scratch = Scratch::new("attach-pdf-refused");
+    let empty = scratch.file("empty.pdf", b"");
+    let missing = scratch.0.join("missing.pdf");
+    let (composer, vcx) = open(cx, &scratch);
+    vcx.update(|window, cx| composer.update(cx, |c, cx| c.type_text("existing draft", window, cx)));
+
+    paste(
+        vcx,
+        ClipboardItem {
+            entries: vec![external_path(&empty)],
+        },
+    );
+    assert_eq!(handed(&composer, vcx), 0);
+    assert_eq!(draft(&composer, vcx), "existing draft");
+    assert_eq!(
+        notice(&composer, vcx).as_deref(),
+        Some(t("upload.preparationFailure.empty").as_ref())
+    );
+
+    paste(
+        vcx,
+        ClipboardItem {
+            entries: vec![external_path(&missing)],
+        },
+    );
+    assert_eq!(handed(&composer, vcx), 0);
+    assert_eq!(draft(&composer, vcx), "existing draft");
+    assert_eq!(
+        notice(&composer, vcx).as_deref(),
+        Some(t("upload.preparationFailed").as_ref())
+    );
 }
 
 const ROOM: &str = "!room:example.invalid";
