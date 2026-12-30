@@ -20,10 +20,10 @@ use gpui_kit::{
 use koushi_gpui_bridge::{
     protocol::{AppCommand, CoreCommand, RoomCommand},
     state::{
-        AppState, InviteHistoryReadiness, InviteOperationState, InviteScopeSelection,
-        InviteTargetCandidate, InviteTargetCandidateStatus, InviteWorkflowState,
-        RoomHistoryVisibility, RoomMemberMembership, RoomMemberRole, RoomMemberSummary,
-        RoomModerationAction, SessionState, normalize_cjk_search_text,
+        AppState, InviteDestinationKind, InviteHistoryReadiness, InviteOperationState,
+        InviteScopeSelection, InviteTargetCandidate, InviteTargetCandidateStatus,
+        InviteWorkflowState, RoomHistoryVisibility, RoomMemberMembership, RoomMemberRole,
+        RoomMemberSummary, RoomModerationAction, SessionState, normalize_cjk_search_text,
     },
 };
 
@@ -465,6 +465,20 @@ fn includes_earlier(visibility: RoomHistoryVisibility) -> bool {
     )
 }
 
+/// The catalogue id of the note next to an invite candidate, if it has one.
+fn invite_candidate_note(status: InviteTargetCandidateStatus) -> Option<&'static str> {
+    match status {
+        InviteTargetCandidateStatus::AlreadyInRoom => Some("dialog.inviteAlreadyInRoom"),
+        InviteTargetCandidateStatus::InvitedToRoom => Some("dialog.inviteInvitedToRoom"),
+        InviteTargetCandidateStatus::AlreadyInSpace => Some("dialog.inviteAlreadyInSpace"),
+        InviteTargetCandidateStatus::InvitedToSpace => Some("dialog.inviteInvitedToSpace"),
+        InviteTargetCandidateStatus::InvalidMatrixId => Some("dialog.inviteInvalidMatrixId"),
+        InviteTargetCandidateStatus::Selectable | InviteTargetCandidateStatus::AlreadySelected => {
+            None
+        }
+    }
+}
+
 const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl InviteDialog {
@@ -595,6 +609,11 @@ impl Render for InviteDialog {
         }
         let state = self.store.read(cx).state().clone();
         let workflow = &state.invite_workflow;
+        let destination_kind = workflow
+            .scope_plan
+            .as_ref()
+            .map(|plan| plan.destination_kind)
+            .unwrap_or(InviteDestinationKind::Room);
         let mine = workflow.query.room_id.as_deref() == Some(self.room_id.as_str());
         let mut candidates: Vec<InviteTargetCandidate> = Vec::new();
         if mine {
@@ -660,18 +679,10 @@ impl Render for InviteDialog {
                     .overflow_y_scrollbar()
                     .id("invite-candidates")
                     .children(candidates.iter().map(|c| {
-                        let selectable = c.status == InviteTargetCandidateStatus::Selectable;
+                        let selectable = c.status.is_selectable_for(destination_kind);
                         let user_id = c.user_id.clone();
                         let picture = c.avatar.clone();
-                        let note = match c.status {
-                            InviteTargetCandidateStatus::AlreadyInDestination => {
-                                Some(t("dialog.inviteAlreadyInSpace"))
-                            }
-                            InviteTargetCandidateStatus::InvalidMatrixId => {
-                                Some(t("dialog.inviteInvalidMatrixId"))
-                            }
-                            _ => None,
-                        };
+                        let note = invite_candidate_note(c.status).map(t);
                         h_flex()
                             .gap_2()
                             .py_1()
@@ -896,6 +907,46 @@ mod tests {
         assert_eq!(matching(&members, " ALI "), vec![0]);
         assert_eq!(matching(&members, "@b:"), vec![1]);
         assert!(matching(&members, "carol").is_empty());
+    }
+
+    #[core::prelude::v1::test]
+    fn invite_candidate_note_matches_the_membership_and_exists_everywhere() {
+        assert_eq!(
+            invite_candidate_note(InviteTargetCandidateStatus::Selectable),
+            None
+        );
+        assert_eq!(
+            invite_candidate_note(InviteTargetCandidateStatus::AlreadySelected),
+            None
+        );
+        assert_eq!(
+            invite_candidate_note(InviteTargetCandidateStatus::AlreadyInRoom),
+            Some("dialog.inviteAlreadyInRoom")
+        );
+        assert_eq!(
+            invite_candidate_note(InviteTargetCandidateStatus::InvitedToRoom),
+            Some("dialog.inviteInvitedToRoom")
+        );
+        assert_eq!(
+            invite_candidate_note(InviteTargetCandidateStatus::AlreadyInSpace),
+            Some("dialog.inviteAlreadyInSpace")
+        );
+        assert_eq!(
+            invite_candidate_note(InviteTargetCandidateStatus::InvitedToSpace),
+            Some("dialog.inviteInvitedToSpace")
+        );
+        assert_eq!(
+            invite_candidate_note(InviteTargetCandidateStatus::InvalidMatrixId),
+            Some("dialog.inviteInvalidMatrixId")
+        );
+        for id in [
+            "dialog.inviteAlreadyInRoom",
+            "dialog.inviteInvitedToRoom",
+            "dialog.inviteAlreadyInSpace",
+            "dialog.inviteInvitedToSpace",
+        ] {
+            crate::i18n::assert_in_every_catalogue(id);
+        }
     }
 
     #[core::prelude::v1::test]

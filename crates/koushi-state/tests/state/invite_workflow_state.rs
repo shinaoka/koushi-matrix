@@ -71,6 +71,36 @@ fn room_member(user_id: &str, display_label: &str) -> RoomMemberSummary {
     }
 }
 
+fn space_member(user_id: &str, display_label: &str, membership: &str) -> serde_json::Value {
+    serde_json::json!({
+        "user_id": user_id,
+        "display_name": display_label,
+        "display_label": display_label,
+        "original_display_label": display_label,
+        "avatar_url": null,
+        "power_level": 0,
+        "role": "user",
+        "membership": membership,
+        "child_room_ids": [],
+        "invite_pending": false,
+        "role_options": [],
+    })
+}
+
+fn space_summary(space_id: &str, display_name: &str) -> SpaceSummary {
+    SpaceSummary {
+        space_id: space_id.to_owned(),
+        raw_name: None,
+        display_name: display_name.to_owned(),
+        avatar: None,
+        join_rule: None,
+        topic: None,
+        child_room_ids: Vec::new(),
+        parent_side_child_room_ids: Vec::new(),
+        order: None,
+    }
+}
+
 fn room_settings(room_id: &str, members: Vec<RoomMemberSummary>) -> RoomSettingsSnapshot {
     RoomSettingsSnapshot {
         room_id: room_id.to_owned(),
@@ -649,6 +679,269 @@ fn invite_batch_completion_records_already_in_space_as_notice_and_keeps_room_res
 }
 
 #[test]
+fn invite_candidate_status_separates_room_and_space_membership() {
+    let mut state = ready_room_with_parent_space();
+    let dave = "@dave:example.org";
+    let eve = "@eve:example.org";
+    for (user_id, label) in [
+        (ALICE, "Person Alice"),
+        (BOB, "Person Bob"),
+        (CAROL, "Person Carol"),
+        (dave, "Person Dave"),
+        (eve, "Person Eve"),
+    ] {
+        state.profile.users.insert(
+            user_id.to_owned(),
+            user_profile(user_id, label, &["person"]),
+        );
+    }
+    let mut bob_member = room_member(BOB, "Person Bob");
+    bob_member.membership = koushi_state::RoomMemberMembership::Invited;
+    let mut eve_member = room_member(eve, "Person Eve");
+    eve_member.membership = koushi_state::RoomMemberMembership::Knocked;
+    state.room_management.selected_room_id = Some(ROOM_A.to_owned());
+    state.room_management.settings = Some(room_settings(
+        ROOM_A,
+        vec![room_member(ALICE, "Person Alice"), bob_member, eve_member],
+    ));
+    state.space_members = serde_json::from_value(serde_json::json!({
+        "selected_space_id": SPACE_A,
+        "generation": 1,
+        "space_joined": [
+            space_member(ALICE, "Person Alice", "space_joined"),
+            space_member(CAROL, "Person Carol", "space_joined"),
+        ],
+        "space_invited": [space_member(dave, "Person Dave", "space_invited")],
+        "child_room_only": [],
+        "child_room_count": 0,
+        "complete_child_room_count": 0,
+        "incomplete_child_room_count": 0,
+        "can_edit_roles": false,
+        "operation": {"kind": "idle"},
+    }))
+    .unwrap();
+
+    reduce(
+        &mut state,
+        AppAction::InviteWorkflowOpened {
+            room_id: ROOM_A.to_owned(),
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::InviteTargetQueryChanged {
+            room_id: ROOM_A.to_owned(),
+            query: "person".to_owned(),
+        },
+    );
+    let status = |state: &AppState, user_id: &str| {
+        state
+            .invite_workflow
+            .query
+            .candidates
+            .iter()
+            .find(|candidate| candidate.user_id == user_id)
+            .expect("candidate")
+            .status
+    };
+    assert_eq!(
+        status(&state, ALICE),
+        InviteTargetCandidateStatus::AlreadyInRoom
+    );
+    assert_eq!(
+        status(&state, BOB),
+        InviteTargetCandidateStatus::InvitedToRoom
+    );
+    assert_eq!(
+        status(&state, CAROL),
+        InviteTargetCandidateStatus::AlreadyInSpace
+    );
+    assert_eq!(
+        status(&state, dave),
+        InviteTargetCandidateStatus::InvitedToSpace
+    );
+    assert_eq!(status(&state, eve), InviteTargetCandidateStatus::Selectable);
+
+    // Being in the parent Space alone still lets the person be invited to the room.
+    for user_id in [CAROL, dave] {
+        reduce(
+            &mut state,
+            AppAction::InviteTargetSelected {
+                room_id: ROOM_A.to_owned(),
+                user_id: user_id.to_owned(),
+            },
+        );
+    }
+    assert_eq!(
+        state
+            .invite_workflow
+            .selected_targets
+            .iter()
+            .map(|target| target.user_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![CAROL, dave]
+    );
+
+    // A room in no Space calls a joined member "in the room" too.
+    let mut no_space = ready_with_room(ROOM_A);
+    no_space.profile.users.insert(
+        ALICE.to_owned(),
+        user_profile(ALICE, "Person Alice", &["person"]),
+    );
+    no_space.room_management.settings = Some(room_settings(
+        ROOM_A,
+        vec![room_member(ALICE, "Person Alice")],
+    ));
+    reduce(
+        &mut no_space,
+        AppAction::InviteTargetQueryChanged {
+            room_id: ROOM_A.to_owned(),
+            query: "person".to_owned(),
+        },
+    );
+    assert_eq!(
+        no_space.invite_workflow.query.candidates[0].status,
+        InviteTargetCandidateStatus::AlreadyInRoom
+    );
+}
+
+#[test]
+fn invite_candidate_status_separates_space_membership_for_space_destination() {
+    let mut state = ready_state();
+    state.spaces.push(space_summary(SPACE_A, "Project Space"));
+    for (user_id, label) in [
+        (ALICE, "Person Alice"),
+        (BOB, "Person Bob"),
+        (CAROL, "Person Carol"),
+    ] {
+        state.profile.users.insert(
+            user_id.to_owned(),
+            user_profile(user_id, label, &["person"]),
+        );
+    }
+    state.space_members = serde_json::from_value(serde_json::json!({
+        "selected_space_id": SPACE_A,
+        "generation": 1,
+        "space_joined": [space_member(ALICE, "Person Alice", "space_joined")],
+        "space_invited": [space_member(BOB, "Person Bob", "space_invited")],
+        "child_room_only": [space_member(CAROL, "Person Carol", "child_room_only")],
+        "child_room_count": 1,
+        "complete_child_room_count": 1,
+        "incomplete_child_room_count": 0,
+        "can_edit_roles": false,
+        "operation": {"kind": "idle"},
+    }))
+    .unwrap();
+    reduce(
+        &mut state,
+        AppAction::InviteWorkflowOpened {
+            room_id: SPACE_A.to_owned(),
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::InviteTargetQueryChanged {
+            room_id: SPACE_A.to_owned(),
+            query: "person".to_owned(),
+        },
+    );
+    let status = |state: &AppState, user_id: &str| {
+        state
+            .invite_workflow
+            .query
+            .candidates
+            .iter()
+            .find(|candidate| candidate.user_id == user_id)
+            .expect("candidate")
+            .status
+    };
+    assert_eq!(
+        status(&state, ALICE),
+        InviteTargetCandidateStatus::AlreadyInSpace
+    );
+    assert_eq!(
+        status(&state, BOB),
+        InviteTargetCandidateStatus::InvitedToSpace
+    );
+    assert_eq!(
+        status(&state, CAROL),
+        InviteTargetCandidateStatus::Selectable
+    );
+    assert_inert(
+        &mut state,
+        AppAction::InviteTargetSelected {
+            room_id: SPACE_A.to_owned(),
+            user_id: ALICE.to_owned(),
+        },
+    );
+    reduce(
+        &mut state,
+        AppAction::InviteTargetSelected {
+            room_id: SPACE_A.to_owned(),
+            user_id: CAROL.to_owned(),
+        },
+    );
+    assert_eq!(
+        state
+            .invite_workflow
+            .selected_targets
+            .iter()
+            .map(|target| target.user_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![CAROL]
+    );
+
+    // Space settings carry the same membership before the projection loads.
+    let mut from_settings = ready_state();
+    from_settings
+        .spaces
+        .push(space_summary(SPACE_A, "Project Space"));
+    for (user_id, label) in [(ALICE, "Person Alice"), (BOB, "Person Bob")] {
+        from_settings.profile.users.insert(
+            user_id.to_owned(),
+            user_profile(user_id, label, &["person"]),
+        );
+    }
+    let mut bob_member = room_member(BOB, "Person Bob");
+    bob_member.membership = koushi_state::RoomMemberMembership::Invited;
+    from_settings.room_management.settings = Some(room_settings(
+        SPACE_A,
+        vec![room_member(ALICE, "Person Alice"), bob_member],
+    ));
+    reduce(
+        &mut from_settings,
+        AppAction::InviteWorkflowOpened {
+            room_id: SPACE_A.to_owned(),
+        },
+    );
+    reduce(
+        &mut from_settings,
+        AppAction::InviteTargetQueryChanged {
+            room_id: SPACE_A.to_owned(),
+            query: "person".to_owned(),
+        },
+    );
+    let status = |state: &AppState, user_id: &str| {
+        state
+            .invite_workflow
+            .query
+            .candidates
+            .iter()
+            .find(|candidate| candidate.user_id == user_id)
+            .expect("candidate")
+            .status
+    };
+    assert_eq!(
+        status(&from_settings, ALICE),
+        InviteTargetCandidateStatus::AlreadyInSpace
+    );
+    assert_eq!(
+        status(&from_settings, BOB),
+        InviteTargetCandidateStatus::InvitedToSpace
+    );
+}
+
+#[test]
 fn invite_workflow_clears_on_logout() {
     let mut state = ready_with_room(ROOM_A);
 
@@ -1008,7 +1301,7 @@ fn invite_target_selection_and_removal_require_current_selectable_state() {
     );
     assert_eq!(
         state.invite_workflow.query.candidates[0].status,
-        InviteTargetCandidateStatus::AlreadyInDestination
+        InviteTargetCandidateStatus::AlreadyInRoom
     );
     assert_inert(
         &mut state,

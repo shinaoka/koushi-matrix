@@ -2309,7 +2309,10 @@ export type InviteTargetCandidateSource =
 export type InviteTargetCandidateStatus =
   | "selectable"
   | "alreadySelected"
-  | "alreadyInDestination"
+  | "alreadyInRoom"
+  | "invitedToRoom"
+  | "alreadyInSpace"
+  | "invitedToSpace"
   | "invalidMatrixId";
 
 export interface InviteSelectedTarget {
