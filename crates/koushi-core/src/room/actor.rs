@@ -205,6 +205,10 @@ pub(crate) enum RoomMessage {
     InspectObservationGeneration {
         response: oneshot::Sender<Option<u64>>,
     },
+    #[cfg(test)]
+    TestSetKnownRooms {
+        room_ids: Vec<String>,
+    },
     /// Ordered shutdown.
     Shutdown,
 }
@@ -298,6 +302,17 @@ impl RoomActorHandle {
             .borrow()
             .as_ref()
             .map(|binding| (binding.session.clone(), binding.handle.clone()))
+    }
+
+    #[cfg(test)]
+    pub(super) async fn test_set_known_rooms(
+        &self,
+        room_ids: impl IntoIterator<Item = String>,
+    ) -> bool {
+        self.send(RoomMessage::TestSetKnownRooms {
+            room_ids: room_ids.into_iter().collect(),
+        })
+        .await
     }
 
     #[cfg(any(test, feature = "test-hooks"))]
@@ -970,6 +985,12 @@ impl RoomActor {
                 #[cfg(test)]
                 RoomMessage::InspectObservationGeneration { response } => {
                     let _ = response.send(self.room_list_backend_generation);
+                }
+                #[cfg(test)]
+                RoomMessage::TestSetKnownRooms { room_ids } => {
+                    if let Ok(mut known) = self.known_room_ids.write() {
+                        *known = room_ids.into_iter().collect();
+                    }
                 }
             }
         }
