@@ -90,6 +90,14 @@ fn start_bridge(tag: &str) -> (Bridge, futures::channel::mpsc::UnboundedReceiver
     Bridge::start(dir).unwrap()
 }
 
+fn bridge_request_id(msg: &BridgeMsg) -> Option<RequestId> {
+    match msg {
+        BridgeMsg::Failed { request_id, .. }
+        | BridgeMsg::Event(CoreEvent::IntentLifecycle { request_id, .. }) => Some(*request_id),
+        _ => None,
+    }
+}
+
 fn drain_bridge_requests(
     rx: &mut futures::channel::mpsc::UnboundedReceiver<BridgeMsg>,
     timeout: Duration,
@@ -98,17 +106,65 @@ fn drain_bridge_requests(
     let mut ids = Vec::new();
     loop {
         while let Ok(msg) = rx.try_recv() {
-            match msg {
-                BridgeMsg::Failed { request_id, .. }
-                | BridgeMsg::Event(CoreEvent::IntentLifecycle { request_id, .. }) => {
-                    ids.push(request_id);
-                }
-                _ => {}
+            if let Some(request_id) = bridge_request_id(&msg) {
+                ids.push(request_id);
             }
         }
         if !ids.is_empty() || std::time::Instant::now() >= deadline {
             return ids;
         }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Drains request ids until the bridge has been quiet for `quiet`, bounded by
+/// `timeout`.
+fn drain_bridge_request_ids_until_quiet(
+    rx: &mut futures::channel::mpsc::UnboundedReceiver<BridgeMsg>,
+    quiet: Duration,
+    timeout: Duration,
+) -> Vec<RequestId> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut last_activity = std::time::Instant::now();
+    let mut ids = Vec::new();
+    loop {
+        let mut received = false;
+        while let Ok(msg) = rx.try_recv() {
+            received = true;
+            if let Some(request_id) = bridge_request_id(&msg) {
+                ids.push(request_id);
+            }
+        }
+        if received {
+            last_activity = std::time::Instant::now();
+        }
+        if last_activity.elapsed() >= quiet || std::time::Instant::now() >= deadline {
+            return ids;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Waits for a request id not in `seen`, i.e. the invite-search request sent
+/// after typing.
+fn wait_for_new_bridge_request(
+    rx: &mut futures::channel::mpsc::UnboundedReceiver<BridgeMsg>,
+    seen: &[RequestId],
+    timeout: Duration,
+) -> RequestId {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        while let Ok(msg) = rx.try_recv() {
+            if let Some(request_id) = bridge_request_id(&msg) {
+                if !seen.contains(&request_id) {
+                    return request_id;
+                }
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for SearchInviteTargets request id"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -983,17 +1039,18 @@ fn space_members_renders_invite_search_failed_inline(cx: &mut TestAppContext) {
     });
     vcx.simulate_resize(size(px(400.), px(560.)));
     settle(vcx);
-    let _ = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(200));
+    let initial_reqs = drain_bridge_request_ids_until_quiet(
+        &mut bridge_rx,
+        Duration::from_millis(200),
+        Duration::from_millis(2_000),
+    );
 
     vcx.simulate_input("alice");
     vcx.executor().advance_clock(Duration::from_millis(300));
     settle(vcx);
 
-    let reqs = drain_bridge_requests(&mut bridge_rx, Duration::from_millis(500));
-    let search_req = reqs
-        .into_iter()
-        .last()
-        .expect("SearchInviteTargets request id");
+    let search_req =
+        wait_for_new_bridge_request(&mut bridge_rx, &initial_reqs, Duration::from_millis(2_000));
     tx.unbounded_send(BridgeMsg::Failed {
         request_id: search_req,
         failure: CoreFailure::RoomOperationFailed {
@@ -1001,10 +1058,16 @@ fn space_members_renders_invite_search_failed_inline(cx: &mut TestAppContext) {
         },
     })
     .unwrap();
-    settle(vcx);
 
-    let shown = painted(vcx);
     let expected = t("dialog.inviteSearchFailed");
+    let mut shown = Vec::new();
+    for _ in 0..32 {
+        settle(vcx);
+        shown = painted(vcx);
+        if contains_text(&shown, expected.as_ref()) {
+            break;
+        }
+    }
     assert!(
         contains_text(&shown, expected.as_ref()),
         "missing {expected:?} in {shown:?}"
