@@ -163,14 +163,7 @@ async fn sdk_wire_state_inventory_has_deliberate_projection() {
             expected,
             "{ty}"
         );
-        assert_eq!(projection.body.is_some(), expected.is_some(), "{ty}");
-        assert!(
-            !projection
-                .body
-                .as_deref()
-                .unwrap_or_default()
-                .contains("Unsupported event:")
-        );
+        assert!(projection.body.is_none(), "{ty}");
         if ty == "m.room.tombstone" {
             assert_eq!(
                 projection
@@ -201,13 +194,9 @@ fn topic_and_avatar_changes_preserve_removal_and_redaction_meaning() {
         ("New", Some("Old"), TimelineNoticeI18nKey::RoomTopicChanged),
         ("", Some("Old"), TimelineNoticeI18nKey::RoomTopicRemoved),
     ] {
-        assert_eq!(
-            other_state_projection(&topic(current, previous))
-                .notice_i18n
-                .unwrap()
-                .key,
-            expected
-        );
+        let projection = other_state_projection(&topic(current, previous));
+        assert!(projection.body.is_none());
+        assert_eq!(projection.notice_i18n.unwrap().key, expected);
     }
     let removed = AnyOtherStateEventContentChange::RoomAvatar(StateEventContentChange::Original {
         content: RoomAvatarEventContent::new(),
@@ -259,13 +248,9 @@ fn malformed_calls_and_decryption_have_distinct_localized_notices() {
             TimelineNoticeI18nKey::UnableToDecrypt,
         ),
     ] {
-        assert_eq!(
-            message_projection_from_timeline_content(&content)
-                .notice_i18n
-                .unwrap()
-                .key,
-            expected
-        );
+        let projection = message_projection_from_timeline_content(&content);
+        assert!(projection.body.is_none());
+        assert_eq!(projection.notice_i18n.unwrap().key, expected);
     }
     assert!(
         message_projection_from_timeline_content(&TimelineItemContent::MsgLike(
@@ -620,7 +605,7 @@ fn pinned_events_notice_distinguishes_a_single_pin_or_unpin() {
         pin.notice_i18n.unwrap().key,
         TimelineNoticeI18nKey::RoomPinnedEventPinned
     );
-    assert_eq!(pin.body.as_deref(), Some("pinned a message"));
+    assert!(pin.body.is_none());
     assert_eq!(pin.message_kind, TimelineMessageKind::Notice);
     assert!(!pin.body_is_user_content);
 
@@ -632,7 +617,7 @@ fn pinned_events_notice_distinguishes_a_single_pin_or_unpin() {
         unpin.notice_i18n.unwrap().key,
         TimelineNoticeI18nKey::RoomPinnedEventUnpinned
     );
-    assert_eq!(unpin.body.as_deref(), Some("unpinned a message"));
+    assert!(unpin.body.is_none());
 
     // The first pin in a room has no previous state; Element Web treats that as
     // an empty list, so it still reads as a single pin.
@@ -659,7 +644,7 @@ fn pinned_events_notice_distinguishes_a_single_pin_or_unpin() {
             generic.notice_i18n.unwrap().key,
             TimelineNoticeI18nKey::RoomPinnedEvents
         );
-        assert_eq!(generic.body.as_deref(), Some("updated pinned messages"));
+        assert!(generic.body.is_none());
     }
 
     // Duplicates and reordering are still one change, because the lists are
