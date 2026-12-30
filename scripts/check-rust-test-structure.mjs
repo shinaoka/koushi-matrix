@@ -1224,8 +1224,11 @@ export function checkSdkPinnedEventMethods() {
   const pin = rustItemBody(source, "pub async fn pin_event");
   const unpin = rustItemBody(source, "pub async fn unpin_event");
   const failures = [];
-  if (!pin?.includes(".pin_event(&event_id)")) failures.push(sourceContractFailure(rule, "pin_event does not call the SDK pin method"));
-  if (!unpin?.includes(".unpin_event(&event_id)")) failures.push(sourceContractFailure(rule, "unpin_event does not call the SDK unpin method"));
+  for (const [name, body] of [["pin_event", pin], ["unpin_event", unpin]]) {
+    if (!body?.includes("load_server_pinned_events(&room)")) failures.push(sourceContractFailure(rule, `${name} does not load the server's pinned state`));
+    if (!body?.includes("room.send_state_event(content)")) failures.push(sourceContractFailure(rule, `${name} does not write the updated pinned list as a state event`));
+    if (body?.includes(`.${name}(`)) failures.push(sourceContractFailure(rule, `${name} must not use the SDK cached-state pin method`));
+  }
   return failures;
 }
 
@@ -1248,23 +1251,38 @@ export function checkSdkRoomManagementMethods() {
 
 export function checkSdkJoinedRoomListDirectDetection() {
   const rule = "sdk.room_projection.async_direct_detection";
-  const body = rustItemBody(readRustSource("crates/koushi-sdk/src/room_projection.rs"), "async fn matrix_room_list_snapshot_from_rooms");
+  const cache = readRustSource("crates/koushi-sdk/src/room_projection/cache.rs");
+  const bodies = [
+    ["project_room_full", rustItemBody(cache, "async fn project_room_full")],
+    ["project_room_direct_fields", rustItemBody(cache, "async fn project_room_direct_fields")],
+  ];
   const failures = [];
-  for (const fragment of ["room.is_direct().await", "unwrap_or_else(|_| room.is_dm())"]) {
-    if (!body?.includes(fragment)) failures.push(sourceContractFailure(rule, `joined room projection is missing ${fragment}`));
+  for (const [name, body] of bodies) {
+    for (const fragment of ["room.is_direct().await", "unwrap_or_else(|_| room.is_dm())"]) {
+      if (!body?.includes(fragment)) failures.push(sourceContractFailure(rule, `${name} is missing ${fragment}`));
+    }
   }
   return failures;
 }
 
 export function checkSdkJoinedRoomListAvoidsFullMemberScans() {
   const rule = "sdk.room_projection.no_full_member_scan";
-  const body = rustItemBody(readRustSource("crates/koushi-sdk/src/room_projection.rs"), "async fn matrix_room_list_snapshot_from_rooms");
+  const projection = readRustSource("crates/koushi-sdk/src/room_projection.rs");
+  const cache = readRustSource("crates/koushi-sdk/src/room_projection/cache.rs");
+  const body = [
+    rustItemBody(projection, "async fn matrix_room_list_snapshot_from_rooms"),
+    rustItemBody(cache, "async fn project_room_full"),
+    rustItemBody(cache, "async fn project_space_full"),
+  ].filter(Boolean).join("\n");
   const failures = [];
-  for (const fragment of ["room.joined_members_count()", "matrix_space_member_user_ids_no_sync(&room).await"]) {
-    if (!body?.includes(fragment)) failures.push(sourceContractFailure(rule, `room-list projection is missing ${fragment}`));
+  if (!body.includes("room.joined_members_count()")) {
+    failures.push(sourceContractFailure(rule, "room-list projection is missing room.joined_members_count()"));
+  }
+  if (!body.includes("matrix_space_member_user_ids_no_sync(room).await") && !body.includes("matrix_space_member_user_ids_no_sync(&room).await")) {
+    failures.push(sourceContractFailure(rule, "room-list projection is missing matrix_space_member_user_ids_no_sync(...).await"));
   }
   for (const fragment of ["collect_active_member_profiles", "room.members(matrix_sdk::RoomMemberships::ACTIVE)", "joined_user_ids"]) {
-    if (body?.includes(fragment)) failures.push(sourceContractFailure(rule, `room-list projection contains forbidden full-member path ${fragment}`));
+    if (body.includes(fragment)) failures.push(sourceContractFailure(rule, `room-list projection contains forbidden full-member path ${fragment}`));
   }
   return failures;
 }

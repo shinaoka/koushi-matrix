@@ -129,7 +129,7 @@ pub fn starts_with_sender(id: &str) -> bool {
 /// Native-client texts introduced while `apps/desktop` is frozen (#2780).
 /// Kept here in every language so the shared catalogue is not edited.
 fn native_text(id: &str, tag: &str) -> Option<&'static str> {
-    let texts: [(&str, [&str; 5]); 16] = [
+    let texts: [(&str, [&str; 5]); 19] = [
         (
             "indexing.roomSection",
             [
@@ -282,6 +282,36 @@ fn native_text(id: &str, tag: &str) -> Option<&'static str> {
                 "Space에서 상속됨: {space}",
                 "继承自 Space：{space}",
                 "繼承自 Space：{space}",
+            ],
+        ),
+        (
+            "dialog.inviteAlreadyInRoom",
+            [
+                "Already in the room",
+                "既にルームにいます",
+                "이미 방에 있음",
+                "已在房间中",
+                "已在聊天室中",
+            ],
+        ),
+        (
+            "dialog.inviteInvitedToRoom",
+            [
+                "Already invited to the room",
+                "既にルームに招待されています",
+                "이미 방에 초대됨",
+                "已受邀加入房间",
+                "已受邀加入聊天室",
+            ],
+        ),
+        (
+            "dialog.inviteInvitedToSpace",
+            [
+                "Already invited to the Space",
+                "既にスペースに招待されています",
+                "이미 스페이스에 초대됨",
+                "已受邀加入空间",
+                "已受邀加入空間",
             ],
         ),
     ];

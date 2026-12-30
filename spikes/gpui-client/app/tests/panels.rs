@@ -183,6 +183,124 @@ fn a_scheduled_message_is_edited_with_its_mention(cx: &mut TestAppContext) {
     assert!(written.plain_body().ends_with(" first\nsecond more"));
 }
 
+/// A scheduled message cannot carry attachments, so a file pasted into its
+/// edit box is refused with a notice and the draft is left alone (#2825).
+#[gpui::test]
+fn pasting_a_file_into_a_scheduled_edit_is_refused(cx: &mut TestAppContext) {
+    use gpui_kit::{ClipboardEntry, ClipboardItem, ExternalPaths, Image, ImageFormat};
+    use koushi_gpui_bridge::state::{ComposerDocument, ComposerInline, ScheduledSendsListState};
+    use koushi_gpui_client::{composer::field, panels::scheduled::ScheduledPanel};
+    cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
+    let dir = std::env::temp_dir().join(format!("koushi-gpui-sched-paste-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (bridge, rx) = Bridge::start(dir.join("data")).unwrap();
+    drop(rx);
+    let file = dir.join("report.pdf");
+    std::fs::write(&file, b"%PDF-1.7 bytes").unwrap();
+    let document = ComposerDocument::new(vec![ComposerInline::Text {
+        text: "keep me".into(),
+    }]);
+    let mut state = AppState::default();
+    state.scheduled_sends_list =
+        serde_json::from_value::<ScheduledSendsListState>(serde_json::json!({
+            "kind": "open",
+            "scope": {"kind": "home"},
+            "capability": "localFallback",
+            "items": [{
+                "scheduled_id": "s1",
+                "room_id": "!room:example.invalid",
+                "body": document.plain_body(),
+                "document": document,
+                "send_at_ms": 4_000_000_000_000u64,
+                "handle": {"kind": "local"},
+            }],
+        }))
+        .unwrap();
+    let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| ScheduledPanel::new(store.clone(), cx));
+        Root::new(view, window, cx)
+    });
+    let settle = |cx: &mut gpui_kit::VisualTestContext| {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    };
+    settle(cx);
+    cx.update(|window, cx| {
+        let edit = gpui_kit::SharedString::from("sched-edit-s1");
+        window.click(edit, cx);
+    });
+    settle(cx);
+    let written = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| {
+            let field = field::focused(window, cx).expect("the edit box is focused");
+            field.read(cx).text(cx)
+        })
+    };
+    let notice = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, _| window.try_find("sched-files-refused").is_some())
+    };
+    let paste = |cx: &mut gpui_kit::VisualTestContext, item: ClipboardItem| {
+        cx.update(|_, cx| cx.write_to_clipboard(item));
+        cx.update(|window, cx| window.press("secondary-v", cx));
+        settle(cx);
+    };
+    assert_eq!(written(cx), "keep me");
+    assert!(!notice(cx));
+
+    // An ordinary file copy carries the path and the file name as text: the
+    // name must not land in the message.
+    paste(
+        cx,
+        ClipboardItem {
+            entries: vec![
+                ClipboardEntry::ExternalPaths(ExternalPaths([file.clone()].into_iter().collect())),
+                ClipboardEntry::String("report.pdf".to_string().into()),
+            ],
+        },
+    );
+    assert_eq!(written(cx), "keep me");
+    assert!(notice(cx));
+
+    // A clipboard holding the file's bytes as text is refused as well.
+    paste(
+        cx,
+        ClipboardItem {
+            entries: vec![
+                ClipboardEntry::ExternalPaths(ExternalPaths([file.clone()].into_iter().collect())),
+                ClipboardEntry::String("%PDF-1.7 bytes".to_string().into()),
+            ],
+        },
+    );
+    assert_eq!(written(cx), "keep me");
+    assert!(notice(cx));
+
+    // A copied picture is refused too.
+    paste(
+        cx,
+        ClipboardItem {
+            entries: vec![ClipboardEntry::Image(Image::from_bytes(
+                ImageFormat::Png,
+                vec![1, 2, 3],
+            ))],
+        },
+    );
+    assert_eq!(written(cx), "keep me");
+    assert!(notice(cx));
+
+    // Plain text still pastes, and the notice goes away.
+    paste(cx, ClipboardItem::new_string(" and more".into()));
+    assert_eq!(written(cx), "keep me and more");
+    assert!(!notice(cx));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 mod navigation {
     use std::sync::Arc;
 

@@ -333,7 +333,7 @@ mod image_tests {
             "{code}{split}<blockquote>😀 {url} see details</blockquote><p><span data-mx-spoiler>{spoiler}</span></p>"
         );
         let linked_quote = format!(
-            "{code}{split}<blockquote><p>😀 <a href=\"{url}\">{url}</a> see details</p></blockquote>"
+            "{code}{split}<blockquote>😀 <a href=\"{url}\">{url}</a> see details</blockquote>"
         );
         assert_eq!(
             link_formatted_html(&sanitize_html(&html, false)),

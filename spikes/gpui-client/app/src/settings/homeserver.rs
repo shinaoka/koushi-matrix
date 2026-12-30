@@ -4,8 +4,9 @@
 //! refused change never looks saved.
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
-        Disableable as _, Sizable as _,
+        Disableable as _, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputState},
@@ -117,6 +118,7 @@ pub struct HomeserverPage {
     keyword_error: Option<SharedString>,
     address: Entity<InputState>,
     adding_address: bool,
+    email_why_open: bool,
     chosen_address: Option<String>,
     password: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
@@ -155,6 +157,7 @@ impl HomeserverPage {
             keyword_error: None,
             address,
             adding_address: false,
+            email_why_open: false,
             chosen_address: None,
             password,
             _subscriptions: vec![observe, typing, address_typing, password_typing],
@@ -570,6 +573,41 @@ impl HomeserverPage {
                 }))
                 .when(verified.is_empty(), |this| {
                     this.child(crate::ui::muted(t("settings.emailRegisteredNone"), cx))
+                })
+                .when(!verified.is_empty(), |this| {
+                    let open = self.email_why_open;
+                    let summary = t("settings.emailWhyShown");
+                    let detail = t("settings.emailWhyShownDetail");
+                    this.child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                h_flex().child(
+                                    Button::new("email-why-shown")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(if open {
+                                            IconName::ChevronDown
+                                        } else {
+                                            IconName::ChevronRight
+                                        })
+                                        .label(summary.clone())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.email_why_open = !this.email_why_open;
+                                            cx.notify();
+                                        }))
+                                        .test_text(summary),
+                                ),
+                            )
+                            .when(open, |this| {
+                                this.child(
+                                    crate::ui::muted(detail.clone(), cx)
+                                        .id("email-why-shown-detail")
+                                        .test_support()
+                                        .test_text(detail),
+                                )
+                            }),
+                    )
                 }),
         );
         match management {

@@ -2272,6 +2272,65 @@ parsing.
 Upstreaming intent: propose the index with the store watch, since the full scan
 is also upstream's. The update reader is a small addition on its own.
 
+## 2026-12-30 (#2807): ReplaceItem in RelationalLinkedChunk ignores the linked chunk id
+
+`Update::ReplaceItem` in `RelationalLinkedChunk`
+(`crates/matrix-sdk-common/src/linked_chunk/relational.rs`) found its row with
+`items_chunks.iter_mut().find(|item| item.position == at)`, without checking
+`linked_chunk_id`, unlike `RemoveItem`, `RemoveChunk` and `DetachLastItems` in
+the same `match`. A `MemoryStore` holding several linked chunks (for example a
+room and one of its threads) could therefore replace the row of a different
+linked chunk that happened to occupy the same position, leaving the requested
+chunk's row unchanged and corrupting the other chunk. SQLite keys rows by
+`(linked_chunk_id, chunk_id, position)` and was not affected.
+
+The fix adds `row.linked_chunk_id == linked_chunk_id` to the lookup. Regression
+test: `linked_chunk::relational::tests::test_replace_item_only_in_the_requested_linked_chunk`
+pushes a thread chunk first and then a room chunk with the same chunk id and
+positions, replaces an item in the room chunk, and asserts the room row changed
+while the thread row stayed intact. It failed before the fix (room row remained
+`'b'`). `cargo test -p matrix-sdk-common --lib` passes (168 tests, including 99
+linked-chunk tests).
+
+Fork branch `koushi/2807-replace-item-chunk-id` (commit `7ad1811a2`).
+Upstreaming intent: report upstream as a bug fix with the regression test; drop
+the fork delta once it lands.
+
+### Upstream draft (not posted)
+
+Title: `RelationalLinkedChunk: Update::ReplaceItem ignores linked_chunk_id`
+
+Body:
+
+```markdown
+`Update::ReplaceItem` in `RelationalLinkedChunk`
+(`crates/matrix-sdk-common/src/linked_chunk/relational.rs`) finds the row to
+replace with:
+
+    self.items_chunks.iter_mut().find(|item| item.position == at)
+
+It does not check `linked_chunk_id`, unlike `RemoveItem`, `RemoveChunk` and
+`DetachLastItems` in the same `match`. When a `MemoryStore` contains more than
+one linked chunk (for example a room and its threads), applying `ReplaceItem`
+to one linked chunk can match a row belonging to another linked chunk at the
+same position. The other chunk's row is overwritten, while the intended chunk's
+row is left unchanged.
+
+Reproduction: create two linked chunks (a room and a thread) that use the same
+chunk id and positions; push the thread chunk first, then push items into the
+room chunk and apply `Update::ReplaceItem` to the room at a shared position.
+Before the fix, the thread's row is replaced and the room's row keeps the old
+item. A unit test reproducing this is
+`linked_chunk::relational::tests::test_replace_item_only_in_the_requested_linked_chunk`.
+
+Proposed fix: match both fields:
+
+    .find(|row| row.linked_chunk_id == linked_chunk_id && row.position == at)
+
+Fork branch with the fix and test:
+https://github.com/shinaoka/matrix-rust-sdk-work/tree/koushi/2807-replace-item-chunk-id
+(commit `7ad1811a2`).
+```
 ## 2026-12-30 (#2724): an unloaded room ignores non-history sync updates without reloading
 
 A typing-only, account-data-only or other-user-receipt update for an unloaded

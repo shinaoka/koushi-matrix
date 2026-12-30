@@ -124,8 +124,36 @@ pub enum InviteTargetCandidateSource {
 pub enum InviteTargetCandidateStatus {
     Selectable,
     AlreadySelected,
-    AlreadyInDestination,
+    AlreadyInRoom,
+    InvitedToRoom,
+    AlreadyInSpace,
+    InvitedToSpace,
     InvalidMatrixId,
+}
+
+impl InviteTargetCandidateStatus {
+    /// Whether this candidate may be added to the destination. A person who
+    /// is only in a parent Space can still be invited to the room inside it.
+    pub fn is_selectable_for(self, destination_kind: InviteDestinationKind) -> bool {
+        match self {
+            Self::Selectable => true,
+            Self::AlreadyInSpace | Self::InvitedToSpace => {
+                destination_kind == InviteDestinationKind::Room
+            }
+            Self::AlreadySelected
+            | Self::AlreadyInRoom
+            | Self::InvitedToRoom
+            | Self::InvalidMatrixId => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InviteTargetMembership {
+    RoomJoined,
+    RoomInvited,
+    SpaceJoined,
+    SpaceInvited,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -248,25 +276,20 @@ pub fn build_invite_target_query_state(
         .iter()
         .map(|target| target.user_id.as_str())
         .collect::<BTreeSet<_>>();
-    let destination_members = loaded_members_for_room(&state.room_management, &room_id)
-        .map(|members| {
-            members
-                .iter()
-                // #1421: a pending knock is not a destination member; the
-                // requester must stay selectable so accepting the request can
-                // invite them.
-                .filter(|member| member.membership != crate::RoomMemberMembership::Knocked)
-                .map(|member| member.user_id.as_str())
-                .collect::<BTreeSet<_>>()
-        })
-        .unwrap_or_default();
+    let destination_kind = if state.spaces.iter().any(|space| space.space_id == room_id) {
+        InviteDestinationKind::Space
+    } else {
+        InviteDestinationKind::Room
+    };
+    let memberships = invite_memberships(state, &room_id, destination_kind);
+    let context = InviteCandidateContext {
+        selected_user_ids: &selected_user_ids,
+        memberships: &memberships,
+    };
     // People observed in any joined room/space or through an existing DM are
     // the most useful invite targets. Keep this separate from the candidate
     // source so a cached profile can still be ranked as a known person.
-    let mut known_user_ids = destination_members
-        .iter()
-        .map(|user_id| (*user_id).to_owned())
-        .collect::<BTreeSet<_>>();
+    let mut known_user_ids = memberships.keys().cloned().collect::<BTreeSet<_>>();
     known_user_ids.extend(
         state
             .profile
@@ -306,8 +329,7 @@ pub fn build_invite_target_query_state(
                     profile,
                     state.profile.local_aliases.get(user_id).map(String::as_str),
                     InviteTargetCandidateSource::Profile,
-                    &selected_user_ids,
-                    &destination_members,
+                    &context,
                 ),
             );
         }
@@ -326,8 +348,7 @@ pub fn build_invite_target_query_state(
                         alias,
                         None,
                         InviteTargetCandidateSource::LocalAlias,
-                        &selected_user_ids,
-                        &destination_members,
+                        &context,
                     )
                 });
         }
@@ -349,8 +370,7 @@ pub fn build_invite_target_query_state(
                             profile,
                             state.profile.local_aliases.get(user_id).map(String::as_str),
                             InviteTargetCandidateSource::RoomMember,
-                            &selected_user_ids,
-                            &destination_members,
+                            &context,
                         )
                     });
             }
@@ -390,8 +410,7 @@ pub fn build_invite_target_query_state(
                         },
                         None,
                         InviteTargetCandidateSource::RoomMember,
-                        &selected_user_ids,
-                        &destination_members,
+                        &context,
                     )
                 });
         }
@@ -417,8 +436,7 @@ pub fn build_invite_target_query_state(
                         },
                         None,
                         InviteTargetCandidateSource::RoomMember,
-                        &selected_user_ids,
-                        &destination_members,
+                        &context,
                     )
                 });
         }
@@ -444,8 +462,7 @@ pub fn build_invite_target_query_state(
                             state.profile.users.get(user_id),
                             state.profile.local_aliases.get(user_id).map(String::as_str),
                             InviteTargetCandidateSource::DirectMessage,
-                            &selected_user_ids,
-                            &destination_members,
+                            &context,
                         )
                     });
             }
@@ -453,23 +470,18 @@ pub fn build_invite_target_query_state(
     }
 
     let explicit_user_id = if trimmed.starts_with('@') {
-        let status = if is_valid_matrix_user_id(trimmed) {
-            candidate_status(trimmed, &selected_user_ids, &destination_members)
-        } else {
-            InviteTargetCandidateStatus::InvalidMatrixId
-        };
-        Some(
-            candidate_from_parts(
-                trimmed,
-                trimmed,
-                trimmed,
-                None,
-                InviteTargetCandidateSource::MatrixId,
-                &BTreeSet::new(),
-                &BTreeSet::new(),
-            )
-            .with_status(status),
-        )
+        let mut candidate = candidate_from_parts(
+            trimmed,
+            trimmed,
+            trimmed,
+            None,
+            InviteTargetCandidateSource::MatrixId,
+            &context,
+        );
+        if !is_valid_matrix_user_id(trimmed) {
+            candidate.status = InviteTargetCandidateStatus::InvalidMatrixId;
+        }
+        Some(candidate)
     } else {
         None
     };
@@ -588,7 +600,14 @@ pub fn selected_target_from_query(
                 .as_ref()
                 .filter(|candidate| candidate.user_id == user_id)
         })
-        .filter(|candidate| candidate.status == InviteTargetCandidateStatus::Selectable)
+        .filter(|candidate| {
+            let destination_kind = state
+                .scope_plan
+                .as_ref()
+                .map(|plan| plan.destination_kind)
+                .unwrap_or(InviteDestinationKind::Room);
+            candidate.status.is_selectable_for(destination_kind)
+        })
         .map(|candidate| InviteSelectedTarget {
             user_id: candidate.user_id.clone(),
             display_label: candidate.display_label.clone(),
@@ -645,13 +664,88 @@ fn text_matches_query(value: &str, normalized_query: &str) -> bool {
     normalize_cjk_search_text(value).contains(normalized_query)
 }
 
+struct InviteCandidateContext<'a> {
+    selected_user_ids: &'a BTreeSet<&'a str>,
+    memberships: &'a BTreeMap<String, InviteTargetMembership>,
+}
+
+fn invite_memberships(
+    state: &AppState,
+    room_id: &str,
+    destination_kind: InviteDestinationKind,
+) -> BTreeMap<String, InviteTargetMembership> {
+    let mut memberships = BTreeMap::new();
+    // #1421: a pending knock is not a destination member; the requester must
+    // stay selectable so accepting the request can invite them.
+    let loaded = loaded_members_for_room(&state.room_management, room_id).unwrap_or(&[]);
+    match destination_kind {
+        InviteDestinationKind::Room => {
+            for member in loaded {
+                if member.membership == crate::RoomMemberMembership::Knocked {
+                    continue;
+                }
+                let membership = if member.membership == crate::RoomMemberMembership::Invited {
+                    InviteTargetMembership::RoomInvited
+                } else {
+                    InviteTargetMembership::RoomJoined
+                };
+                memberships.insert(member.user_id.clone(), membership);
+            }
+            let parent_space_loaded = state
+                .rooms
+                .iter()
+                .find(|room| room.room_id == room_id)
+                .is_some_and(|room| {
+                    room.parent_space_ids.iter().any(|space_id| {
+                        state.space_members.selected_space_id.as_deref() == Some(space_id.as_str())
+                    })
+                });
+            if parent_space_loaded {
+                for entry in &state.space_members.space_joined {
+                    memberships
+                        .entry(entry.user_id.clone())
+                        .or_insert(InviteTargetMembership::SpaceJoined);
+                }
+                for entry in &state.space_members.space_invited {
+                    memberships
+                        .entry(entry.user_id.clone())
+                        .or_insert(InviteTargetMembership::SpaceInvited);
+                }
+            }
+        }
+        InviteDestinationKind::Space => {
+            for member in loaded {
+                if member.membership == crate::RoomMemberMembership::Knocked {
+                    continue;
+                }
+                let membership = if member.membership == crate::RoomMemberMembership::Invited {
+                    InviteTargetMembership::SpaceInvited
+                } else {
+                    InviteTargetMembership::SpaceJoined
+                };
+                memberships.insert(member.user_id.clone(), membership);
+            }
+            if state.space_members.selected_space_id.as_deref() == Some(room_id) {
+                for entry in &state.space_members.space_joined {
+                    memberships.insert(entry.user_id.clone(), InviteTargetMembership::SpaceJoined);
+                }
+                for entry in &state.space_members.space_invited {
+                    memberships
+                        .entry(entry.user_id.clone())
+                        .or_insert(InviteTargetMembership::SpaceInvited);
+                }
+            }
+        }
+    }
+    memberships
+}
+
 fn candidate_from_profile(
     user_id: &str,
     profile: &UserProfile,
     alias: Option<&str>,
     source: InviteTargetCandidateSource,
-    selected_user_ids: &BTreeSet<&str>,
-    destination_members: &BTreeSet<&str>,
+    context: &InviteCandidateContext<'_>,
 ) -> InviteTargetCandidate {
     candidate_from_parts(
         user_id,
@@ -660,8 +754,7 @@ fn candidate_from_profile(
             .unwrap_or_else(|| non_empty(&profile.display_label).unwrap_or(user_id)),
         profile.avatar.clone(),
         source,
-        selected_user_ids,
-        destination_members,
+        context,
     )
 }
 
@@ -670,26 +763,17 @@ fn candidate_from_optional_profile(
     profile: Option<&UserProfile>,
     alias: Option<&str>,
     source: InviteTargetCandidateSource,
-    selected_user_ids: &BTreeSet<&str>,
-    destination_members: &BTreeSet<&str>,
+    context: &InviteCandidateContext<'_>,
 ) -> InviteTargetCandidate {
     match profile {
-        Some(profile) => candidate_from_profile(
-            user_id,
-            profile,
-            alias,
-            source,
-            selected_user_ids,
-            destination_members,
-        ),
+        Some(profile) => candidate_from_profile(user_id, profile, alias, source, context),
         None => candidate_from_parts(
             user_id,
             alias.unwrap_or(user_id),
             alias.unwrap_or(user_id),
             None,
             source,
-            selected_user_ids,
-            destination_members,
+            context,
         ),
     }
 }
@@ -700,8 +784,7 @@ fn candidate_from_parts(
     original_display_label: &str,
     avatar: Option<AvatarImage>,
     source: InviteTargetCandidateSource,
-    selected_user_ids: &BTreeSet<&str>,
-    destination_members: &BTreeSet<&str>,
+    context: &InviteCandidateContext<'_>,
 ) -> InviteTargetCandidate {
     InviteTargetCandidate {
         user_id: user_id.to_owned(),
@@ -709,33 +792,24 @@ fn candidate_from_parts(
         original_display_label: original_display_label.to_owned(),
         avatar,
         source,
-        status: candidate_status(user_id, selected_user_ids, destination_members),
+        status: candidate_status(user_id, context),
         status_message: None,
     }
 }
 
 fn candidate_status(
     user_id: &str,
-    selected_user_ids: &BTreeSet<&str>,
-    destination_members: &BTreeSet<&str>,
+    context: &InviteCandidateContext<'_>,
 ) -> InviteTargetCandidateStatus {
-    if selected_user_ids.contains(user_id) {
-        InviteTargetCandidateStatus::AlreadySelected
-    } else if destination_members.contains(user_id) {
-        InviteTargetCandidateStatus::AlreadyInDestination
-    } else {
-        InviteTargetCandidateStatus::Selectable
+    if context.selected_user_ids.contains(user_id) {
+        return InviteTargetCandidateStatus::AlreadySelected;
     }
-}
-
-trait InviteTargetCandidateExt {
-    fn with_status(self, status: InviteTargetCandidateStatus) -> Self;
-}
-
-impl InviteTargetCandidateExt for InviteTargetCandidate {
-    fn with_status(mut self, status: InviteTargetCandidateStatus) -> Self {
-        self.status = status;
-        self
+    match context.memberships.get(user_id) {
+        Some(InviteTargetMembership::RoomJoined) => InviteTargetCandidateStatus::AlreadyInRoom,
+        Some(InviteTargetMembership::RoomInvited) => InviteTargetCandidateStatus::InvitedToRoom,
+        Some(InviteTargetMembership::SpaceJoined) => InviteTargetCandidateStatus::AlreadyInSpace,
+        Some(InviteTargetMembership::SpaceInvited) => InviteTargetCandidateStatus::InvitedToSpace,
+        None => InviteTargetCandidateStatus::Selectable,
     }
 }
 

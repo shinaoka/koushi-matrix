@@ -330,6 +330,41 @@ fn the_preview_draws_a_formula_and_leaving_keeps_the_draft(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn the_preview_shows_text_before_a_list(cx: &mut TestAppContext) {
+    let (composer, vcx) = open(cx);
+    let draft = "A-text\n- A-item 1\n- A-item 2";
+    vcx.update(|window, cx| {
+        input(&composer, window, cx).commit_text(draft, cx);
+    });
+    vcx.update(|window, cx| {
+        field(&composer, cx).update(cx, |c, cx| c.toggle_preview(window, cx));
+    });
+    settle(vcx);
+    assert!(composer.read_with(vcx, |c, cx| c.field().read(cx).previewing()));
+    let shown: Vec<_> = vcx.update(|window, _| {
+        gpui_kit::base::test_support::texts(window)
+            .into_iter()
+            .filter(|line| line.visible())
+            .map(|line| (line.text().to_string(), line.bounds()))
+            .collect()
+    });
+    let find = |needle: &str| {
+        shown
+            .iter()
+            .find(|(text, _)| text.contains(needle))
+            .unwrap_or_else(|| panic!("no preview text contains {needle:?}: {shown:?}"))
+    };
+    let text = find("A-text");
+    let item = find("A-item 1");
+    assert!(
+        text.1.top() < item.1.top(),
+        "A-text ({:?}) must be drawn above the list ({:?})",
+        text.1,
+        item.1
+    );
+}
+
+#[gpui_kit::test]
 fn dragging_a_selection_in_the_preview_keeps_it_open(cx: &mut TestAppContext) {
     use gpui_kit::{MouseButton, point, px};
     let (composer, vcx) = open(cx);
