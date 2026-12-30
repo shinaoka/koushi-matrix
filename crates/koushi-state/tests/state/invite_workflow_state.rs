@@ -762,6 +762,15 @@ fn invite_candidate_status_separates_room_and_space_membership() {
     );
     assert_eq!(status(&state, eve), InviteTargetCandidateStatus::Selectable);
 
+    // An invitation already pending for the room itself stays inert.
+    assert_inert(
+        &mut state,
+        AppAction::InviteTargetSelected {
+            room_id: ROOM_A.to_owned(),
+            user_id: BOB.to_owned(),
+        },
+    );
+
     // Being in the parent Space alone still lets the person be invited to the room.
     for user_id in [CAROL, dave] {
         reduce(
@@ -872,6 +881,13 @@ fn invite_candidate_status_separates_space_membership_for_space_destination() {
         AppAction::InviteTargetSelected {
             room_id: SPACE_A.to_owned(),
             user_id: ALICE.to_owned(),
+        },
+    );
+    assert_inert(
+        &mut state,
+        AppAction::InviteTargetSelected {
+            room_id: SPACE_A.to_owned(),
+            user_id: BOB.to_owned(),
         },
     );
     reduce(

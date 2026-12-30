@@ -949,6 +949,104 @@ mod tests {
         }
     }
 
+    #[gpui_kit::test]
+    fn rendered_invite_candidates_enable_parent_space_members_for_a_room(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::store::Store;
+        use gpui_kit::component::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::AppContext as _;
+        use koushi_gpui_bridge::{Bridge, BridgeMsg, state::AppState};
+
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let dir =
+            std::env::temp_dir().join(format!("koushi-people-invite-{}", std::process::id()));
+        let (bridge, _) = Bridge::start(dir).unwrap();
+        let mut state = AppState::default();
+        state.invite_workflow = serde_json::from_value(serde_json::json!({
+            "query": {
+                "room_id": "!room:example.invalid",
+                "query": "person",
+                "candidates": [
+                    {
+                        "user_id": "@space-joined:example.invalid",
+                        "display_label": "Space Joined",
+                        "source": "profile",
+                        "status": "alreadyInSpace",
+                    },
+                    {
+                        "user_id": "@space-invited:example.invalid",
+                        "display_label": "Space Invited",
+                        "source": "profile",
+                        "status": "invitedToSpace",
+                    },
+                    {
+                        "user_id": "@room-joined:example.invalid",
+                        "display_label": "Room Joined",
+                        "source": "profile",
+                        "status": "alreadyInRoom",
+                    },
+                    {
+                        "user_id": "@room-invited:example.invalid",
+                        "display_label": "Room Invited",
+                        "source": "profile",
+                        "status": "invitedToRoom",
+                    },
+                ],
+                "explicit_user_id": null,
+            },
+            "selected_targets": [],
+            "scope_plan": {
+                "room_id": "!room:example.invalid",
+                "destination_kind": "room",
+                "default_scope": {"kind": "roomOnly"},
+                "options": [],
+            },
+            "selected_scope": {"kind": "roomOnly"},
+            "history_policy": null,
+            "operation": {"kind": "idle"},
+        }))
+        .unwrap();
+        let store = cx.new(|cx| {
+            Store::new(
+                bridge,
+                futures::stream::iter([BridgeMsg::State(Arc::new(state))]),
+                cx,
+            )
+        });
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            let dialog = cx.new(|cx| {
+                InviteDialog::new(
+                    store.clone(),
+                    "!room:example.invalid".into(),
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            Root::new(dialog, window, cx)
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        for (user_id, disabled) in [
+            ("@space-joined:example.invalid", false),
+            ("@space-invited:example.invalid", false),
+            ("@room-joined:example.invalid", true),
+            ("@room-invited:example.invalid", true),
+        ] {
+            let snapshot =
+                vcx.update(|window, _| window.find(format!("pick-{user_id}")));
+            assert_eq!(
+                snapshot.disabled(),
+                disabled.then_some(true),
+                "pick button for {user_id}"
+            );
+        }
+    }
+
     #[core::prelude::v1::test]
     fn user_ids_need_a_localpart_and_server() {
         assert!(valid_user_id("@a:b"));

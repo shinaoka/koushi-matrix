@@ -1127,6 +1127,118 @@ describe("InviteTargetsDialog text direction", () => {
   });
 });
 
+describe("InviteTargetsDialog candidate selection", () => {
+  function candidate(user_id: string, status: InviteWorkflowState["query"]["candidates"][number]["status"]) {
+    return {
+      user_id,
+      display_label: user_id,
+      original_display_label: user_id,
+      avatar: null,
+      source: "profile" as const,
+      status,
+      status_message: null
+    };
+  }
+
+  function renderDialog(
+    destination_kind: "room" | "space",
+    candidates: ReturnType<typeof candidate>[],
+    explicit: ReturnType<typeof candidate>
+  ) {
+    return render(
+      <InviteTargetsDialog
+        isBusy={false}
+        query=""
+        title={t("dialog.invitePeopleTitle")}
+        workflow={{
+          query: {
+            room_id: "!room:example.invalid",
+            query: "",
+            candidates,
+            explicit_user_id: explicit
+          },
+          selected_targets: [],
+          scope_plan: {
+            room_id: "!room:example.invalid",
+            destination_kind,
+            default_scope: { kind: "roomOnly" },
+            options: []
+          },
+          selected_scope: { kind: "roomOnly" },
+          history_policy: null,
+          operation: { kind: "idle" }
+        }}
+        onCancel={vi.fn()}
+        onQueryChange={vi.fn()}
+        onRemoveTarget={vi.fn()}
+        onScopeChange={vi.fn()}
+        onSelectCandidate={vi.fn()}
+        onSubmit={vi.fn()}
+      />
+    );
+  }
+
+  function disabled(container: HTMLElement, user_id: string): boolean {
+    const button = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(".invite-target-candidate")
+    ).find((candidateButton) => candidateButton.textContent?.includes(user_id));
+    expect(button, `candidate button for ${user_id}`).toBeTruthy();
+    return button!.disabled;
+  }
+
+  it("keeps parent-Space members selectable for a room destination", () => {
+    const candidates = [
+      candidate("@selectable:example.invalid", "selectable"),
+      candidate("@already-in-space:example.invalid", "alreadyInSpace"),
+      candidate("@invited-to-space:example.invalid", "invitedToSpace"),
+      candidate("@already-in-room:example.invalid", "alreadyInRoom"),
+      candidate("@invited-to-room:example.invalid", "invitedToRoom"),
+      candidate("@already-selected:example.invalid", "alreadySelected"),
+      candidate("@invalid:example.invalid", "invalidMatrixId")
+    ];
+    const { container } = renderDialog(
+      "room",
+      candidates,
+      candidate("@explicit-in-space:example.invalid", "invitedToSpace")
+    );
+
+    expect(disabled(container, "@selectable:example.invalid")).toBe(false);
+    expect(disabled(container, "@already-in-space:example.invalid")).toBe(false);
+    expect(disabled(container, "@invited-to-space:example.invalid")).toBe(false);
+    expect(disabled(container, "@already-in-room:example.invalid")).toBe(true);
+    expect(disabled(container, "@invited-to-room:example.invalid")).toBe(true);
+    expect(disabled(container, "@already-selected:example.invalid")).toBe(true);
+    expect(disabled(container, "@invalid:example.invalid")).toBe(true);
+    expect(disabled(container, "@explicit-in-space:example.invalid")).toBe(false);
+  });
+
+  it("keeps Space members disabled for a space destination", () => {
+    const candidates = [
+      candidate("@selectable:example.invalid", "selectable"),
+      candidate("@already-in-space:example.invalid", "alreadyInSpace"),
+      candidate("@invited-to-space:example.invalid", "invitedToSpace"),
+      candidate("@already-in-room:example.invalid", "alreadyInRoom"),
+      candidate("@invited-to-room:example.invalid", "invitedToRoom"),
+      candidate("@already-selected:example.invalid", "alreadySelected"),
+      candidate("@invalid:example.invalid", "invalidMatrixId")
+    ];
+    const { container } = renderDialog(
+      "space",
+      candidates,
+      candidate("@explicit-in-space:example.invalid", "alreadyInSpace")
+    );
+
+    expect(disabled(container, "@selectable:example.invalid")).toBe(false);
+    expect(disabled(container, "@already-in-space:example.invalid")).toBe(true);
+    expect(disabled(container, "@invited-to-space:example.invalid")).toBe(true);
+    expect(disabled(container, "@already-in-room:example.invalid")).toBe(true);
+    expect(disabled(container, "@invited-to-room:example.invalid")).toBe(true);
+    expect(disabled(container, "@already-selected:example.invalid")).toBe(true);
+    expect(disabled(container, "@invalid:example.invalid")).toBe(true);
+    expect(disabled(container, "@explicit-in-space:example.invalid")).toBe(true);
+  });
+});
+
 describe("InviteTargetsDialog history policy", () => {
   function workflow(): InviteWorkflowState {
     return {
