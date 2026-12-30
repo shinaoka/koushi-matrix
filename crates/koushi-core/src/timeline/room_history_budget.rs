@@ -541,3 +541,7 @@ pub(crate) fn recency(budget: &RoomHistoryBudget) -> std::collections::HashMap<T
 #[cfg(test)]
 #[path = "room_history_budget/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "room_history_budget/sync_update_reads_tests.rs"]
+mod sync_update_reads_tests;

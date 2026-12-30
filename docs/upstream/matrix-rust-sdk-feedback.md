@@ -2271,3 +2271,35 @@ parsing.
 
 Upstreaming intent: propose the index with the store watch, since the full scan
 is also upstream's. The update reader is a small addition on its own.
+
+## 2026-12-30 (#2724): an unloaded room ignores non-history sync updates without reloading
+
+A typing-only, account-data-only or other-user-receipt update for an unloaded
+room created a `JoinedRoomUpdate` with no timeline events and no own receipt.
+`RoomEventCacheInner::handle_timeline` still acquired the room state write
+guard, whose selector rehydrates an unloaded room (#2614), and only then
+returned because the update was empty. The outer sync loop unloaded the room
+again, so repeated typing notifications reloaded the last chunk every time. The
+patch is on the fork branch `koushi/2724-finding7-typing-reload`:
+
+- `RoomEventCacheInner::needs_writable_history` makes one decision before the
+  guard: timeline events, a pagination token, own receipts, ambiguity changes
+  or avatar changes need writable history; account data and other users'
+  receipts do not.
+- `handle_timeline` returns before `state.write()` when nothing needs history,
+  so typing, account data and other users' receipt broadcasts are still
+  delivered without rehydration or chunk body reads. `handle_timeline_inner` no
+  longer repeats the check.
+- The existing #2614 memory bound and unload policy are unchanged; appends and
+  own receipts still rehydrate and recompute unread counts.
+
+Tests: `caches::room::history_residency_tests::test_ignored_updates_do_not_rehydrate_an_unloaded_room`
+and the encrypted SQLite headless test
+`typing_only_sliding_sync_updates_do_not_reload_unloaded_room_history` in
+`koushi-core`, which replays 100 typing-only Simplified Sliding Sync updates
+with account-data-only and other-user receipt updates, interleaves an append and
+an own receipt, checks unread counts and durable order after reopening, and
+keeps a retained room as control.
+
+Upstreaming intent: propose the pre-lock history decision with the regression
+tests; it adds no public API.
