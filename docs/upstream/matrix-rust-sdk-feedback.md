@@ -2271,3 +2271,62 @@ parsing.
 
 Upstreaming intent: propose the index with the store watch, since the full scan
 is also upstream's. The update reader is a small addition on its own.
+
+## 2026-12-30 (#2808): OrderTracker removes its reader token on drop
+
+`OrderTracker` registered a `ReaderToken` in `UpdatesInner::last_index_per_reader`
+when it was created, but had no `Drop` implementation to remove it. When a
+tracker was dropped, its token stayed in the map at its last read index. A dead
+token at index 0 (or any index older than the current tail) pinned `min_index`
+to that index in `UpdatesInner::garbage_collect()`, so `UpdatesInner::updates`
+kept copies of every later `Update<Event, Gap>` until `clear_pending()`.
+`EventLinkedChunk::shrink_to_last_reloaded_chunk` replaces `self.order_tracker`
+on every unload, rehydration, auto-shrink, limited sync and reload, so those
+dead tokens accumulated and retained updates.
+
+The fork branch `koushi/2808-ordertracker-drop` (commit `194c2bb01`, based on the
+pinned `597f2b56d`) adds `Drop for OrderTracker` to remove its token. The removal
+is a new `UpdatesInner::remove_reader_token` helper, also used by the existing
+`UpdateReader` and `UpdatesSubscriber` drops. The regression test
+`linked_chunk::updates::tests::test_dropped_order_tracker_does_not_retain_updates`
+fails before the fix (the dead token stays at index 0 and the update remains in
+memory) and passes after it. `cargo test -p matrix-sdk-common --lib` passes all
+168 tests.
+
+Upstreaming intent: propose this as a small correctness fix with the regression
+test to `matrix-org/matrix-rust-sdk`, and remove the fork commit once an
+equivalent upstream fix is pinned. The upstream issue/PR has not been opened;
+the draft below is held for the owner.
+
+Upstream draft (not posted):
+
+Title: `OrderTracker` never removes its reader token on drop, retaining updates
+
+Body:
+
+`OrderTracker` registers a `ReaderToken` in `UpdatesInner::last_index_per_reader`
+via `LinkedChunk::order_tracker` / `OrderTracker::new`, but unlike
+`UpdateReader` and `UpdatesSubscriber` it has no `Drop` implementation that
+removes the token. The dead entry stays at its last read index; if that index is
+0 (or older than the current tail), `UpdatesInner::garbage_collect()` computes
+`min_index` from it and `UpdatesInner::updates` retains every later
+`Update<Item, Gap>` until `clear_pending()`. In `matrix-sdk`,
+`EventLinkedChunk::shrink_to_last_reloaded_chunk` replaces `self.order_tracker`
+on every unload, rehydration, auto-shrink, limited sync and reload, so dead
+tokens accumulate and retain updates.
+
+Reproduction: create a `LinkedChunk` with update history, get an
+`OrderTracker`, push an item, let the main reader `take()` the update, then drop
+the tracker and call `take()` again. `garbage_collect()` leaves the update in
+`UpdatesInner::updates` and the dead token in `last_index_per_reader`. The
+regression test
+`linked_chunk::updates::tests::test_dropped_order_tracker_does_not_retain_updates`
+reproduces this and passes with the fix.
+
+Proposed fix: implement `Drop for OrderTracker` to remove its token from
+`UpdatesInner::last_index_per_reader` (shared with the existing reader drops via
+a small helper). No public API or behavior changes.
+
+Fork branch:
+https://github.com/shinaoka/matrix-rust-sdk-work/tree/koushi/2808-ordertracker-drop
+(commit `194c2bb01`).
