@@ -52,6 +52,8 @@ official = ["koushi-gpui-bridge/official"]
 # The official build with GPUI Kit's test driver, for checks that open a real
 # Tauri profile and credential store. Never part of a build for users.
 official-driver = ["gpui-kit/driver", "official"]
+# CI only: official client with a local updater feed and a scripted update flow.
+updater-qa = ["official", "koushi-gpui-bridge/updater-qa"]
 
 [dev-dependencies]
 tempfile = "3"
