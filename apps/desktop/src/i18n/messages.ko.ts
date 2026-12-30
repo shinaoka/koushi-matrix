@@ -1571,6 +1571,7 @@ export const ko: Catalog = {
   "settings.typography": "타이포그래피",
   "settings.uiFont": "UI 글꼴",
   "scheduled.cancel": "예약 전송 취소",
+  "scheduled.attachmentsUnsupported": "예약 메시지에는 첨부 파일을 추가할 수 없습니다.",
   "scheduled.bodyInput": "예약 메시지",
   "scheduled.edit": "예약 전송 편집",
   "scheduled.localFallback": "로컬 대체",

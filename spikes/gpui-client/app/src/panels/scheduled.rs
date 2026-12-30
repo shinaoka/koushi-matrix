@@ -24,7 +24,7 @@ use crate::composer::{
     document,
     field::{FieldEvent, FieldOptions, MessageField},
 };
-use crate::ui::{note, problem};
+use crate::ui::{muted, note, problem};
 use crate::{i18n::t, sidebar::dispatch, store::Store};
 
 const FORMAT: &str = "%Y-%m-%d %H:%M";
@@ -58,6 +58,8 @@ struct Editing {
     text: Entity<MessageField>,
     time: Entity<InputState>,
     invalid: bool,
+    /// A file was pasted into the body box, which cannot hold attachments.
+    files_refused: bool,
 }
 
 pub struct ScheduledPanel {
@@ -129,10 +131,20 @@ impl ScheduledPanel {
             field
         });
         let unchanged = text.read(cx).document(cx);
-        let enter = cx.subscribe(&text, |this, _, event, cx| {
-            if matches!(event, FieldEvent::Submit) {
-                this.save(cx);
+        let enter = cx.subscribe(&text, |this, _, event, cx| match event {
+            FieldEvent::Submit => this.save(cx),
+            FieldEvent::FilesRefused => {
+                if let Some(editing) = &mut this.editing {
+                    editing.files_refused = true;
+                }
+                cx.notify();
             }
+            FieldEvent::Changed => {
+                if let Some(editing) = &mut this.editing {
+                    editing.files_refused = false;
+                }
+            }
+            _ => {}
         });
         self._subscriptions.push(enter);
         text.update(cx, |field, cx| field.focus(window, cx));
@@ -162,6 +174,7 @@ impl ScheduledPanel {
             text,
             time,
             invalid: false,
+            files_refused: false,
         });
         cx.notify();
     }
@@ -329,6 +342,12 @@ impl Render for ScheduledPanel {
                             )
                             .when(editing.invalid, |this| {
                                 this.child(problem(t("room.operationFailed"), cx))
+                            })
+                            .when(editing.files_refused, |this| {
+                                this.child(
+                                    muted(t("scheduled.attachmentsUnsupported"), cx)
+                                        .id("sched-files-refused"),
+                                )
                             })
                             .into_any_element(),
                     })

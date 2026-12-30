@@ -402,6 +402,8 @@ impl Composer {
             FieldEvent::Changed => self.changed(cx),
             FieldEvent::Submit => self.submit(window, cx),
             FieldEvent::Files { paths, temporary } => self.add_paths(paths.clone(), *temporary, cx),
+            // The composer's fields take files, so this never reaches it.
+            FieldEvent::FilesRefused => {}
             FieldEvent::Escape if self.mode_is_active() => self.cancel_mode(window, cx),
             FieldEvent::Escape => cx.emit(DismissRequested),
             FieldEvent::Up => {

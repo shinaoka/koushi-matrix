@@ -98,6 +98,9 @@ pub enum FieldEvent {
         paths: Vec<std::path::PathBuf>,
         temporary: bool,
     },
+    /// A file or picture was pasted into a field that cannot hold
+    /// attachments; nothing was inserted and the draft is unchanged.
+    FilesRefused,
     Escape,
     /// Up in an empty field.
     Up,
@@ -298,6 +301,15 @@ impl MessageField {
 
     fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
         if !self.files {
+            // A field that cannot hold attachments refuses a copied file rather
+            // than typing its name (or bytes) into the message (#2825).
+            if item
+                .entries()
+                .any(|entry| !matches!(entry, ClipboardEntry::String(_)))
+            {
+                cx.emit(FieldEvent::FilesRefused);
+                return true;
+            }
             return false;
         }
         let mut consumed = false;
