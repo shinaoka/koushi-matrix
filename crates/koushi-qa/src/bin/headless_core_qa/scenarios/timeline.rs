@@ -4783,6 +4783,10 @@ fn timeline_item_has_visible_payload(item: &TimelineItem) -> bool {
                     .iter()
                     .any(|block| !block.body.trim().is_empty())
         })
+        // Match Core's has_user_visible_content: membership and state notices
+        // render from notice_i18n with no body (#2758), and polls carry poll.
+        || item.notice_i18n.is_some()
+        || item.poll.is_some()
 }
 
 fn timeline_item_is_visible_event_row(item: &TimelineItem) -> bool {
