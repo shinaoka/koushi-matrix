@@ -52,8 +52,8 @@ system they open in another app.
 Known limits: on Windows, only the update feed, signature check, installer
 staging and arguments are covered by headless tests; installing an update from
 the client and relaunching has not been run on a real Windows computer yet.
-Drawing, fonts, input methods, scaling and the tray on Windows have not been
-tried on a real computer. The Windows updater signature must name the announced
+A student has used the native client on a real Windows computer without
+problems. The Windows updater signature must name the announced
 version; a version-less signature is refused on Windows. Koushi checks the
 installer's update signature before it runs it. The installer has no Windows
 code signature, so Windows may show a warning (More info, then Run anyway) at
@@ -64,11 +64,10 @@ Tell us what you miss, compared with the stable release, in the
 
 ## What's Changed
 
-- Windows updates are now installed in the client after an orderly shutdown through the NSIS installer. Koushi checks the installer's update signature before it runs it. The installer has no Windows code signature, so Windows may show a warning (More info, then Run anyway) at the first installation ([#2793](https://github.com/shinaoka/koushi-matrix/pull/2793)).
-- The read-receipt hover card now shows all readers with their timestamps and scrolls when there are more; the read-receipts dialog on click is unchanged ([#2794](https://github.com/shinaoka/koushi-matrix/pull/2794)).
-- Local message indexing can now be turned off for one room or for a Space; messages indexed before it is turned off stay searchable, and a beta.6 client writing the same profile drops this setting ([#2785](https://github.com/shinaoka/koushi-matrix/pull/2785)).
-- Scrollbars now appear on the remaining lists and dialogs ([#2788](https://github.com/shinaoka/koushi-matrix/pull/2788)).
-- Audio and video player controls now have names for screen readers ([#2786](https://github.com/shinaoka/koushi-matrix/pull/2786)).
-- Koushi copies less room and user state on small updates, so it uses less CPU and memory ([#2789](https://github.com/shinaoka/koushi-matrix/pull/2789)).
+- The remaining native client screens, dialogs and notices now show their translated texts in all five languages, including Secure Backup and device-verification gates, sessions and encryption settings, contact security, Room Info, room creation and Spaces, the message source dialog, timeline, media viewer, search, directory, scheduled-send, account tab, sign-out and removal, settings, composer, emoji picker and diagnostics ([#2803](https://github.com/shinaoka/koushi-matrix/pull/2803), [#2809](https://github.com/shinaoka/koushi-matrix/pull/2809), [#2812](https://github.com/shinaoka/koushi-matrix/pull/2812), [#2814](https://github.com/shinaoka/koushi-matrix/pull/2814), [#2815](https://github.com/shinaoka/koushi-matrix/pull/2815), [#2816](https://github.com/shinaoka/koushi-matrix/pull/2816), [#2818](https://github.com/shinaoka/koushi-matrix/pull/2818), [#2819](https://github.com/shinaoka/koushi-matrix/pull/2819), [#2820](https://github.com/shinaoka/koushi-matrix/pull/2820), [#2821](https://github.com/shinaoka/koushi-matrix/pull/2821)).
+- In compact density, rows keep their height when reactions or read receipts appear ([#2806](https://github.com/shinaoka/koushi-matrix/pull/2806)).
+- Formatted messages draw correctly: text before a list or a quote is shown outside it; quotes with bold text, a link, a bare URL or a second line stay together; a space at the end of bold text is kept; and tables keep empty cells and separate paragraphs or lists in a cell ([#2831](https://github.com/shinaoka/koushi-matrix/pull/2831)).
+- Koushi uses less CPU and memory in the background: it avoids repeated SQLite history reads and history replay work, computes unread counts from an index, and does timeline and account projection work only for what is shown ([#2797](https://github.com/shinaoka/koushi-matrix/pull/2797), [#2798](https://github.com/shinaoka/koushi-matrix/pull/2798), [#2802](https://github.com/shinaoka/koushi-matrix/pull/2802), [#2804](https://github.com/shinaoka/koushi-matrix/pull/2804), [#2810](https://github.com/shinaoka/koushi-matrix/pull/2810), [#2811](https://github.com/shinaoka/koushi-matrix/pull/2811), [#2813](https://github.com/shinaoka/koushi-matrix/pull/2813)).
+- Updated the Linux desktop integration libraries zbus and zvariant in the native client to fix RUSTSEC-2026-0740 and RUSTSEC-2026-0741 ([#2841](https://github.com/shinaoka/koushi-matrix/pull/2841)).
 
-**Full Changelog**: https://github.com/shinaoka/koushi-matrix/compare/v0.43.0-beta.6...v0.43.0-beta.7
+**Full Changelog**: https://github.com/shinaoka/koushi-matrix/compare/v0.43.0-beta.7...v0.43.0-beta.8
