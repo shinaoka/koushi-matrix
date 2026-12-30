@@ -665,6 +665,9 @@ fn raw_event_type<T>(raw: &matrix_sdk::ruma::serde::Raw<T>) -> Option<String> {
 }
 
 fn raw_member_join_state_key<T>(raw: &matrix_sdk::ruma::serde::Raw<T>) -> Option<String> {
+    if raw_event_type(raw).as_deref() != Some("m.room.member") {
+        return None;
+    }
     let state_key = raw.get_field::<String>("state_key").ok().flatten()?;
     let content = raw
         .get_field::<serde_json::Value>("content")
@@ -1016,6 +1019,12 @@ async fn resolve_space_relation_roots(
         .collect::<Vec<_>>();
     for root in roots {
         invalidation.invalidate_room(&root, RoomListFact::SpaceRelations);
+        let root_is_non_space = joined_rooms
+            .iter()
+            .any(|room| room.room_id().as_str() == root && !room.is_space());
+        if root_is_non_space {
+            continue;
+        }
         for room in &joined_rooms {
             if room.room_id().as_str() == root {
                 continue;

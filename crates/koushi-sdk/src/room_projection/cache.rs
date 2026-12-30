@@ -583,7 +583,10 @@ impl RoomListProjectionState {
                 if is_space {
                     let (space, complete_members) =
                         project_space_full(&room, &room_id, &mut counters).await;
-                    let signature = room_signature(&room);
+                    let mut signature = room_signature(&room);
+                    if !needs_access && let Some(previous) = cached_signature.as_ref() {
+                        signature.update_access_from(previous);
+                    }
                     self.rooms.remove(&room_id);
                     self.spaces.insert(
                         room_id.clone(),
@@ -605,7 +608,10 @@ impl RoomListProjectionState {
                             &mut counters,
                         )
                         .await;
-                    let signature = room_signature(&room);
+                    let mut signature = room_signature(&room);
+                    if !needs_access && let Some(previous) = cached_signature.as_ref() {
+                        signature.update_access_from(previous);
+                    }
                     self.spaces.remove(&room_id);
                     self.rooms.insert(
                         room_id.clone(),

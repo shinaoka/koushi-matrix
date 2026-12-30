@@ -1096,6 +1096,130 @@ async fn partial_fact_update_does_not_cover_concurrent_room_change() {
 }
 
 #[tokio::test]
+async fn full_update_without_access_does_not_absorb_concurrent_access_change() {
+    use matrix_sdk::ruma::events::room::{
+        history_visibility::HistoryVisibility, join_rules::JoinRule,
+    };
+
+    let (server, client) = build_client(2, 2, true).await;
+    let changed_id = room_id!("!changed:example.invalid");
+    let space_id = room_id!("!space:example.invalid");
+    let own = client.user_id().expect("own user").to_owned();
+    let direct = direct_targets(true);
+    let (mut state, mut ledger) = warm_state(&client, &direct).await;
+
+    // Concurrent access changes are visible in the SDK store while non-Access
+    // facts force a full projection of the room and the Space.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(changed_id)
+                .add_state_event(
+                    EventFactory::new()
+                        .room(changed_id)
+                        .sender(&own)
+                        .room_join_rules(JoinRule::Public)
+                        .into_raw_sync_state(),
+                )
+                .add_state_event(
+                    EventFactory::new()
+                        .room(changed_id)
+                        .sender(&own)
+                        .room_history_visibility(HistoryVisibility::WorldReadable)
+                        .into_raw_sync_state(),
+                ),
+        )
+        .await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(space_id).add_state_event(
+                EventFactory::new()
+                    .room(space_id)
+                    .sender(&own)
+                    .room_join_rules(JoinRule::Public)
+                    .into_raw_sync_state(),
+            ),
+        )
+        .await;
+
+    state.reset_counters();
+    let mut non_access = RoomListProjectionInvalidation::default();
+    non_access.invalidate_room(changed_id.as_str(), RoomListFact::Membership);
+    non_access.invalidate_room(space_id.as_str(), RoomListFact::Membership);
+    let first = state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &non_access,
+            &mut ledger,
+        )
+        .await;
+    for room_id in [changed_id.as_str(), space_id.as_str()] {
+        assert_eq!(
+            first
+                .access_facts
+                .get(room_id)
+                .expect("access facts")
+                .join_rule,
+            None,
+            "a non-Access full projection must not stamp the concurrent join-rule change"
+        );
+    }
+    assert_eq!(
+        first
+            .access_facts
+            .get(changed_id.as_str())
+            .expect("changed access facts")
+            .history_visibility,
+        super::MatrixRoomHistoryVisibility::Shared,
+        "a non-Access full projection must not stamp the concurrent history change"
+    );
+    assert_eq!(state.counters().room_projections, 1);
+    assert_eq!(state.counters().space_projections, 1);
+
+    // The next Access wake must still project the concurrent changes.
+    state.reset_counters();
+    let mut access = RoomListProjectionInvalidation::default();
+    access.invalidate_room(changed_id.as_str(), RoomListFact::Access);
+    access.invalidate_room(space_id.as_str(), RoomListFact::Access);
+    let second = state
+        .project(
+            ordered_joined(&client),
+            Vec::new(),
+            Some(&direct),
+            &access,
+            &mut ledger,
+        )
+        .await;
+    assert_eq!(
+        second
+            .access_facts
+            .get(changed_id.as_str())
+            .expect("changed access facts")
+            .join_rule,
+        Some(super::MatrixRoomJoinRule::Public)
+    );
+    assert_eq!(
+        second
+            .access_facts
+            .get(changed_id.as_str())
+            .expect("changed access facts")
+            .history_visibility,
+        super::MatrixRoomHistoryVisibility::WorldReadable
+    );
+    assert_eq!(
+        second
+            .access_facts
+            .get(space_id.as_str())
+            .expect("space access facts")
+            .join_rule,
+        Some(super::MatrixRoomJoinRule::Public)
+    );
+}
+
+#[tokio::test]
 async fn dm_profile_change_after_entries_wake_is_projected() {
     let (server, client) = build_client(2, 2, true).await;
     let dm_id = room_id!("!dm:example.invalid");

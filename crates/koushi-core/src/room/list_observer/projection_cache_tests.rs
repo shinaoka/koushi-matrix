@@ -937,23 +937,14 @@ async fn live_observer_incremental_equivalence_covers_room_list_facts() {
     invalidation.invalidate_global(RoomListFact::DirectTargets);
     assert_equivalent!("direct targets", invalidation, 26, 0, 0);
 
-    // 6. m.space.child + m.space.parent
+    // 6a. A lone m.space.child updates the Space and invalidates the child
+    // room's parent-Space fact even when no m.space.parent arrives with it.
     server
         .sync_room(
             &client,
             JoinedRoomBuilder::new(space).add_state_event(raw_state(
                 "m.space.child",
                 other.as_str(),
-                serde_json::json!({"via": ["example.invalid"]}),
-            )),
-        )
-        .await;
-    server
-        .sync_room(
-            &client,
-            JoinedRoomBuilder::new(other).add_state_event(raw_state(
-                "m.space.parent",
-                space.as_str(),
                 serde_json::json!({"via": ["example.invalid"]}),
             )),
         )
@@ -966,6 +957,22 @@ async fn live_observer_incremental_equivalence_covers_room_list_facts() {
         serde_json::json!({"via": ["example.invalid"]}),
     )]);
     updates.joined.insert(id, update);
+    let mut invalidation = RoomListProjectionInvalidation::default();
+    observe_room_updates(&updates, &mut invalidation);
+    assert_equivalent!("lone m.space.child", invalidation, 27, 0, 1);
+
+    // 6b. The reciprocal m.space.parent updates the child room.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(other).add_state_event(raw_state(
+                "m.space.parent",
+                space.as_str(),
+                serde_json::json!({"via": ["example.invalid"]}),
+            )),
+        )
+        .await;
+    let mut updates = RoomUpdates::default();
     let (id, mut update) = joined_update_for(other.as_str());
     update.state = matrix_sdk_base::sync::State::Before(vec![raw_state(
         "m.space.parent",
@@ -975,7 +982,7 @@ async fn live_observer_incremental_equivalence_covers_room_list_facts() {
     updates.joined.insert(id, update);
     let mut invalidation = RoomListProjectionInvalidation::default();
     observe_room_updates(&updates, &mut invalidation);
-    assert_equivalent!("m.space.child", invalidation, 27, 1, 1);
+    assert_equivalent!("m.space.parent", invalidation, 28, 1, 0);
 
     // 7. push rules
     let rules: matrix_sdk::ruma::push::Ruleset = serde_json::from_value(serde_json::json!({
@@ -996,7 +1003,7 @@ async fn live_observer_incremental_equivalence_covers_room_list_facts() {
         .await;
     let mut invalidation = RoomListProjectionInvalidation::default();
     invalidation.invalidate_global(RoomListFact::NotificationRules);
-    assert_equivalent!("push rules", invalidation, 28, 0, 0);
+    assert_equivalent!("push rules", invalidation, 29, 0, 0);
 
     // 8. latest event UTD decryption and redaction
     let changed_room = client.get_room(changed).expect("changed room");
@@ -1025,7 +1032,7 @@ async fn live_observer_incremental_equivalence_covers_room_list_facts() {
         .await;
     let mut invalidation = RoomListProjectionInvalidation::default();
     invalidation.invalidate_room(changed.as_str(), RoomListFact::LatestEvents);
-    assert_equivalent!("latest event UTD", invalidation, 29, 1, 0);
+    assert_equivalent!("latest event UTD", invalidation, 30, 1, 0);
 
     let plain_raw: Raw<AnySyncTimelineEvent> = serde_json::from_value(serde_json::json!({
         "type": "m.room.message",
@@ -1048,7 +1055,7 @@ async fn live_observer_incremental_equivalence_covers_room_list_facts() {
         .await;
     let mut invalidation = RoomListProjectionInvalidation::default();
     invalidation.invalidate_room(changed.as_str(), RoomListFact::LatestEvents);
-    assert_equivalent!("latest event decrypted", invalidation, 30, 1, 0);
+    assert_equivalent!("latest event decrypted", invalidation, 31, 1, 0);
 
     let redacted_raw: Raw<AnySyncTimelineEvent> = serde_json::from_value(serde_json::json!({
         "type": "m.room.message",
@@ -1072,7 +1079,7 @@ async fn live_observer_incremental_equivalence_covers_room_list_facts() {
         .await;
     let mut invalidation = RoomListProjectionInvalidation::default();
     invalidation.invalidate_room(changed.as_str(), RoomListFact::LatestEvents);
-    assert_equivalent!("latest event redacted", invalidation, 31, 1, 0);
+    assert_equivalent!("latest event redacted", invalidation, 32, 1, 0);
 
     // 9. lag/reset rebuilds all current entries.
     let mut invalidation = RoomListProjectionInvalidation::default();
