@@ -732,8 +732,15 @@ Each account remains an in-process actor system in `koushi-core`:
   invite payload or invite-membership change, performs one reconciliation after
   lag, and ignores ordinary joined-room updates whose invite fingerprint is
   unchanged. Closing the auxiliary broadcast disables only that wake arm; it
-  never starts a second sync loop or `RoomListService`. Room tags are projected into
-  `RoomSummary.tags` by the same Rust-owned room-list normalization path, and
+  never starts a second sync loop or `RoomListService`. The observer owns the
+  reusable per-room projection facts for its session and invalidates them
+  explicitly for membership, profiles, Space relations, access, direct targets,
+  notification rules, receipts and latest events; entries-stream wake hints are
+  checked against a cheap room signature so a reorder or a duplicate stream
+  update does no SDK work, unrelated rooms keep their cached facts, removed
+  entries are evicted, and lag or a reset rebuilds every current entry. Room
+  tags are projected into `RoomSummary.tags` by the same Rust-owned room-list
+  normalization path, and
   sidebar unread/mention affordances consume Rust-owned unread/highlight counts
   from `SidebarModel`. React must not derive favourite, low-priority, unread,
   or mention membership from local UI state. The visible Rooms / DMs / Low

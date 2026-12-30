@@ -1248,23 +1248,38 @@ export function checkSdkRoomManagementMethods() {
 
 export function checkSdkJoinedRoomListDirectDetection() {
   const rule = "sdk.room_projection.async_direct_detection";
-  const body = rustItemBody(readRustSource("crates/koushi-sdk/src/room_projection.rs"), "async fn matrix_room_list_snapshot_from_rooms");
+  const projection = readRustSource("crates/koushi-sdk/src/room_projection.rs");
+  const cache = readRustSource("crates/koushi-sdk/src/room_projection/cache.rs");
+  const body = [
+    rustItemBody(projection, "async fn matrix_room_list_snapshot_from_rooms"),
+    rustItemBody(cache, "async fn project_room_full"),
+    rustItemBody(cache, "async fn project_room_direct_fields"),
+  ].filter(Boolean).join("\n");
   const failures = [];
   for (const fragment of ["room.is_direct().await", "unwrap_or_else(|_| room.is_dm())"]) {
-    if (!body?.includes(fragment)) failures.push(sourceContractFailure(rule, `joined room projection is missing ${fragment}`));
+    if (!body.includes(fragment)) failures.push(sourceContractFailure(rule, `joined room projection is missing ${fragment}`));
   }
   return failures;
 }
 
 export function checkSdkJoinedRoomListAvoidsFullMemberScans() {
   const rule = "sdk.room_projection.no_full_member_scan";
-  const body = rustItemBody(readRustSource("crates/koushi-sdk/src/room_projection.rs"), "async fn matrix_room_list_snapshot_from_rooms");
+  const projection = readRustSource("crates/koushi-sdk/src/room_projection.rs");
+  const cache = readRustSource("crates/koushi-sdk/src/room_projection/cache.rs");
+  const body = [
+    rustItemBody(projection, "async fn matrix_room_list_snapshot_from_rooms"),
+    rustItemBody(cache, "async fn project_room_full"),
+    rustItemBody(cache, "async fn project_space_full"),
+  ].filter(Boolean).join("\n");
   const failures = [];
-  for (const fragment of ["room.joined_members_count()", "matrix_space_member_user_ids_no_sync(&room).await"]) {
-    if (!body?.includes(fragment)) failures.push(sourceContractFailure(rule, `room-list projection is missing ${fragment}`));
+  if (!body.includes("room.joined_members_count()")) {
+    failures.push(sourceContractFailure(rule, "room-list projection is missing room.joined_members_count()"));
+  }
+  if (!body.includes("matrix_space_member_user_ids_no_sync(room).await") && !body.includes("matrix_space_member_user_ids_no_sync(&room).await")) {
+    failures.push(sourceContractFailure(rule, "room-list projection is missing matrix_space_member_user_ids_no_sync(...).await"));
   }
   for (const fragment of ["collect_active_member_profiles", "room.members(matrix_sdk::RoomMemberships::ACTIVE)", "joined_user_ids"]) {
-    if (body?.includes(fragment)) failures.push(sourceContractFailure(rule, `room-list projection contains forbidden full-member path ${fragment}`));
+    if (body.includes(fragment)) failures.push(sourceContractFailure(rule, `room-list projection contains forbidden full-member path ${fragment}`));
   }
   return failures;
 }
