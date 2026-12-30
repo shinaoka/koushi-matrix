@@ -1571,6 +1571,7 @@ export const zhHans: Catalog = {
   "settings.typography": "字体排版",
   "settings.uiFont": "界面字体",
   "scheduled.cancel": "取消定时发送",
+  "scheduled.attachmentsUnsupported": "定时消息不能添加附件。",
   "scheduled.bodyInput": "定时消息",
   "scheduled.edit": "编辑定时发送",
   "scheduled.localFallback": "本地后备",
