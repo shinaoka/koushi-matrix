@@ -155,10 +155,10 @@ fn wait_for_new_bridge_request(
     let deadline = std::time::Instant::now() + timeout;
     loop {
         while let Ok(msg) = rx.try_recv() {
-            if let Some(request_id) = bridge_request_id(&msg) {
-                if !seen.contains(&request_id) {
-                    return request_id;
-                }
+            if let Some(request_id) = bridge_request_id(&msg)
+                && !seen.contains(&request_id)
+            {
+                return request_id;
             }
         }
         assert!(
