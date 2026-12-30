@@ -245,6 +245,24 @@ fn a_quote_with_a_link_and_a_second_line_stays_one_line_per_quoted_line(cx: &mut
 }
 
 #[gpui_kit::test]
+fn a_quote_with_a_bare_url_and_a_second_line_stays_one_line_per_quoted_line(
+    cx: &mut TestAppContext,
+) {
+    let body = "> C-one https://example.invalid/ C-three\n> C-second line";
+    let item = message(
+        1,
+        serde_json::json!({ "body": body, "formatted": formatted(body) }),
+    );
+    let vcx = open(cx, "quote-bare-url", vec![item]);
+    let quote = painted(vcx, "C-one");
+    let text = quote.text();
+    assert!(
+        text.contains("C-one https://example.invalid/ C-three\nC-second line"),
+        "the quoted bare URL text must be one paragraph with two lines: {text:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn a_space_at_the_end_of_a_bold_word_is_kept(cx: &mut TestAppContext) {
     let body = "**D-one **D-two";
     let item = message(
