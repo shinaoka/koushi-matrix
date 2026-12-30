@@ -8,6 +8,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Icon, IconName,
         button::{Button, ButtonVariants as _},
@@ -27,14 +28,15 @@ use koushi_gpui_bridge::{
         AccountCommand, AppCommand, CoreCommand, ImagePacksRequest, event::ComposerPreview,
     },
     state::{
-        ComposerDocument, ComposerSettings, ImagePacksLoadState, MentionSurface, MentionTarget,
-        RoomMentionPermission, SettingsPatch, SettingsPatchScope, normalize_cjk_search_text,
+        ComposerDocument, ComposerSettings, ImagePacksLoadState, MentionCandidatesCompleteness,
+        MentionSurface, MentionTarget, RoomMentionPermission, SettingsPatch, SettingsPatchScope,
+        normalize_cjk_search_text,
     },
 };
 
 use super::{document, shortcode};
 use crate::{
-    emoji_picker::{PickedEmoji, emoji_picker},
+    emoji_picker::{PickedEmoji, emoji_picker_anchored},
     i18n::t,
     store::Store,
 };
@@ -437,6 +439,23 @@ impl MessageField {
             .collect()
     }
 
+    fn mention_loading(&self, cx: &App) -> bool {
+        if self.completing_emoji || self.mention.is_none() {
+            return false;
+        }
+        self.store
+            .read(cx)
+            .state()
+            .mention_candidates
+            .target(&self.room_id, self.surface)
+            .is_some_and(|target| {
+                matches!(
+                    target.completeness,
+                    MentionCandidatesCompleteness::Loading | MentionCandidatesCompleteness::Partial
+                )
+            })
+    }
+
     fn suggestions(&self, cx: &App) -> Vec<Suggestion> {
         let Some(mention) = &self.mention else {
             return Vec::new();
@@ -455,19 +474,11 @@ impl MessageField {
         let Some(target) = state.mention_candidates.target(&self.room_id, self.surface) else {
             return Vec::new();
         };
+        let include_room = target.room_mention_allowed == RoomMentionPermission::Allowed
+            && room_mention_matches(&mention.query);
+        let user_limit = MAX_SUGGESTIONS.saturating_sub(usize::from(include_room));
         let mut out = Vec::new();
-        if target.room_mention_allowed == RoomMentionPermission::Allowed
-            && room_mention_matches(&mention.query)
-        {
-            out.push(Suggestion {
-                kind: SuggestionKind::Mention(MentionTarget::RoomMention {
-                    display_label: "room".into(),
-                }),
-                label: "@room".into(),
-                detail: t("composer.mentionRoomNotificationDescription"),
-            });
-        }
-        for candidate in &target.candidates {
+        for candidate in target.candidates.iter().take(user_limit) {
             let label = candidate
                 .display_label
                 .clone()
@@ -482,7 +493,15 @@ impl MessageField {
                 detail: candidate.user_id.clone().into(),
             });
         }
-        out.truncate(MAX_SUGGESTIONS);
+        if include_room {
+            out.push(Suggestion {
+                kind: SuggestionKind::Mention(MentionTarget::RoomMention {
+                    display_label: "room".into(),
+                }),
+                label: "@room".into(),
+                detail: t("composer.mentionRoomNotificationDescription"),
+            });
+        }
         out
     }
 
@@ -717,12 +736,13 @@ impl MessageField {
     /// The completion list, placed on the card around this field.
     pub fn suggestion_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let suggestions = self.suggestions(cx);
-        if suggestions.is_empty() {
+        let loading = self.mention_loading(cx);
+        if suggestions.is_empty() && !loading {
             return None;
         }
         let selected = self.mention.as_ref().map_or(0, |m| m.selected);
-        let theme = cx.theme();
-        let rows = suggestions.into_iter().enumerate().map(|(index, s)| {
+        let theme = cx.theme().clone();
+        let make_row = |index: usize, s: Suggestion, cx: &mut Context<Self>| -> AnyElement {
             crate::ui::list_row(("mention-option", index), index == selected, cx)
                 .child(div().flex_none().child(s.label))
                 .child(
@@ -733,7 +753,72 @@ impl MessageField {
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.pick_mention(index, window, cx)),
                 )
-        });
+                .into_any_element()
+        };
+        let section_heading = |id: &'static str, title: SharedString| -> AnyElement {
+            div()
+                .id(id)
+                .test_support()
+                .px_2()
+                .pt_1()
+                .pb_0p5()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(title.clone())
+                .test_text(title)
+                .into_any_element()
+        };
+        let mut items: Vec<AnyElement> = Vec::new();
+        if self.completing_emoji {
+            for (index, s) in suggestions.into_iter().enumerate() {
+                items.push(make_row(index, s, cx));
+            }
+        } else {
+            let mut users = Vec::new();
+            let mut room_mentions = Vec::new();
+            for (index, s) in suggestions.into_iter().enumerate() {
+                match s.kind {
+                    SuggestionKind::Mention(MentionTarget::RoomMention { .. }) => {
+                        room_mentions.push((index, s));
+                    }
+                    _ => users.push((index, s)),
+                }
+            }
+            if !users.is_empty() {
+                items.push(section_heading(
+                    "mention-section-users",
+                    t("composer.mentionUsers"),
+                ));
+                for (index, s) in users {
+                    items.push(make_row(index, s, cx));
+                }
+            }
+            if !room_mentions.is_empty() {
+                items.push(section_heading(
+                    "mention-section-room",
+                    t("composer.mentionRoomNotification"),
+                ));
+                for (index, s) in room_mentions {
+                    items.push(make_row(index, s, cx));
+                }
+            }
+            if loading {
+                let text = t("composer.mentionLoading");
+                items.push(
+                    div()
+                        .id("mention-loading")
+                        .test_support()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(text.clone())
+                        .test_text(text)
+                        .into_any_element(),
+                );
+            }
+        }
         // Above the text, unless the window ends there.
         let above = self.card.get().top() >= px(LIST_ROOM);
         let list = v_flex()
@@ -759,7 +844,7 @@ impl MessageField {
             .text_color(theme.popover_foreground)
             .shadow_md()
             .occlude()
-            .children(rows);
+            .children(items);
         // Clear of whatever the field scrolls in, above the dialog it is in and
         // below any other.
         Some(
@@ -1016,11 +1101,16 @@ impl MessageField {
             .content(move |_, _, cx| {
                 let popover = cx.entity();
                 let weak = weak.clone();
-                emoji_picker("emoji-picker", store.clone(), move |pick, window, cx| {
-                    weak.update(cx, |this, cx| this.insert_emoji(&pick, window, cx))
-                        .ok();
-                    popover.update(cx, |state, cx| state.dismiss(window, cx));
-                })
+                emoji_picker_anchored(
+                    "emoji-picker",
+                    store.clone(),
+                    Anchor::BottomLeft,
+                    move |pick, window, cx| {
+                        weak.update(cx, |this, cx| this.insert_emoji(&pick, window, cx))
+                            .ok();
+                        popover.update(cx, |state, cx| state.dismiss(window, cx));
+                    },
+                )
             })
             .into_any_element()
     }
