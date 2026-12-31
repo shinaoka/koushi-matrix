@@ -433,7 +433,10 @@ async fn setup_recreates_the_server_backup_after_its_version_was_deleted() {
         .inspect_secure_backup()
         .await
         .expect("inspection succeeds");
-    assert_eq!(first_inspection.server, super::MatrixSecureBackupServerState::Present);
+    assert_eq!(
+        first_inspection.server,
+        super::MatrixSecureBackupServerState::Present
+    );
     assert_eq!(
         first_inspection.recommended_gate_state(),
         koushi_state::SecureBackupGateState::Ready
@@ -445,8 +448,14 @@ async fn setup_recreates_the_server_backup_after_its_version_was_deleted() {
         .inspect_secure_backup()
         .await
         .expect("inspection succeeds");
-    assert_eq!(after_delete.server, super::MatrixSecureBackupServerState::Absent);
-    assert_eq!(after_delete.local, super::MatrixSecureBackupLocalState::Enabled);
+    assert_eq!(
+        after_delete.server,
+        super::MatrixSecureBackupServerState::Absent
+    );
+    assert_eq!(
+        after_delete.local,
+        super::MatrixSecureBackupLocalState::Enabled
+    );
     assert_eq!(
         after_delete.recommended_gate_state(),
         koushi_state::SecureBackupGateState::SetupRequired
@@ -461,13 +470,22 @@ async fn setup_recreates_the_server_backup_after_its_version_was_deleted() {
         .await
         .expect("confirm saved recovery key");
 
-    assert!(backup_versions.is_present(), "a new server backup must exist");
+    assert!(
+        backup_versions.is_present(),
+        "a new server backup must exist"
+    );
     let final_inspection = session
         .inspect_secure_backup()
         .await
         .expect("inspection succeeds");
-    assert_eq!(final_inspection.server, super::MatrixSecureBackupServerState::Present);
-    assert_eq!(final_inspection.local, super::MatrixSecureBackupLocalState::Enabled);
+    assert_eq!(
+        final_inspection.server,
+        super::MatrixSecureBackupServerState::Present
+    );
+    assert_eq!(
+        final_inspection.local,
+        super::MatrixSecureBackupLocalState::Enabled
+    );
     assert_eq!(
         final_inspection.recovery,
         super::MatrixSecureBackupRecoveryState::Enabled
@@ -477,7 +495,10 @@ async fn setup_recreates_the_server_backup_after_its_version_was_deleted() {
         koushi_state::SecureBackupGateState::Ready,
         "the gate must not return to SetupRequired"
     );
-    assert_ne!(new_key.recovery_key.as_str(), first_key.recovery_key.as_str());
+    assert_ne!(
+        new_key.recovery_key.as_str(),
+        first_key.recovery_key.as_str()
+    );
     encryption
         .recovery()
         .recover(new_key.recovery_key.as_str())

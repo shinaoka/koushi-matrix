@@ -2066,7 +2066,20 @@ pub async fn bootstrap_secure_backup(
     session: &MatrixClientSession,
     passphrase: Option<&AuthSecret>,
 ) -> Result<SecureBackupSetupSummary, E2eeTrustError> {
-    let recovery = session.client().encryption().recovery();
+    let encryption = session.client().encryption();
+    let backups = encryption.backups();
+    // `recovery().enable()` decides whether to create a server backup from the
+    // local backup state alone. When the server's active backup version was
+    // deleted out-of-band, the local store can still hold the old backup key,
+    // so `enable()` would skip creation and only rotate secret storage, leaving
+    // the gate on SetupRequired (#2843). Create the server backup first when the
+    // server has none; `create()` uploads the new version before replacing the
+    // stale local key. The fresh path still goes through `enable()` so it also
+    // marks backups as enabled.
+    if backups.are_enabled().await && !backups.fetch_exists_on_server().await? {
+        backups.create().await?;
+    }
+    let recovery = encryption.recovery();
     let recovery_key = match passphrase {
         Some(passphrase) => {
             recovery
