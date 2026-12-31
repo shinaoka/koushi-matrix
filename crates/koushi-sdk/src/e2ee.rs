@@ -3378,7 +3378,9 @@ impl MatrixClientSession {
     /// Creates the recovery key for on-screen reveal. The persisted
     /// delivery-pending marker stays set until the user explicitly confirms
     /// the key was saved ([`Self::confirm_recovery_key_delivered`]), so an
-    /// interrupted reveal re-enters `RecoveryKeyDeliveryRequired`.
+    /// interrupted reveal re-enters `RecoveryKeyDeliveryRequired`. A refused
+    /// setup (`SecureBackupAlreadyExists`) reveals no key and clears the
+    /// marker it set, unless a reveal was already pending.
     async fn setup_secure_backup_with_confirmation(
         &self,
         passphrase: Option<&AuthSecret>,
