@@ -1,5 +1,11 @@
 # Matrix Rust SDK Feedback Packet
 
+**Nothing is posted upstream from this file.** The Matrix Rust SDK's
+`CONTRIBUTING.md` AI policy does not allow issues, comments, commit messages or
+pull requests written by AI. The entries and the drafts below are notes for the
+maintainer only, not texts to post. The index of the fork's SDK bug fixes lives
+in [issue #2853](https://github.com/shinaoka/koushi-matrix/issues/2853).
+
 Date: 2026-08-03
 
 This note separates SDK-upstreamable material from desktop-product decisions. Element Desktop/Web compatibility work in this repository is UX-only and is intentionally out of scope for the SDK feedback.
