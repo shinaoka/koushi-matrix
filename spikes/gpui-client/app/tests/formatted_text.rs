@@ -199,7 +199,7 @@ fn an_edited_message_can_mix_dollar_tex_and_marked_math(cx: &mut TestAppContext)
         2
     );
     assert!(
-        lines.iter().all(|line| !line.text().contains('$')),
+        lines.iter().all(|line| !line.text().contains(['$', '\\'])),
         "the message still shows inline TeX source"
     );
 }

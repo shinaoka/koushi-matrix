@@ -4,7 +4,9 @@
 use html5ever::{Attribute, QualName, local_name, namespace_url, ns};
 use markup5ever_rcdom::{Handle, NodeData};
 
-use super::autolink::{element, fragment, preserve_leading_lf, serialize_fragment, text_node};
+use super::autolink::{
+    blocks_inline_formatting, element, fragment, preserve_leading_lf, serialize_fragment, text_node,
+};
 
 pub(in crate::row) fn mark_unformatted_tex(html: String, body: Option<&str>) -> String {
     if !html.contains('$')
@@ -16,20 +18,35 @@ pub(in crate::row) fn mark_unformatted_tex(html: String, body: Option<&str>) -> 
         return html;
     }
     let root = fragment(&html);
-    if mark_formulas(&root) {
+    // A literal example in prose or code can pass the substring check above.
+    if has_marked_math(&root) && mark_formulas(&root) {
         serialize_fragment(root)
     } else {
         html
     }
 }
 
+fn has_marked_math(node: &Handle) -> bool {
+    if let NodeData::Element { attrs, .. } = &node.data
+        && attrs
+            .borrow()
+            .iter()
+            .any(|attr| attr.name.local.as_ref() == "data-mx-maths")
+    {
+        return true;
+    }
+    node.children.borrow().iter().any(has_marked_math)
+}
+
 fn mark_formulas(parent: &Handle) -> bool {
     if let NodeData::Element { name, attrs, .. } = &parent.data
-        && (matches!(name.local.as_ref(), "code" | "pre" | "a")
-            || attrs
-                .borrow()
-                .iter()
-                .any(|attr| attr.name.local.as_ref() == "data-mx-maths"))
+        && (blocks_inline_formatting(&name.local)
+            || attrs.borrow().iter().any(|attr| {
+                matches!(
+                    attr.name.local.as_ref(),
+                    "data-mx-maths" | "data-mx-spoiler"
+                )
+            }))
     {
         preserve_leading_lf(parent, &parent.children.borrow());
         return false;
@@ -119,6 +136,7 @@ mod tests {
             r"$ \ket{c} <br>$",
             r"<code>$ \ket{c} $</code>",
             r"<pre>$ \ket{c} $</pre>",
+            r"<textarea>$ \ket{c} $</textarea>",
             r#"<a href="https://example.invalid/">$ \ket{c} $</a>"#,
             r#"<span data-mx-maths="c">$ \ket{c} $</span>"#,
         ] {
@@ -128,13 +146,51 @@ mod tests {
     }
 
     #[test]
+    fn spoiler_text_stays_literal_when_revealed() {
+        let html =
+            format!(r#"<span data-mx-spoiler="">$ \ket{{u}} $</span> and $ \ket{{v}} $ {MARKED}"#);
+        for revealed in [false, true] {
+            let opened = revealed.then_some(0).into_iter().collect();
+            let masked = super::super::formatted_html(&html, &opened, &mut Vec::new());
+            let out = mark_unformatted_tex(masked, None);
+            assert!(out.contains(r#"data-mx-maths="\ket{v}""#));
+            assert_eq!(out.contains(super::super::SPOILER_MASK), !revealed);
+            assert_eq!(out.contains(r"\ket{u}"), revealed);
+            assert!(!out.contains(r#"data-mx-maths="\ket{u}""#));
+        }
+    }
+
+    #[test]
+    fn mentioning_the_math_attribute_does_not_enable_inference() {
+        for example in [
+            r#"data-mx-maths="x""#,
+            r#"<code>data-mx-maths="x"</code>"#,
+            r#"<code class="language-html">data-mx-maths="x"</code>"#,
+        ] {
+            let html = format!(r#"{example} followed by $ \ket{{u}} $"#);
+            let out = mark_unformatted_tex(html.clone(), None);
+            assert_eq!(out, html);
+            assert_eq!(crate::math::formulas(&out, 14., 0), html);
+        }
+    }
+
+    #[test]
+    fn invalid_inferred_tex_keeps_its_readable_source() {
+        let raw = r"$ \nosuch{x} $";
+        let html = mark_unformatted_tex(format!("{raw} and {MARKED}"), None);
+        let out = crate::math::formulas(&html, 14., 0);
+        assert!(out.contains(raw));
+        assert_eq!(out.matches("<img ").count(), 1);
+    }
+
+    #[test]
     fn missing_marks_keep_the_original_text_as_fallback() {
-        let raw = r"Price $5 and $ \ket{u} $ or $\frac{1}{2}$.";
+        let raw = r"$HOME, price $5 and $ \ket{u} $ or $\frac{1}{2}$.";
         let html = mark_unformatted_tex(format!("{raw} {MARKED}"), None);
         assert_eq!(
             html,
             format!(
-                r#"Price $5 and <span data-mx-maths="\ket{{u}}">$ \ket{{u}} $</span> or <span data-mx-maths="\frac{{1}}{{2}}">$\frac{{1}}{{2}}$</span>. {MARKED}"#
+                r#"$HOME, price $5 and <span data-mx-maths="\ket{{u}}">$ \ket{{u}} $</span> or <span data-mx-maths="\frac{{1}}{{2}}">$\frac{{1}}{{2}}$</span>. {MARKED}"#
             )
         );
     }
