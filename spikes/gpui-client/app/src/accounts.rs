@@ -67,6 +67,8 @@ impl AccountTabs {
             }
         });
         #[cfg(target_os = "macos")]
+        notifications::use_executor(cx.background_executor().clone());
+        #[cfg(target_os = "macos")]
         let activation = notifications::observe_activation().map(|(observer, mut activated)| {
             let task = cx.spawn(async move |this, cx| {
                 while activated.next().await.is_some() {
