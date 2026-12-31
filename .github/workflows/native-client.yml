@@ -10,6 +10,7 @@ on:
       - .cargo/config.toml
       - Cargo.toml
       - Cargo.lock
+      - deny.toml
       - rust-toolchain.toml
       - apps/desktop/package.json
       - apps/desktop/package-lock.json
@@ -36,6 +37,23 @@ permissions:
   contents: read
 
 jobs:
+  deny:
+    name: Native client cargo-deny
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install Rust toolchain (1.100.0)
+        uses: dtolnay/rust-toolchain@1.100.0
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.19.9
+      - name: cargo-deny check
+        run: cargo deny --manifest-path spikes/gpui-client/Cargo.toml check
+
   build:
     name: Native client (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
