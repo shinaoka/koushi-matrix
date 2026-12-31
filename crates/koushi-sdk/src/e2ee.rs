@@ -1641,7 +1641,12 @@ pub fn classify_secure_backup_inspection_failure(
 
 impl From<matrix_sdk::encryption::recovery::RecoveryError> for E2eeTrustError {
     fn from(error: matrix_sdk::encryption::recovery::RecoveryError) -> Self {
-        Self::Sdk(error.to_string())
+        match error {
+            matrix_sdk::encryption::recovery::RecoveryError::BackupExistsOnServer => {
+                Self::SecureBackupAlreadyExists
+            }
+            error => Self::Sdk(error.to_string()),
+        }
     }
 }
 
@@ -3399,8 +3404,17 @@ impl MatrixClientSession {
             }
         }
 
+        let already_pending = self.recovery_key_delivery_pending().await?;
         self.set_recovery_key_delivery_pending(true).await?;
-        let summary = bootstrap_secure_backup(self, passphrase).await?;
+        let summary = match bootstrap_secure_backup(self, passphrase).await {
+            Ok(summary) => summary,
+            Err(error) => {
+                if error == E2eeTrustError::SecureBackupAlreadyExists && !already_pending {
+                    let _ = self.set_recovery_key_delivery_pending(false).await;
+                }
+                return Err(error);
+            }
+        };
         reveal_created_recovery_key(summary, self.wait_for_secure_backup_steady_state()).await
     }
     /// Replaces the recovery key of the existing, trusted, locally enabled
