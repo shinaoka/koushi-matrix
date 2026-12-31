@@ -1,11 +1,5 @@
 //! The actions that appear at a row's top right while the pointer is on it.
 
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
-
 use gpui_kit::{
     component::{
         ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
@@ -20,7 +14,7 @@ use gpui_kit::{
 use koushi_gpui_bridge::protocol::{TimelineCommand, TimelineItem, TimelineItemId};
 
 use super::{
-    Env, RowEvent, RowUi, TimelineOverlays,
+    Env, RowEvent, RowUi,
     actions::{self, icon},
 };
 use crate::{
@@ -37,30 +31,11 @@ fn menu_plan(item: &TimelineItem, env: &Env, cx: &App) -> actions::MenuPlan {
     plan
 }
 
-/// Where the row's action bar sits relative to its parent.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Placement {
-    /// Default/comfortable rows: floats at the top right of the row, half above it.
-    RowTopRight,
-    /// Compact rows: floats at the bottom right of the row, flush with the
-    /// row's bottom edge (never hanging into the next row), drawn inline as
-    /// the row's last child so the list clips it and timeline overlays
-    /// ("Latest" and the unsent-messages bar) always sit above it. Clamped
-    /// upward to stay inside the bottom of the list viewport (and above any
-    /// bottom unsent bar), left flush with the row's bottom edge on top
-    /// cut-off rows so the list clips it at the top (as in default density),
-    /// and shifted left of any overlapping controls (code-block copy buttons,
-    /// poll "End" buttons, or the floating "Latest" button).
-    CompactBottomRight,
-    /// Notice lines have no floating bar: their controls sit inline after text.
-    InlineNotice,
-}
-
 pub fn render(
     item: &TimelineItem,
     id: &str,
     in_thread: bool,
-    placement: Placement,
+    notice: bool,
     ui: &Entity<RowUi>,
     env: &Env,
     cx: &App,
@@ -74,15 +49,12 @@ pub fn render(
             .ghost()
             .xsmall()
     };
-    let notice = placement == Placement::InlineNotice;
-    // The shipped bar: top right of the row (default/comfortable), or bottom
-    // right on compact rows so it stays clear of inline header status, reply
-    // quotes, and code-block copy buttons. A notice line has no bar: its few
-    // controls sit after the sentence.
-    let mut bar = match placement {
-        Placement::InlineNotice => h_flex().gap(px(2.)).ml(px(8.)).self_center(),
-        Placement::RowTopRight => h_flex()
-            .debug_selector(|| "row-toolbar".to_owned())
+    // The shipped bar: top right of the row, half above it.
+    // A notice line has no bar: its few controls sit after the sentence.
+    let mut bar = if notice {
+        h_flex().gap(px(2.)).ml(px(8.)).self_center()
+    } else {
+        h_flex()
             .absolute()
             .top(px(-10.))
             .right(px(8.))
@@ -93,17 +65,6 @@ pub fn render(
             .border_color(theme.border)
             .bg(theme.background)
             .shadow_sm()
-            .occlude(),
-        Placement::CompactBottomRight => h_flex()
-            .debug_selector(|| "row-toolbar".to_owned())
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .shadow_sm()
-            .occlude(),
     };
     let full = actions::plan(item, &env.room_id(), env.store.read(cx).state());
 
@@ -182,7 +143,6 @@ pub fn render(
         let (view, item) = (env.view.clone(), item.clone());
         bar = bar.child(
             button("reply")
-                .debug_selector(|| "toolbar-reply".to_owned())
                 .icon(icon("reply"))
                 .tooltip(t("timeline.replyToMessage"))
                 .on_click(move |_, _, cx| {
@@ -198,7 +158,6 @@ pub fn render(
         );
         bar = bar.child(
             button("thread")
-                .debug_selector(|| "toolbar-thread".to_owned())
                 .icon(icon("message-circle"))
                 .tooltip(t("timeline.replyInThread"))
                 .on_click(move |_, _, cx| {
@@ -266,189 +225,8 @@ pub fn render(
                 .on_click(move |_, window, cx| confirm_delete(&env, &event_id, window, cx)),
         );
     }
-    let keep_id = SharedString::from(format!("{id}:keep"));
-    if notice {
-        return gpui_kit::base::ElementExt::keep_text_selection(bar, keep_id).into_any_element();
-    }
-    let hover_ui = ui.clone();
-    let floating = gpui_kit::base::ElementExt::keep_text_selection(
-        bar.id(SharedString::from(format!("{id}:toolbar")))
-            .on_hover(move |hovered, _, cx| {
-                hover_ui.update(cx, |ui, cx| {
-                    if ui.toolbar_hovered != *hovered {
-                        ui.toolbar_hovered = *hovered;
-                        cx.notify();
-                    }
-                });
-            }),
-        keep_id,
-    );
-    if placement == Placement::CompactBottomRight {
-        CompactFloatingToolbar {
-            child: Some(floating.into_any_element()),
-            avoid: Some(ui.read(cx).avoid_actions.clone()),
-            overlays: Some(env.overlays.clone()),
-        }
+    gpui_kit::base::ElementExt::keep_text_selection(bar, SharedString::from(format!("{id}:keep")))
         .into_any_element()
-    } else {
-        floating.into_any_element()
-    }
-}
-
-const COMPACT_TOOLBAR_RIGHT_INSET: f32 = 8.;
-const COMPACT_TOOLBAR_AVOID_GAP: f32 = 6.;
-
-/// Places the compact hover toolbar at the bottom-right of `row`, flush with
-/// the row's bottom edge (0 px overhang into the next row), clamped upward to
-/// stay above `viewport.bottom()` (and above `bottom_bar_top` when the row
-/// starts above a bottom overlay such as the unsent-messages bar) while the
-/// row intersects `viewport`, and shifted left of any overlapping `avoid`
-/// controls (such as a code-block copy button, a poll "End" button, or the
-/// floating "Latest" button). Never clamps downward past `row.bottom()`: a
-/// row cut off by the top of the pane lets the list's `ContentMask` clip the
-/// toolbar at the top instead of pushing it over the next row.
-fn place_compact_toolbar(
-    row: Bounds<Pixels>,
-    bar: Size<Pixels>,
-    viewport: Bounds<Pixels>,
-    bottom_bar_top: Option<Pixels>,
-    avoid: &[Bounds<Pixels>],
-) -> Point<Pixels> {
-    let row_top = f32::from(row.top());
-    let row_bottom = f32::from(row.bottom());
-    let row_left = f32::from(row.left());
-    let row_right = f32::from(row.right());
-    let bar_w = f32::from(bar.width);
-    let bar_h = f32::from(bar.height);
-    let vp_top = f32::from(viewport.top());
-    let vp_bottom = f32::from(viewport.bottom());
-
-    let clamp_bottom = match bottom_bar_top.map(f32::from) {
-        Some(bar_top) if row_top < bar_top => vp_bottom.min(bar_top),
-        _ => vp_bottom,
-    };
-
-    let natural_top = row_bottom - bar_h;
-    let y = if row_bottom > vp_top && row_top < vp_bottom {
-        let max_top = (clamp_bottom - bar_h).max(vp_top);
-        natural_top.min(max_top)
-    } else {
-        natural_top
-    };
-
-    let mut x = (row_right - COMPACT_TOOLBAR_RIGHT_INSET - bar_w).max(row_left);
-    for _ in 0..avoid.len() {
-        let mut moved = false;
-        for rect in avoid {
-            let r_top = f32::from(rect.top());
-            let r_bottom = f32::from(rect.bottom());
-            let r_left = f32::from(rect.left());
-            let r_right = f32::from(rect.right());
-            let overlaps_y = y < r_bottom && (y + bar_h) > r_top;
-            let overlaps_x = x < r_right && (x + bar_w) > r_left;
-            if overlaps_y && overlaps_x {
-                let next_x = (r_left - COMPACT_TOOLBAR_AVOID_GAP - bar_w).max(row_left);
-                if next_x < x {
-                    x = next_x;
-                    moved = true;
-                }
-            }
-        }
-        if !moved {
-            break;
-        }
-    }
-
-    point(px(x), px(y))
-}
-
-/// Positions and draws the compact hover toolbar inline as the row's last
-/// child (so the enclosing list clips it and timeline overlays such as
-/// "Latest" and the unsent-messages bar always sit above it), clamped into
-/// the list viewport and shifted clear of overlapping controls.
-struct CompactFloatingToolbar {
-    child: Option<AnyElement>,
-    avoid: Option<Arc<Mutex<Vec<Bounds<Pixels>>>>>,
-    overlays: Option<Rc<RefCell<TimelineOverlays>>>,
-}
-
-impl Element for CompactFloatingToolbar {
-    type RequestLayoutState = ();
-    type PrepaintState = Option<AnyElement>;
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        let style = Style {
-            position: Position::Absolute,
-            inset: Edges::all(px(0.).into()),
-            ..Default::default()
-        };
-        (window.request_layout(style, None, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        row_bounds: Bounds<Pixels>,
-        _: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        let mut child = self.child.take()?;
-        let bar_size = child.layout_as_root(
-            size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
-            window,
-            cx,
-        );
-        let mask = window.content_mask();
-        let mut avoid: Vec<Bounds<Pixels>> = self
-            .avoid
-            .as_ref()
-            .and_then(|rects| rects.lock().ok().map(|guard| guard.clone()))
-            .unwrap_or_default();
-        let overlays = self
-            .overlays
-            .as_ref()
-            .map(|o| *o.borrow())
-            .unwrap_or_default();
-        if let Some(latest) = overlays.latest {
-            avoid.push(latest);
-        }
-        let bottom_bar_top = overlays.unsent_bar.map(|b| b.top());
-        let origin =
-            place_compact_toolbar(row_bounds, bar_size, mask.bounds, bottom_bar_top, &avoid);
-        child.prepaint_at(origin, window, cx);
-        Some(child)
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut Self::RequestLayoutState,
-        prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if let Some(child) = prepaint.as_mut() {
-            child.paint(window, cx);
-        }
-    }
 }
 
 fn build_menu(
@@ -648,98 +426,5 @@ mod tests {
     fn delete_confirmation_text_is_in_every_catalogue() {
         crate::i18n::assert_in_every_catalogue("timeline.redactMessage");
         crate::i18n::assert_in_every_catalogue("timeline.redactMessageConfirm");
-    }
-
-    #[test]
-    fn place_compact_toolbar_stays_inside_row_and_clamps_to_viewport() {
-        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(560.), px(600.)));
-        let bar = size(px(92.), px(26.));
-
-        // Fully visible row: flush with row bottom (0 px overhang into next row).
-        let normal = Bounds::new(point(px(0.), px(410.)), size(px(390.), px(62.5)));
-        let origin = place_compact_toolbar(normal, bar, viewport, None, &[]);
-        assert_eq!(origin.x, px(390. - 8. - 92.));
-        assert_eq!(origin.y, px(472.5 - 26.));
-        assert!(origin.y + bar.height <= normal.bottom());
-
-        // Tall row cut off by bottom of pane (y = 195..644 vs pane 0..600):
-        // toolbar bottom clamps to viewport bottom.
-        let tall_cutoff = Bounds::new(point(px(0.), px(195.)), size(px(560.), px(449.)));
-        let origin = place_compact_toolbar(tall_cutoff, bar, viewport, None, &[]);
-        assert_eq!(origin.y, px(600. - 26.));
-        assert!(origin.y >= viewport.top() && origin.y + bar.height <= viewport.bottom());
-
-        // Thin-sliver row cut off by bottom of pane (y = 584..649 vs pane 0..600):
-        // toolbar still stays completely inside the pane rather than over the composer.
-        let sliver_cutoff = Bounds::new(point(px(0.), px(584.)), size(px(560.), px(65.)));
-        let origin = place_compact_toolbar(sliver_cutoff, bar, viewport, None, &[]);
-        assert_eq!(origin.y, px(600. - 26.));
-        assert!(origin.y >= viewport.top() && origin.y + bar.height <= viewport.bottom());
-
-        // Row cut off by top of pane (y = -40..16, < 26 px visible): stays flush
-        // with the row's bottom edge (0 px overhang into the next row) so the
-        // list clips it at the top rather than pushing it over the next row.
-        let top_cutoff = Bounds::new(point(px(0.), px(-40.)), size(px(560.), px(56.)));
-        let origin = place_compact_toolbar(top_cutoff, bar, viewport, None, &[]);
-        assert_eq!(origin.y, px(16. - 26.));
-        assert!(origin.y + bar.height <= top_cutoff.bottom());
-
-        // Top cut-off sliver with 10 px visible (y = -46..10): still 0 px overhang.
-        let top_sliver = Bounds::new(point(px(0.), px(-46.)), size(px(560.), px(56.)));
-        let origin = place_compact_toolbar(top_sliver, bar, viewport, None, &[]);
-        assert_eq!(origin.y, px(10. - 26.));
-        assert!(origin.y + bar.height <= top_sliver.bottom());
-
-        // Completely off-screen row below viewport: not dragged back into the pane.
-        let offscreen = Bounds::new(point(px(0.), px(620.)), size(px(560.), px(60.)));
-        let origin = place_compact_toolbar(offscreen, bar, viewport, None, &[]);
-        assert_eq!(origin.y, px(680. - 26.));
-    }
-
-    #[test]
-    fn place_compact_toolbar_shifts_left_of_overlapping_actions_and_overlays() {
-        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(390.), px(600.)));
-        let row = Bounds::new(point(px(0.), px(500.)), size(px(390.), px(77.)));
-        let bar = size(px(92.), px(26.));
-
-        // Single-line code block copy button overlapping the bottom-right band.
-        let copy_overlap = Bounds::new(point(px(340.), px(538.)), size(px(22.), px(22.)));
-        let origin = place_compact_toolbar(row, bar, viewport, None, &[copy_overlap]);
-        assert_eq!(origin.y, px(577. - 26.));
-        assert_eq!(origin.x, px(340. - 6. - 92.));
-        assert!(origin.x + bar.width < copy_overlap.left());
-
-        // Multi-line code block copy button well above the bottom-right band: no shift.
-        let copy_above = Bounds::new(point(px(340.), px(510.)), size(px(22.), px(22.)));
-        let origin = place_compact_toolbar(row, bar, viewport, None, &[copy_above]);
-        assert_eq!(origin.x, px(390. - 8. - 92.));
-
-        // Poll "End" button overlapping the bottom-right band by ~7 px: shifts left.
-        let poll_end = Bounds::new(point(px(290.), px(537.)), size(px(68.), px(22.)));
-        let origin = place_compact_toolbar(row, bar, viewport, None, &[poll_end]);
-        assert_eq!(origin.x, px(290. - 6. - 92.));
-        assert!(origin.x + bar.width < poll_end.left());
-
-        // Bottom cut-off row with "Latest" overlay and an earlier avoid rect to its left:
-        // iterative shift clears both regardless of slice order.
-        let cutoff = Bounds::new(point(px(0.), px(560.)), size(px(560.), px(65.)));
-        let wide_vp = Bounds::new(point(px(0.), px(0.)), size(px(560.), px(600.)));
-        let latest = Bounds::new(point(px(464.), px(564.)), size(px(80.), px(24.)));
-        let left_btn = Bounds::new(point(px(400.), px(570.)), size(px(30.), px(22.)));
-        let origin = place_compact_toolbar(cutoff, bar, wide_vp, None, &[left_btn, latest]);
-        assert_eq!(origin.y, px(600. - 26.));
-        assert_eq!(origin.x, px(400. - 6. - 92.));
-        assert!(origin.x + bar.width < left_btn.left());
-
-        // Row straddling the top of the unsent-messages bar clamps above the bar,
-        // while a row starting below the bar's top does not jump up into an unrelated row.
-        let unsent_top = Some(px(554.));
-        let straddling = Bounds::new(point(px(0.), px(520.)), size(px(560.), px(60.)));
-        let origin = place_compact_toolbar(straddling, bar, wide_vp, unsent_top, &[]);
-        assert_eq!(origin.y, px(554. - 26.));
-
-        let behind_bar = Bounds::new(point(px(0.), px(560.)), size(px(560.), px(60.)));
-        let origin = place_compact_toolbar(behind_bar, bar, wide_vp, unsent_top, &[]);
-        assert_eq!(origin.y, px(600. - 26.));
     }
 }
