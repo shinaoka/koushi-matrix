@@ -39,19 +39,23 @@ fn crawler_state_counts_bucket_every_room_state() {
     );
     rooms.insert(
         "d".to_owned(),
-        SearchCrawlerRoomState::Completed { indexed: 4 },
+        SearchCrawlerRoomState::WaitingForLiveSearch { processed: 5 },
     );
     rooms.insert(
         "e".to_owned(),
+        SearchCrawlerRoomState::Completed { indexed: 4 },
+    );
+    rooms.insert(
+        "f".to_owned(),
         SearchCrawlerRoomState::Failed {
             kind: SearchCrawlerFailureKind::RoomNotFound,
         },
     );
 
-    assert_eq!(crawler_state_counts(&rooms), [1, 1, 1, 1, 1]);
+    assert_eq!(crawler_state_counts(&rooms), [1, 1, 1, 1, 1, 1]);
     assert_eq!(
         crawler_state_counts(&koushi_state::SharedMap::default()),
-        [0, 0, 0, 0, 0]
+        [0, 0, 0, 0, 0, 0]
     );
 }
 

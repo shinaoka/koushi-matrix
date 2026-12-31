@@ -205,6 +205,10 @@ pub(crate) enum RoomMessage {
     InspectObservationGeneration {
         response: oneshot::Sender<Option<u64>>,
     },
+    #[cfg(test)]
+    TestSetKnownRooms {
+        room_ids: Vec<String>,
+    },
     /// Ordered shutdown.
     Shutdown,
 }
@@ -298,6 +302,17 @@ impl RoomActorHandle {
             .borrow()
             .as_ref()
             .map(|binding| (binding.session.clone(), binding.handle.clone()))
+    }
+
+    #[cfg(test)]
+    pub(super) async fn test_set_known_rooms(
+        &self,
+        room_ids: impl IntoIterator<Item = String>,
+    ) -> bool {
+        self.send(RoomMessage::TestSetKnownRooms {
+            room_ids: room_ids.into_iter().collect(),
+        })
+        .await
     }
 
     #[cfg(any(test, feature = "test-hooks"))]
@@ -803,7 +818,7 @@ impl RoomActor {
                         // must not spawn retry work for every response.
                         let _ = observation
                             .command_tx
-                            .try_send(RoomListObservationCommand::Refresh);
+                            .try_send(RoomListObservationCommand::RefreshObserved);
                     }
                 }
                 RoomMessage::RefreshMembershipProjection {
@@ -814,10 +829,10 @@ impl RoomActor {
                         && self.room_list_generation == room_generation
                     {
                         // Membership updates are sparse and can precede the
-                        // SDK room-store publication. Use the existing
-                        // bounded refresh path so the single live service is
-                        // re-read after that publication window closes.
-                        self.refresh_room_list();
+                        // SDK room-store publication. Use the bounded observed
+                        // refresh path so only entries whose covered facts
+                        // changed are rebuilt after that publication window closes.
+                        self.refresh_room_list_observed();
                     }
                 }
                 RoomMessage::StopSyncObservation {
@@ -970,6 +985,12 @@ impl RoomActor {
                 #[cfg(test)]
                 RoomMessage::InspectObservationGeneration { response } => {
                     let _ = response.send(self.room_list_backend_generation);
+                }
+                #[cfg(test)]
+                RoomMessage::TestSetKnownRooms { room_ids } => {
+                    if let Ok(mut known) = self.known_room_ids.write() {
+                        *known = room_ids.into_iter().collect();
+                    }
                 }
             }
         }

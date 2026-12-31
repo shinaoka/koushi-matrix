@@ -10,8 +10,10 @@ on:
       - .cargo/config.toml
       - Cargo.toml
       - Cargo.lock
+      - deny.toml
       - rust-toolchain.toml
       - apps/desktop/package.json
+      - apps/desktop/package-lock.json
       - apps/desktop/src/i18n/**
       - apps/desktop/src-tauri/icons/**
       - crates/**
@@ -35,6 +37,23 @@ permissions:
   contents: read
 
 jobs:
+  deny:
+    name: Native client cargo-deny
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install Rust toolchain (1.100.0)
+        uses: dtolnay/rust-toolchain@1.100.0
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.19.9
+      - name: cargo-deny check
+        run: cargo deny --manifest-path spikes/gpui-client/Cargo.toml check
+
   build:
     name: Native client (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -255,5 +274,215 @@ jobs:
         with:
           name: windows-install-logs
           path: ${{ runner.temp }}/koushi-windows-install
+          if-no-files-found: ignore
+          retention-days: 7
+
+  windows-update:
+    name: Native client Windows in-app update
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install Rust toolchain (1.100.0)
+        uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/gpui-client -> target
+          shared-key: koushi-native-client
+          save-if: false
+      - name: Check SDK and native version
+        id: native
+        run: |
+          node scripts/check-sdk-submodule.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/native-release.mjs version --github-output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Ensure NSIS 3.13.0 is available
+        run: |
+          function Get-NSISVersion([string]$Path) {
+            $text = (& $Path -VERSION 2>&1 | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "makensis -VERSION failed for $Path" }
+            return $text
+          }
+          $isPinned = { param($text) $text -match '(?<![0-9.])3\.13(?:\.0)?(?![0-9.])' }
+          $nsisDir = Join-Path ${env:ProgramFiles(x86)} "NSIS"
+          $makensis = $null
+          $existing = Get-Command makensis -ErrorAction SilentlyContinue
+          if ($existing) {
+            $text = Get-NSISVersion $existing.Path
+            if (& $isPinned $text) { $makensis = $existing.Path }
+          }
+          $pinnedExe = Join-Path $nsisDir "makensis.exe"
+          if (-not $makensis -and (Test-Path -LiteralPath $pinnedExe)) {
+            $text = Get-NSISVersion $pinnedExe
+            if (& $isPinned $text) { $makensis = $pinnedExe }
+          }
+          if (-not $makensis) {
+            choco install nsis.install --version 3.13.0 -y --no-progress --force
+            if ($LASTEXITCODE -ne 0) {
+              throw "choco install nsis.install failed with exit code $LASTEXITCODE"
+            }
+            if (-not (Test-Path -LiteralPath $pinnedExe)) {
+              throw "NSIS installed without makensis.exe at $nsisDir"
+            }
+            $text = Get-NSISVersion $pinnedExe
+            if (-not (& $isPinned $text)) {
+              throw "NSIS 3.13.0 required, got: $text"
+            }
+            $makensis = $pinnedExe
+          }
+          $text = Get-NSISVersion $makensis
+          Write-Host "makensis: $text ($makensis)"
+          if (-not (& $isPinned $text)) { throw "NSIS 3.13.0 required, got: $text" }
+          "MAKENSIS=$makensis" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          $env:MAKENSIS = $makensis
+      - name: Install the Tauri CLI for signing
+        run: |
+          npm --prefix apps/desktop ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build the assistant programs
+        run: |
+          cargo build --release --locked -p koushi-mcp --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Generate throwaway updater keys
+        run: |
+          $keyDir = Join-Path $env:RUNNER_TEMP 'koushi-windows-update-keys'
+          if (Test-Path -LiteralPath $keyDir) {
+            Remove-Item -LiteralPath $keyDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $keyDir | Out-Null
+          foreach ($name in @('valid', 'wrong')) {
+            $path = Join-Path $keyDir "$name.key"
+            & npm --prefix apps/desktop run tauri -- signer generate --ci -w $path *> (Join-Path $keyDir "$name.log")
+            if ($LASTEXITCODE -ne 0) { throw "tauri signer generate failed for $name" }
+            if (-not (Test-Path -LiteralPath "$path.pub")) { throw "missing public key for $name" }
+          }
+          Write-Host 'throwaway updater keys generated'
+      - name: Build previous and new beta clients and installers
+        env:
+          NEW_VERSION: ${{ steps.native.outputs.version }}
+        run: |
+          $keyDir = Join-Path $env:RUNNER_TEMP 'koushi-windows-update-keys'
+          $env:KOUSHI_UPDATER_PUBLIC_KEY = (Get-Content -LiteralPath (Join-Path $keyDir 'valid.key.pub') -Raw).Trim()
+          if ($env:NEW_VERSION -match '^(.*\.)(\d+)$') {
+            if ([int]$matches[2] -lt 1) {
+              throw "cannot derive the previous beta version from $($env:NEW_VERSION)"
+            }
+            $oldVersion = $matches[1] + ([int]$matches[2] - 1)
+          } else {
+            throw "cannot derive the previous beta version from $($env:NEW_VERSION)"
+          }
+          $newVersion = $env:NEW_VERSION
+          "KOUSHI_UPDATE_OLD_VERSION=$oldVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "KOUSHI_UPDATE_NEW_VERSION=$newVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          $manifestPath = (Resolve-Path 'spikes/gpui-client/Cargo.toml').Path
+          $lockPath = (Resolve-Path 'spikes/gpui-client/Cargo.lock').Path
+          $manifestText = [System.IO.File]::ReadAllText($manifestPath)
+          $lockText = [System.IO.File]::ReadAllText($lockPath)
+          $assetsRoot = Join-Path $env:RUNNER_TEMP 'koushi-windows-update-build'
+          if (Test-Path -LiteralPath $assetsRoot) {
+            Remove-Item -LiteralPath $assetsRoot -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path (Join-Path $assetsRoot 'old'), (Join-Path $assetsRoot 'new') | Out-Null
+          $utf8 = [System.Text.UTF8Encoding]::new($false)
+          try {
+            $oldManifest = [regex]::Replace($manifestText, '(?m)^(version = ")[^"]+(")', ('${1}' + $oldVersion + '${2}'))
+            $oldLock = $lockText -replace '(name = "koushi-gpui-(?:client|bridge)"\r?\nversion = ")[^"]+(")', ('${1}' + $oldVersion + '${2}')
+            [System.IO.File]::WriteAllText($manifestPath, $oldManifest, $utf8)
+            [System.IO.File]::WriteAllText($lockPath, $oldLock, $utf8)
+            Push-Location 'spikes/gpui-client'
+            try {
+              & cargo build --release --locked -p koushi-gpui-client --features updater-qa
+              if ($LASTEXITCODE -ne 0) { throw 'previous beta client build failed' }
+            } finally {
+              Pop-Location
+            }
+            Copy-Item -LiteralPath 'target/release/koushi-gpui-client.exe' `
+              -Destination (Join-Path $assetsRoot 'old/koushi-gpui-client.exe') -Force
+          } finally {
+            [System.IO.File]::WriteAllText($manifestPath, $manifestText, $utf8)
+            [System.IO.File]::WriteAllText($lockPath, $lockText, $utf8)
+          }
+          Push-Location 'spikes/gpui-client'
+          try {
+            & cargo build --release --locked -p koushi-gpui-client --features updater-qa
+            if ($LASTEXITCODE -ne 0) { throw 'new beta client build failed' }
+          } finally {
+            Pop-Location
+          }
+          Copy-Item -LiteralPath 'target/release/koushi-gpui-client.exe' `
+            -Destination (Join-Path $assetsRoot 'new/koushi-gpui-client.exe') -Force
+          node spikes/gpui-client/scripts/release-windows.mjs $oldVersion target/release `
+            (Join-Path $assetsRoot 'old/koushi-gpui-client.exe') (Join-Path $assetsRoot 'old')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node spikes/gpui-client/scripts/release-windows.mjs $newVersion target/release `
+            (Join-Path $assetsRoot 'new/koushi-gpui-client.exe') (Join-Path $assetsRoot 'new')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Sign the new installer with valid and wrong throwaway keys
+        env:
+          VERSION: ${{ steps.native.outputs.version }}
+        run: |
+          $keyDir = Join-Path $env:RUNNER_TEMP 'koushi-windows-update-keys'
+          $assetsRoot = Join-Path $env:RUNNER_TEMP 'koushi-windows-update-build'
+          $installer = Join-Path $assetsRoot 'new/Koushi-windows-x64-unsigned.exe'
+          if (-not (Test-Path -LiteralPath $installer)) { throw 'missing new installer' }
+          $validSig = Join-Path $assetsRoot 'new.valid.sig'
+          $wrongSig = Join-Path $assetsRoot 'new.wrong.sig'
+          $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''
+          try {
+            $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content -LiteralPath (Join-Path $keyDir 'valid.key') -Raw).Trim()
+            & npm --prefix apps/desktop exec -- tauri signer sign --app-version "$env:VERSION" $installer | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'valid installer signing failed' }
+            Copy-Item -LiteralPath "$installer.sig" -Destination $validSig -Force
+            $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content -LiteralPath (Join-Path $keyDir 'wrong.key') -Raw).Trim()
+            & npm --prefix apps/desktop exec -- tauri signer sign --app-version "$env:VERSION" $installer | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'wrong-key installer signing failed' }
+            Copy-Item -LiteralPath "$installer.sig" -Destination $wrongSig -Force
+            Copy-Item -LiteralPath $validSig -Destination "$installer.sig" -Force
+          } finally {
+            Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+          }
+          "KOUSHI_UPDATE_VALID_SIGNATURE=$validSig" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "KOUSHI_UPDATE_WRONG_SIGNATURE=$wrongSig" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+      - name: Windows in-app update, relaunch, and wrong-signature refusal
+        run: |
+          $assetsRoot = Join-Path $env:RUNNER_TEMP 'koushi-windows-update-build'
+          $oldBinary = Join-Path $assetsRoot 'old/koushi-gpui-client.exe'
+          $newBinary = Join-Path $assetsRoot 'new/koushi-gpui-client.exe'
+          $oldHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $oldBinary).Hash.ToLower()
+          $newHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $newBinary).Hash.ToLower()
+          pwsh -NoProfile -File spikes/gpui-client/scripts/test-windows-update.ps1 `
+            -OldInstaller (Join-Path $assetsRoot 'old/Koushi-windows-x64-unsigned.exe') `
+            -NewInstaller (Join-Path $assetsRoot 'new/Koushi-windows-x64-unsigned.exe') `
+            -OldVersion $env:KOUSHI_UPDATE_OLD_VERSION `
+            -NewVersion $env:KOUSHI_UPDATE_NEW_VERSION `
+            -ValidSignature $env:KOUSHI_UPDATE_VALID_SIGNATURE `
+            -WrongSignature $env:KOUSHI_UPDATE_WRONG_SIGNATURE `
+            -OldClientHash $oldHash `
+            -NewClientHash $newHash
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Remove temporary updater keys
+        if: always()
+        run: |
+          $keyDir = Join-Path $env:RUNNER_TEMP 'koushi-windows-update-keys'
+          if (Test-Path -LiteralPath $keyDir) {
+            Remove-Item -LiteralPath $keyDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
+      - name: Upload Windows update logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-update-logs
+          path: ${{ runner.temp }}/koushi-windows-update
           if-no-files-found: ignore
           retention-days: 7

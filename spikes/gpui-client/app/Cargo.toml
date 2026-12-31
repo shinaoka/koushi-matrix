@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 koushi-gpui-bridge = { path = "../bridge" }
 koushi-state = { path = "../../../crates/koushi-state" }
-gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "ebb3a9412bc12a8bdde3567e20a63c012c889ca9" }
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "418ca9386eed10fc33e1d2bf778fb987180366b5" }
 dirs = "6"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 emojis = "0.9"
@@ -52,6 +52,8 @@ official = ["koushi-gpui-bridge/official"]
 # The official build with GPUI Kit's test driver, for checks that open a real
 # Tauri profile and credential store. Never part of a build for users.
 official-driver = ["gpui-kit/driver", "official"]
+# CI only: official client with a local updater feed and a scripted update flow.
+updater-qa = ["official", "koushi-gpui-bridge/updater-qa"]
 
 [dev-dependencies]
 tempfile = "3"
@@ -60,7 +62,7 @@ koushi-gpui-client = { path = ".", features = ["local-qa"] }
 # An in-memory stand-in for the system's credential store.
 koushi-key = { path = "../../../crates/koushi-key" }
 tokio = { version = "1", features = ["time"] }
-gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "ebb3a9412bc12a8bdde3567e20a63c012c889ca9", features = ["test-support"] }
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "418ca9386eed10fc33e1d2bf778fb987180366b5", features = ["test-support"] }
 
 # Dock badge, alert sound and banners on macOS, as in the shipped client.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -68,10 +70,9 @@ libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSSound", "NSSpellChecker", "NSView", "NSWindow"] }
 raw-window-handle = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSError", "NSNotification", "NSOperation", "NSString", "NSUserDefaults"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSEnumerator", "NSError", "NSNotification", "NSObject", "NSOperation", "NSString", "NSUserDefaults"] }
 objc2-user-notifications = "0.3"
 block2 = "0.6"
-mac-usernotifications = "0.3.1"
 # Audio and video played in the window (player/macos.rs); the frames reach GPUI
 # as the CoreVideo buffers its `surface()` takes.
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVAsset", "AVAssetTrack", "AVAsynchronousKeyValueLoading", "AVMediaFormat", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVVideoComposition", "AVVideoSettings", "block2", "dispatch2", "objc2-core-media", "objc2-core-video", "objc2-core-foundation"] }

@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -2657,6 +2656,9 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
                 .as_ref()
                 .filter(|projection| projection.body_is_user_content)
                 .and_then(|projection| projection.body.as_deref());
+            let has_editable_media_caption = content
+                .as_message()
+                .is_some_and(|message| msgtype_carries_editable_caption(message.msgtype()));
             let message_kind = message_projection
                 .as_ref()
                 .map(|projection| projection.message_kind)
@@ -2706,7 +2708,7 @@ pub(super) fn sdk_item_to_timeline_item_with_send_states(
                     .map(|user_id| event_item.sender().as_str() == user_id.as_str())
                     .unwrap_or(false),
                 is_redacted,
-                actionable_body.is_some(),
+                actionable_body.is_some() || has_editable_media_caption,
             );
             let in_reply_to = content.in_reply_to();
             let in_reply_to_event_id = in_reply_to
@@ -3396,40 +3398,27 @@ fn message_projection_from_timeline_content(content: &TimelineItemContent) -> Me
         TimelineItemContent::ProfileChange(change) => profile_change_projection(change),
         TimelineItemContent::OtherState(state) => other_state_projection(state.content()),
         TimelineItemContent::FailedToParseState { .. }
-        | TimelineItemContent::FailedToParseMessageLike { .. } => localized_notice_projection(
-            TimelineNoticeI18nKey::MalformedEvent,
-            "This event could not be read.",
-        ),
+        | TimelineItemContent::FailedToParseMessageLike { .. } => {
+            localized_notice_projection(TimelineNoticeI18nKey::MalformedEvent)
+        }
         TimelineItemContent::CallInvite | TimelineItemContent::RtcNotification { .. } => {
-            localized_notice_projection(
-                TimelineNoticeI18nKey::Call,
-                "Call (not available in Koushi)",
-            )
+            localized_notice_projection(TimelineNoticeI18nKey::Call)
         }
         TimelineItemContent::MsgLike(_) => {
             if let Some(sticker) = content.as_sticker() {
                 sticker_projection_from_content(sticker.content())
             } else if content.is_unable_to_decrypt() {
-                localized_notice_projection(
-                    TimelineNoticeI18nKey::UnableToDecrypt,
-                    "Unable to decrypt message",
-                )
+                localized_notice_projection(TimelineNoticeI18nKey::UnableToDecrypt)
             } else if let Some(poll_state) = content.as_poll() {
                 let mut projection = non_user_content_projection(&poll_state.results().question);
                 projection.message_kind = TimelineMessageKind::Text;
                 projection
             } else if content.as_live_location_state().is_some() {
-                localized_notice_projection(
-                    TimelineNoticeI18nKey::LiveLocation,
-                    "Live location (not available yet)",
-                )
+                localized_notice_projection(TimelineNoticeI18nKey::LiveLocation)
             } else if content.is_redacted() {
                 hidden_content_projection()
             } else {
-                localized_notice_projection(
-                    TimelineNoticeI18nKey::UnsupportedMessage,
-                    "This message cannot be displayed yet.",
-                )
+                localized_notice_projection(TimelineNoticeI18nKey::UnsupportedMessage)
             }
         }
     }
@@ -3441,20 +3430,22 @@ fn hidden_content_projection() -> MessageProjection {
     projection
 }
 
-pub(super) fn localized_notice_projection(
-    key: TimelineNoticeI18nKey,
-    body: &str,
-) -> MessageProjection {
-    let mut projection = non_user_content_projection(body);
-    projection.message_kind = TimelineMessageKind::Notice;
-    projection.notice_i18n = Some(TimelineNoticeI18n {
-        key,
-        old_name: None,
-        new_name: None,
-        value: None,
-        replacement_room_id: None,
-    });
-    projection
+pub(super) fn localized_notice_projection(key: TimelineNoticeI18nKey) -> MessageProjection {
+    MessageProjection {
+        body: None,
+        notice_i18n: Some(TimelineNoticeI18n {
+            key,
+            old_name: None,
+            new_name: None,
+            value: None,
+            replacement_room_id: None,
+        }),
+        body_is_user_content: false,
+        message_kind: TimelineMessageKind::Notice,
+        spoiler_spans: Vec::new(),
+        media: None,
+        formatted: None,
+    }
 }
 
 fn other_state_projection(state: &AnyOtherStateEventContentChange) -> MessageProjection {
@@ -3465,58 +3456,40 @@ fn other_state_projection(state: &AnyOtherStateEventContentChange) -> MessagePro
             content,
             prev_content,
         }) => {
-            let (key, body) = if content.topic.trim().is_empty() {
-                (
-                    TimelineNoticeI18nKey::RoomTopicRemoved,
-                    "removed the room topic".to_owned(),
-                )
+            let key = if content.topic.trim().is_empty() {
+                TimelineNoticeI18nKey::RoomTopicRemoved
             } else if prev_content.as_ref().is_some_and(|old| {
                 old.topic
                     .as_deref()
                     .is_some_and(|topic| !topic.trim().is_empty())
             }) {
-                (
-                    TimelineNoticeI18nKey::RoomTopicChanged,
-                    format!("changed the room topic to {}", content.topic),
-                )
+                TimelineNoticeI18nKey::RoomTopicChanged
             } else {
-                (
-                    TimelineNoticeI18nKey::RoomTopicSet,
-                    format!("set the room topic to {}", content.topic),
-                )
+                TimelineNoticeI18nKey::RoomTopicSet
             };
-            let mut projection = localized_notice_projection(key, &body);
-            projection.notice_i18n.as_mut().unwrap().value = Some(content.topic.clone());
+            let mut projection = localized_notice_projection(key);
+            if key != TimelineNoticeI18nKey::RoomTopicRemoved {
+                projection.notice_i18n.as_mut().unwrap().value = Some(content.topic.clone());
+            }
             projection
         }
         S::RoomAvatar(StateEventContentChange::Original { content, .. }) => {
             if content.url.is_some() {
-                localized_notice_projection(
-                    TimelineNoticeI18nKey::RoomAvatarChanged,
-                    "changed the room avatar",
-                )
+                localized_notice_projection(TimelineNoticeI18nKey::RoomAvatarChanged)
             } else {
-                localized_notice_projection(
-                    TimelineNoticeI18nKey::RoomAvatarRemoved,
-                    "removed the room avatar",
-                )
+                localized_notice_projection(TimelineNoticeI18nKey::RoomAvatarRemoved)
             }
         }
         S::RoomThirdPartyInvite(StateEventContentChange::Original { content, .. })
             if !content.display_name.trim().is_empty() =>
         {
-            let mut projection = localized_notice_projection(
-                TimelineNoticeI18nKey::RoomThirdPartyInvite,
-                &format!("invited {}", content.display_name),
-            );
+            let mut projection =
+                localized_notice_projection(TimelineNoticeI18nKey::RoomThirdPartyInvite);
             projection.notice_i18n.as_mut().unwrap().value = Some(content.display_name.clone());
             projection
         }
         S::RoomTombstone(StateEventContentChange::Original { content, .. }) => {
-            let mut projection = localized_notice_projection(
-                TimelineNoticeI18nKey::RoomUpgraded,
-                "replaced this room",
-            );
+            let mut projection = localized_notice_projection(TimelineNoticeI18nKey::RoomUpgraded);
             projection.notice_i18n.as_mut().unwrap().replacement_room_id =
                 Some(content.replacement_room.to_string());
             projection
@@ -3632,51 +3605,17 @@ fn pinned_events_notice_projection(
     let added = current.difference(&previous).count();
     let removed = previous.difference(&current).count();
     match (added, removed) {
-        (1, 0) => localized_notice_projection(
-            TimelineNoticeI18nKey::RoomPinnedEventPinned,
-            "pinned a message",
-        ),
-        (0, 1) => localized_notice_projection(
-            TimelineNoticeI18nKey::RoomPinnedEventUnpinned,
-            "unpinned a message",
-        ),
+        (1, 0) => localized_notice_projection(TimelineNoticeI18nKey::RoomPinnedEventPinned),
+        (0, 1) => localized_notice_projection(TimelineNoticeI18nKey::RoomPinnedEventUnpinned),
         _ => state_event_notice_projection("m.room.pinned_events"),
     }
 }
 
 fn state_event_notice_projection(event_type: &str) -> MessageProjection {
-    MessageProjection {
-        body: {
-            let body = state_event_notice_body(event_type);
-            (!body.is_empty()).then(|| body.into_owned())
-        },
-        notice_i18n: state_event_notice_i18n(event_type).map(|key| TimelineNoticeI18n {
-            value: None,
-            replacement_room_id: None,
-            key,
-            old_name: None,
-            new_name: None,
-        }),
-        body_is_user_content: false,
-        message_kind: TimelineMessageKind::Notice,
-        spoiler_spans: Vec::new(),
-        media: None,
-        formatted: None,
-    }
-}
-
-fn state_event_notice_body(event_type: &str) -> Cow<'_, str> {
-    match event_type {
-        "m.room.create" => Cow::Borrowed("created the room"),
-        "m.room.power_levels" => Cow::Borrowed("updated room permissions"),
-        "m.room.guest_access" => Cow::Borrowed("updated guest access"),
-        "m.room.encryption" => Cow::Borrowed("enabled room encryption"),
-        "m.space.parent" => Cow::Borrowed("updated the parent space"),
-        "m.room.join_rules" => Cow::Borrowed("updated join rules"),
-        "m.room.history_visibility" => Cow::Borrowed("updated history visibility"),
-        "m.room.pinned_events" => Cow::Borrowed("updated pinned messages"),
-        _ => Cow::Borrowed(""),
-    }
+    let Some(key) = state_event_notice_i18n(event_type) else {
+        return hidden_content_projection();
+    };
+    localized_notice_projection(key)
 }
 
 fn state_event_notice_i18n(event_type: &str) -> Option<TimelineNoticeI18nKey> {
@@ -3696,7 +3635,7 @@ fn state_event_notice_i18n(event_type: &str) -> Option<TimelineNoticeI18nKey> {
 fn room_name_notice_projection(
     change: &StateEventContentChange<RoomNameEventContent>,
 ) -> MessageProjection {
-    let (body, notice_i18n) = match change {
+    let notice_i18n = match change {
         StateEventContentChange::Original {
             content,
             prev_content,
@@ -3708,55 +3647,43 @@ fn room_name_notice_projection(
                 .filter(|name| !name.trim().is_empty());
 
             if current_name.trim().is_empty() {
-                (
-                    "removed the room name".to_owned(),
-                    TimelineNoticeI18n {
-                        value: None,
-                        replacement_room_id: None,
-                        key: TimelineNoticeI18nKey::RoomNameRemoved,
-                        old_name: None,
-                        new_name: None,
-                    },
-                )
+                TimelineNoticeI18n {
+                    value: None,
+                    replacement_room_id: None,
+                    key: TimelineNoticeI18nKey::RoomNameRemoved,
+                    old_name: None,
+                    new_name: None,
+                }
             } else if previous_name.is_some_and(|previous| previous != current_name) {
                 let previous_name = previous_name.expect("previous name was checked");
-                (
-                    format!("changed the room name from {previous_name} to {current_name}"),
-                    TimelineNoticeI18n {
-                        value: None,
-                        replacement_room_id: None,
-                        key: TimelineNoticeI18nKey::RoomNameChanged,
-                        old_name: Some(previous_name.to_owned()),
-                        new_name: Some(current_name.to_owned()),
-                    },
-                )
+                TimelineNoticeI18n {
+                    value: None,
+                    replacement_room_id: None,
+                    key: TimelineNoticeI18nKey::RoomNameChanged,
+                    old_name: Some(previous_name.to_owned()),
+                    new_name: Some(current_name.to_owned()),
+                }
             } else {
-                (
-                    format!("set the room name to {current_name}"),
-                    TimelineNoticeI18n {
-                        value: None,
-                        replacement_room_id: None,
-                        key: TimelineNoticeI18nKey::RoomNameSet,
-                        old_name: None,
-                        new_name: Some(current_name.to_owned()),
-                    },
-                )
+                TimelineNoticeI18n {
+                    value: None,
+                    replacement_room_id: None,
+                    key: TimelineNoticeI18nKey::RoomNameSet,
+                    old_name: None,
+                    new_name: Some(current_name.to_owned()),
+                }
             }
         }
-        StateEventContentChange::Redacted(_) => (
-            "changed the room name".to_owned(),
-            TimelineNoticeI18n {
-                value: None,
-                replacement_room_id: None,
-                key: TimelineNoticeI18nKey::RoomNameChangedGeneric,
-                old_name: None,
-                new_name: None,
-            },
-        ),
+        StateEventContentChange::Redacted(_) => TimelineNoticeI18n {
+            value: None,
+            replacement_room_id: None,
+            key: TimelineNoticeI18nKey::RoomNameChangedGeneric,
+            old_name: None,
+            new_name: None,
+        },
     };
 
     MessageProjection {
-        body: Some(body),
+        body: None,
         notice_i18n: Some(notice_i18n),
         body_is_user_content: false,
         message_kind: TimelineMessageKind::Notice,
@@ -3819,28 +3746,16 @@ fn membership_change_projection(
 fn profile_change_projection(
     change: &matrix_sdk_ui::timeline::MemberProfileChange,
 ) -> MessageProjection {
-    let (key, body) = match (
+    let key = match (
         change.displayname_change().is_some(),
         change.avatar_url_change().is_some(),
     ) {
-        (false, true) => (
-            TimelineNoticeI18nKey::ProfileAvatarChanged,
-            "changed their profile picture",
-        ),
-        (true, false) => (
-            TimelineNoticeI18nKey::ProfileDisplayNameChanged,
-            "changed their display name",
-        ),
-        (true, true) => (
-            TimelineNoticeI18nKey::ProfileDisplayNameAndAvatarChanged,
-            "changed their display name and profile picture",
-        ),
-        (false, false) => (
-            TimelineNoticeI18nKey::ProfileUpdated,
-            "updated their room profile",
-        ),
+        (false, true) => TimelineNoticeI18nKey::ProfileAvatarChanged,
+        (true, false) => TimelineNoticeI18nKey::ProfileDisplayNameChanged,
+        (true, true) => TimelineNoticeI18nKey::ProfileDisplayNameAndAvatarChanged,
+        (false, false) => TimelineNoticeI18nKey::ProfileUpdated,
     };
-    localized_notice_projection(key, body)
+    localized_notice_projection(key)
 }
 
 pub(super) fn non_user_content_projection(body: &str) -> MessageProjection {
@@ -4870,9 +4785,9 @@ pub(crate) fn timeline_item_can_edit(
     is_event_backed: bool,
     is_own_message: bool,
     is_redacted: bool,
-    has_editable_body: bool,
+    has_editable_content: bool,
 ) -> bool {
-    is_event_backed && is_own_message && !is_redacted && has_editable_body
+    is_event_backed && is_own_message && !is_redacted && has_editable_content
 }
 
 /// Shape of a media message, used for the edit decision and its diagnostics.
@@ -5442,3 +5357,6 @@ mod pin_action_tests;
 
 #[cfg(test)]
 mod attachment_info_tests;
+
+#[cfg(test)]
+mod captionless_edit_tests;

@@ -361,7 +361,9 @@ fn indexing_pending(search: &SearchState, crawler: &SearchCrawlerState) -> bool 
         && crawler.rooms.values().any(|room| {
             matches!(
                 room,
-                SearchCrawlerRoomState::Queued | SearchCrawlerRoomState::Running { .. }
+                SearchCrawlerRoomState::Queued
+                    | SearchCrawlerRoomState::Running { .. }
+                    | SearchCrawlerRoomState::WaitingForLiveSearch { .. }
             )
         })
 }
@@ -931,6 +933,10 @@ mod tests {
         assert!(indexing_pending(
             &none,
             &crawler(SearchCrawlerRoomState::Queued)
+        ));
+        assert!(indexing_pending(
+            &none,
+            &crawler(SearchCrawlerRoomState::WaitingForLiveSearch { processed: 2 })
         ));
         assert!(!indexing_pending(
             &none,

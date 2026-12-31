@@ -27,6 +27,8 @@ serde_json = { version = "1", optional = true }
 local-qa = ["koushi-core/test-hooks", "koushi-store/test-hooks", "dep:serde_json"]
 # The build that replaces the Tauri client.
 official = []
+# CI only: a local HTTP updater feed selected by KOUSHI_UPDATER_QA_ENDPOINT.
+updater-qa = ["koushi-updates/qa-http"]
 
 [dev-dependencies]
 koushi-gpui-bridge = { path = ".", features = ["local-qa"] }

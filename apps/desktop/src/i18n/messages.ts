@@ -1563,6 +1563,7 @@ export type MessageId =
   | "settings.typography"
   | "settings.uiFont"
   | "scheduled.cancel"
+  | "scheduled.attachmentsUnsupported"
   | "scheduled.bodyInput"
   | "scheduled.edit"
   | "scheduled.localFallback"
@@ -2544,6 +2545,7 @@ export type MessageId =
   | "settings.searchHistoryRoomIdle"
   | "settings.searchHistoryRoomQueued"
   | "settings.searchHistoryRoomRunning"
+  | "settings.searchHistoryRoomWaitingForLiveSearch"
   | "settings.searchHistoryRoomCompleted"
   | "settings.searchHistoryRoomFailed"
   | "settings.searchHistoryStartRoom"
@@ -4483,6 +4485,7 @@ const en: Catalog = {
   "settings.typography": "Typography",
   "settings.uiFont": "UI font",
   "scheduled.cancel": "Cancel scheduled send",
+  "scheduled.attachmentsUnsupported": "Attachments cannot be added to a scheduled message.",
   "scheduled.bodyInput": "Scheduled message",
   "scheduled.edit": "Edit scheduled send",
   "scheduled.localFallback": "Local fallback",
@@ -5462,7 +5465,7 @@ const en: Catalog = {
   "settings.searchHistoryActivity": "Search crawler activity",
   "settings.searchHistoryIndexingProgress": "Indexing message history... {completed} of {total} rooms",
   "settings.searchHistoryPausedProgress": "Message history indexing is paused. {completed} of {total} rooms indexed",
-  "settings.searchHistoryActivitySummary": "{running} running, {queued} queued, {completed} complete, {failed} failed",
+  "settings.searchHistoryActivitySummary": "{running} running, {waiting} waiting, {queued} queued, {completed} complete, {failed} failed",
   "settings.searchHistoryActivityIdle": "No room is indexing right now.",
   "settings.searchHistoryActivityLastIndexed": "Last indexed {room} {age}.",
   "settings.searchHistoryActivityJustNow": "just now",
@@ -5474,6 +5477,7 @@ const en: Catalog = {
   "settings.searchHistoryRoomIdle": "Not started",
   "settings.searchHistoryRoomQueued": "Queued",
   "settings.searchHistoryRoomRunning": "Indexing ({processed} processed, {indexed} indexed)",
+  "settings.searchHistoryRoomWaitingForLiveSearch": "Waiting for live search ({processed} processed)",
   "settings.searchHistoryRoomCompleted": "Complete ({indexed} indexed)",
   "settings.searchHistoryRoomFailed": "Failed",
   "settings.searchHistoryStartRoom": "Start",
@@ -7296,6 +7300,7 @@ const ja: Catalog = {
   "settings.typography": "タイポグラフィ",
   "settings.uiFont": "UIフォント",
   "scheduled.cancel": "予約送信をキャンセル",
+  "scheduled.attachmentsUnsupported": "予約メッセージには添付ファイルを追加できません。",
   "scheduled.bodyInput": "予約メッセージ",
   "scheduled.edit": "予約送信を編集",
   "scheduled.localFallback": "ローカルフォールバック",
@@ -8267,7 +8272,7 @@ const ja: Catalog = {
   "settings.searchHistoryActivity": "検索クローラーの動作状況",
   "settings.searchHistoryIndexingProgress": "メッセージ履歴をインデックス中... {completed}/{total}ルーム",
   "settings.searchHistoryPausedProgress": "メッセージ履歴のインデックスは一時停止中です。{completed}/{total}ルームをインデックス済み",
-  "settings.searchHistoryActivitySummary": "実行中 {running}、待機 {queued}、完了 {completed}、失敗 {failed}",
+  "settings.searchHistoryActivitySummary": "実行中 {running}、ライブ検索待ち {waiting}、待機 {queued}、完了 {completed}、失敗 {failed}",
   "settings.searchHistoryActivityIdle": "現在インデックス中のルームはありません。",
   "settings.searchHistoryActivityLastIndexed": "最後にインデックスしたルーム: {room}（{age}）。",
   "settings.searchHistoryActivityJustNow": "たった今",
@@ -8279,6 +8284,7 @@ const ja: Catalog = {
   "settings.searchHistoryRoomIdle": "未開始",
   "settings.searchHistoryRoomQueued": "待機中",
   "settings.searchHistoryRoomRunning": "インデックス中（処理済み: {processed}件、インデックス済み: {indexed}件）",
+  "settings.searchHistoryRoomWaitingForLiveSearch": "ライブ検索待ち（処理済み: {processed}件）",
   "settings.searchHistoryRoomCompleted": "完了（{indexed}件インデックス済み）",
   "settings.searchHistoryRoomFailed": "失敗",
   "settings.searchHistoryStartRoom": "開始",

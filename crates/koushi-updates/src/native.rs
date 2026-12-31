@@ -76,6 +76,13 @@ impl Feeds {
         })
     }
 
+    /// Updater CI only: a feed on loopback, served over plain HTTP. The caller
+    /// still verifies every archive against `public_key`.
+    #[cfg(feature = "qa-http")]
+    pub fn for_local_feed(public_key: &str, current: &str, can_install: bool) -> Option<Self> {
+        Self::with(public_key, current, can_install, false)
+    }
+
     /// The newest release of the feeds, if it is newer than this one and made
     /// for `target`, such as `darwin-aarch64`.
     pub async fn check(

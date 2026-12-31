@@ -69,13 +69,14 @@ test("rootless Docker security option detection distinguishes rootless and rootf
 test("Synapse launcher passes invoking identity to the actual Docker runner", async () => {
   const directory = mkdtempSync(join(tmpdir(), "koushi-synapse-launch-"));
   const previousPath = process.env.PATH;
+  let child;
   try {
     const capture = join(directory, "argv.json");
     const docker = join(directory, "docker");
-    writeFileSync(docker, `#!${process.execPath}\nimport { writeFileSync } from 'node:fs';\nif (process.argv[2] === 'info' && process.argv.includes('{{json .SecurityOptions}}')) process.stdout.write('["name=apparmor","name=seccomp,profile=builtin"]\\n');\nif (process.argv[2] === 'run') writeFileSync(${JSON.stringify(capture)}, JSON.stringify(process.argv.slice(2)));\n`);
+    writeFileSync(docker, `#!${process.execPath}\nimport { writeFileSync } from 'node:fs';\nif (process.argv[2] === 'info' && process.argv.includes('{{json .SecurityOptions}}')) process.stdout.write('["name=apparmor","name=seccomp,profile=builtin"]\\n');\nif (process.argv[2] === 'container' && process.argv[3] === 'inspect') { process.stderr.write('Error response from daemon: No such container\\n'); process.exit(1); }\nif (process.argv[2] === 'image' && process.argv[3] === 'rm') process.exit(0);\nif (process.argv[2] === 'run') writeFileSync(${JSON.stringify(capture)}, JSON.stringify(process.argv.slice(2)));\n`);
     chmodSync(docker, 0o700);
     process.env.PATH = `${directory}:${previousPath}`;
-    const child = fixture.startHomeserver("synapse", join(directory, "config"), join(directory, "log"), {
+    child = fixture.startHomeserver("synapse", join(directory, "config"), join(directory, "log"), {
       serverName: "ownership.localhost", port: 18008, dataDir: join(directory, "data")
     });
     const [status] = await once(child, "exit");
@@ -87,6 +88,7 @@ test("Synapse launcher passes invoking identity to the actual Docker runner", as
     assert.equal(argv.includes("UID=0"), uid === 0);
     assert.equal(argv.some((argument) => /^UID=/.test(argument)), uid === 0);
   } finally {
+    if (child) await fixture.cleanupDockerHomeserver(child);
     process.env.PATH = previousPath;
     rmSync(directory, { recursive: true, force: true });
   }
@@ -100,6 +102,7 @@ test("Synapse launcher runs as container root and forwards daemon selectors unde
     DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
     DOCKER_CONFIG: process.env.DOCKER_CONFIG
   };
+  let child;
   try {
     const capture = join(directory, "capture.json");
     const infoEnvCapture = join(directory, "info-env.json");
@@ -117,6 +120,11 @@ if (process.argv[2] === 'info' && process.argv.includes('{{json .SecurityOptions
   writeFileSync(${JSON.stringify(infoEnvCapture)}, JSON.stringify(dockerEnv));
   process.stdout.write('["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]\\n');
 }
+if (process.argv[2] === 'container' && process.argv[3] === 'inspect') {
+  process.stderr.write('Error response from daemon: No such container\\n');
+  process.exit(1);
+}
+if (process.argv[2] === 'image' && process.argv[3] === 'rm') process.exit(0);
 if (process.argv[2] === 'run') {
   writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ argv: process.argv.slice(2), dockerEnv }));
 }
@@ -127,7 +135,7 @@ if (process.argv[2] === 'run') {
     process.env.DOCKER_HOST = "unix:///synthetic/rootless/docker.sock";
     process.env.DOCKER_CONTEXT = "synthetic-rootless";
     process.env.DOCKER_CONFIG = join(directory, "docker-config");
-    const child = fixture.startHomeserver("synapse", join(directory, "config"), join(directory, "log"), {
+    child = fixture.startHomeserver("synapse", join(directory, "config"), join(directory, "log"), {
       serverName: "ownership.localhost", port: 18008, dataDir: join(directory, "data")
     });
     const [status] = await once(child, "exit");
@@ -144,6 +152,7 @@ if (process.argv[2] === 'run') {
     assert.ok(argv.includes("UID=0"));
     assert.ok(argv.includes("GID=0"));
   } finally {
+    if (child) await fixture.cleanupDockerHomeserver(child);
     process.env.PATH = previousPath;
     for (const [key, value] of Object.entries(savedDockerEnv)) {
       if (value === undefined) {

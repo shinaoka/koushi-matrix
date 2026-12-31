@@ -165,6 +165,91 @@ impl RunningActor {
     }
 }
 
+struct SpawnedActor {
+    action_rx: mpsc::Receiver<Vec<AppAction>>,
+    _event_rx: broadcast::Receiver<CoreEvent>,
+    msg_tx: mpsc::Sender<SearchActorMessage>,
+    _index_tx: mpsc::Sender<crate::search::SearchIndexMessage>,
+    task: crate::executor::JoinHandle<()>,
+    actions: Vec<AppAction>,
+}
+
+impl Drop for SpawnedActor {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl SpawnedActor {
+    async fn notify(&self, room_id: &RoomId, latest: &str, disabled: &[&RoomId]) {
+        self.msg_tx
+            .send(SearchActorMessage::RoomsAvailable(notification(
+                room_id, latest, disabled,
+            )))
+            .await
+            .unwrap();
+    }
+
+    fn drain_actions(&mut self) {
+        while let Ok(batch) = self.action_rx.try_recv() {
+            self.actions.extend(batch);
+        }
+    }
+
+    async fn wait_for(&mut self, what: &str, mut done: impl FnMut(&[AppAction]) -> bool) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                self.drain_actions();
+                if done(&self.actions) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+    }
+
+    fn has_completed(&self, room_id: &RoomId) -> bool {
+        self.actions.iter().any(|action| {
+            matches!(action, AppAction::HistoryCrawlCompleted { room_id: done, .. } if done == room_id.as_str())
+        })
+    }
+}
+
+impl Installation {
+    fn start_spawned(&self) -> SpawnedActor {
+        let (action_tx, action_rx) = mpsc::channel(512);
+        let (event_tx, event_rx) = broadcast::channel(32);
+        let (msg_tx, msg_rx) = mpsc::channel(32);
+        let (index_tx, index_rx) = mpsc::channel(64);
+        let mut actor = SearchActor::new_for_crawl_test(
+            self.session.clone(),
+            action_tx,
+            event_tx,
+            msg_rx,
+            AccountWorkScheduler::default(),
+            (
+                self.store.clone(),
+                self.key_id.clone(),
+                self.instance.clone(),
+            ),
+        );
+        if let Some(progress) = self.store.load_search_progress(&self.key_id).unwrap() {
+            actor.adopt_loaded_progress(progress, self.instance.clone());
+        }
+        let task = actor.spawn_run_for_crawl_test(index_rx);
+        SpawnedActor {
+            action_rx,
+            _event_rx: event_rx,
+            msg_tx,
+            _index_tx: index_tx,
+            task,
+            actions: Vec::new(),
+        }
+    }
+}
+
 fn room_set(rooms: &[&RoomId]) -> BTreeSet<String> {
     rooms.iter().map(|room_id| room_id.to_string()).collect()
 }
@@ -415,6 +500,36 @@ struct LiveRoom {
 impl LiveRoom {
     /// Its queue is not due until [`Self::make_due`], however slow the host is.
     async fn start(room_id: &'static RoomId) -> Self {
+        Self::start_with_batching(
+            room_id,
+            Duration::from_secs(24 * 60 * 60),
+            Duration::from_millis(400),
+            low_priority_tag(),
+            Tags::new(),
+        )
+        .await
+    }
+
+    /// A room left on the 24 h low-priority delay after settling its history,
+    /// so a later untag to normal priority exercises the capped completion wait.
+    async fn start_low_priority_24h(room_id: &'static RoomId) -> Self {
+        Self::start_with_batching(
+            room_id,
+            Duration::from_millis(400),
+            Duration::from_secs(24 * 60 * 60),
+            Tags::new(),
+            low_priority_tag(),
+        )
+        .await
+    }
+
+    async fn start_with_batching(
+        room_id: &'static RoomId,
+        normal: Duration,
+        low_priority: Duration,
+        initial_tags: Tags,
+        final_tags: Tags,
+    ) -> Self {
         let server = MatrixMockServer::new().await;
         let dirs = [
             tempfile::tempdir().unwrap(),
@@ -439,9 +554,8 @@ impl LiveRoom {
                     )
                     .search_index_store(index)
                     .with_live_search_batching(Some(LiveSearchBatching {
-                        normal: Duration::from_secs(24 * 60 * 60),
-                        // The worker looks at its queue four times in this time.
-                        low_priority: Duration::from_millis(400),
+                        normal,
+                        low_priority,
                     }))
             })
             .build()
@@ -453,7 +567,7 @@ impl LiveRoom {
             .sync_room(
                 &client,
                 JoinedRoomBuilder::new(room_id)
-                    .add_account_data(factory.tag(low_priority_tag()))
+                    .add_account_data(factory.tag(initial_tags))
                     .add_timeline_event(
                         factory
                             .text_msg("originalneedle")
@@ -480,7 +594,7 @@ impl LiveRoom {
             .await;
         live.install.crawl_all(&mut running).await;
         assert!(live.install.record(room_id).backfill_complete);
-        live.set_tags(Tags::new()).await;
+        live.set_tags(final_tags).await;
         live
     }
 
@@ -1199,4 +1313,483 @@ async fn an_active_page_is_stopped_before_the_policy_is_acknowledged() {
 
     running.start_manual_crawl(room_id).await;
     assert!(running.actor.pop_crawl_checkpoint_for_test().is_none());
+}
+
+/// #2844: a history crawl that finishes while the durable live-search queue
+/// still owns roots must not report `Complete (N indexed)` until those roots
+/// are actually searchable. This drives the real actor loop and its timer arm.
+#[tokio::test]
+async fn completed_status_waits_for_deferred_live_search_queue() {
+    let room_id = room_id!("!status-live:example.invalid");
+    let mut live = LiveRoom::start(room_id).await;
+    // A fresh crawl record, as a first crawl after history arrived live.
+    live.install = Installation::new(live.install.session.clone());
+    let live_event = event_id!("$live-status:example.invalid");
+    live.receive(live.factory.text_msg("liveneedle").event_id(live_event))
+        .await;
+    live.wait("the live message is queued", async || {
+        live.pending().await == 1
+    })
+    .await;
+    assert_eq!(live.install.hits(room_id, "liveneedle").await, 0);
+
+    let mut running = live.install.start_spawned();
+    running.notify(room_id, live_event.as_str(), &[]).await;
+    running
+        .wait_for("waiting-for-live-search status", |actions| {
+            actions.iter().any(|action| {
+                matches!(
+                    action,
+                    AppAction::HistoryCrawlWaitingForLiveSearch { room_id: done, processed, .. }
+                        if done == room_id.as_str() && *processed > 0
+                )
+            })
+        })
+        .await;
+    assert!(
+        !running.actions.iter().any(|action| matches!(
+            action,
+            AppAction::HistoryCrawlProgress { room_id: done, .. } if done == room_id.as_str()
+        )),
+        "a deferred completion must not claim to be indexing: {:?}",
+        running.actions
+    );
+    assert!(
+        !running.has_completed(room_id),
+        "Complete must wait for the deferred live queue"
+    );
+    assert_eq!(live.install.hits(room_id, "liveneedle").await, 0);
+
+    // The timer was capped at CATCH_UP_POLICY_RECHECK (60 s), not the room's
+    // 24 h normal batching delay. Advancing 60 s wakes the real actor loop,
+    // which sees the queue still pending and re-arms for another recheck.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    tokio::task::yield_now().await;
+    assert!(
+        !running.has_completed(room_id),
+        "the room is still pending after one capped recheck"
+    );
+
+    live.make_due().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    live.wait("the deferred live message is indexed", async || {
+        live.install.hits(room_id, "liveneedle").await == 1
+    })
+    .await;
+    live.wait("the queue is settled", async || live.pending().await == 0)
+        .await;
+    running
+        .wait_for("HistoryCrawlCompleted", |actions| {
+            actions.iter().any(|action| {
+                matches!(action, AppAction::HistoryCrawlCompleted { room_id: done, .. } if done == room_id.as_str())
+            })
+        })
+        .await;
+    let completed: Vec<_> = running
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            AppAction::HistoryCrawlCompleted { indexed, .. } => Some(*indexed),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        completed,
+        vec![2],
+        "Complete reports exactly the searchable messages"
+    );
+    assert_eq!(live.install.hits(room_id, "liveneedle").await, 1);
+    assert_eq!(live.install.hits(room_id, "originalneedle").await, 1);
+}
+
+/// #2844: a low-priority room that finishes its crawl with deferred roots
+/// arms a 24 h wait; untagging it to normal priority must wake the real actor
+/// loop within the capped 60 s recheck, not hang until the old deadline.
+#[tokio::test]
+async fn low_priority_to_normal_tag_change_wakes_within_the_cap() {
+    let room_id = room_id!("!status-low-to-normal:example.invalid");
+    let mut live = LiveRoom::start_low_priority_24h(room_id).await;
+    live.install = Installation::new(live.install.session.clone());
+    let live_event = event_id!("$live-low-to-normal:example.invalid");
+    live.receive(
+        live.factory
+            .text_msg("lowtonormalneedle")
+            .event_id(live_event),
+    )
+    .await;
+    live.wait("the live message is queued", async || {
+        live.pending().await == 1
+    })
+    .await;
+
+    let mut running = live.install.start_spawned();
+    running.notify(room_id, live_event.as_str(), &[]).await;
+    running
+        .wait_for("waiting-for-live-search status", |actions| {
+            actions.iter().any(|action| {
+                matches!(
+                    action,
+                    AppAction::HistoryCrawlWaitingForLiveSearch { room_id: done, .. }
+                        if done == room_id.as_str()
+                )
+            })
+        })
+        .await;
+    assert!(!running.has_completed(room_id));
+    assert_eq!(live.install.hits(room_id, "lowtonormalneedle").await, 0);
+
+    live.set_tags(Tags::new()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    live.wait("the deferred live message is indexed", async || {
+        live.install.hits(room_id, "lowtonormalneedle").await == 1
+    })
+    .await;
+    live.wait("the queue is settled", async || live.pending().await == 0)
+        .await;
+    running
+        .wait_for("HistoryCrawlCompleted", |actions| {
+            actions.iter().any(|action| {
+                matches!(
+                    action,
+                    AppAction::HistoryCrawlCompleted { room_id: done, .. }
+                        if done == room_id.as_str()
+                )
+            })
+        })
+        .await;
+}
+
+/// Build a room whose history crawl finished while its deferred live-search
+/// queue is still pending, driven through the production crawl loop.
+async fn waiting_room(room_id: &'static RoomId) -> (LiveRoom, RunningActor) {
+    let mut live = LiveRoom::start(room_id).await;
+    live.install = Installation::new(live.install.session.clone());
+    let live_event = event_id!("$live-wait:example.invalid");
+    live.receive(live.factory.text_msg("waitneedle").event_id(live_event))
+        .await;
+    live.wait("the live message is queued", async || {
+        live.pending().await == 1
+    })
+    .await;
+    let mut running = live.install.start();
+    running.notify(room_id, live_event.as_str(), &[]).await;
+    live.install.crawl_all(&mut running).await;
+    assert!(
+        running
+            .actor
+            .has_pending_live_completion_for_test(room_id.as_str())
+    );
+    assert!(running.actor.has_live_completion_timer_for_test());
+    let deadline = running
+        .actor
+        .live_completion_timer_deadline_for_test()
+        .expect("deferred completion timer");
+    assert!(
+        deadline <= crate::executor::Instant::now() + Duration::from_secs(61),
+        "deferred completion wait must be capped at the 60 s policy recheck"
+    );
+    (live, running)
+}
+
+async fn assert_no_completed(running: &mut RunningActor) {
+    let mut completed = Vec::new();
+    while let Ok(actions) = running.action_rx.try_recv() {
+        for action in actions {
+            if let AppAction::HistoryCrawlCompleted { indexed, .. } = action {
+                completed.push(indexed);
+            }
+        }
+    }
+    assert!(
+        completed.is_empty(),
+        "stale Complete emitted: {completed:?}"
+    );
+}
+
+/// #2844 non-blocking: every lifecycle cleanup drops a pending deferred
+/// completion and its timer so a stale Complete cannot surface later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pending_live_completion_is_cleared_by_disable() {
+    let room_id = room_id!("!wait-disable:example.invalid");
+    let (live, mut running) = waiting_room(room_id).await;
+    running
+        .notify(room_id, "$live-wait:example.invalid", &[room_id])
+        .await;
+    assert!(
+        !running
+            .actor
+            .has_pending_live_completion_for_test(room_id.as_str())
+    );
+    assert!(!running.actor.has_live_completion_timer_for_test());
+    live.make_due().await;
+    live.wait("the queue is dropped", async || live.pending().await == 0)
+        .await;
+    running
+        .actor
+        .settle_pending_live_completions_for_test()
+        .await;
+    assert_no_completed(&mut running).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pending_live_completion_is_cleared_when_the_room_leaves() {
+    let room_id = room_id!("!wait-leave:example.invalid");
+    let (_live, mut running) = waiting_room(room_id).await;
+    running
+        .actor
+        .handle_rooms_available_for_test(CrawlerRoomsNotification {
+            room_ids: Vec::new(),
+            latest_event_ids: Default::default(),
+            disabled_room_ids: Default::default(),
+            reopened_room_ids: Default::default(),
+            indexing_held: false,
+            settings: SearchCrawlerSettings::default(),
+        })
+        .await;
+    assert!(
+        !running
+            .actor
+            .has_pending_live_completion_for_test(room_id.as_str())
+    );
+    assert!(!running.actor.has_live_completion_timer_for_test());
+    running
+        .actor
+        .settle_pending_live_completions_for_test()
+        .await;
+    assert_no_completed(&mut running).await;
+}
+
+async fn assert_cleanup_clears(room_id: &'static RoomId, name: &str) {
+    let (live, mut running) = waiting_room(room_id).await;
+    match name {
+        "reread" => {
+            running
+                .actor
+                .handle_actor_message_for_test(SearchActorMessage::LateDecryptionResolved {
+                    room_id: room_id.to_string(),
+                })
+                .await;
+        }
+        "invalidate" => {
+            running
+                .actor
+                .handle_actor_message_for_test(SearchActorMessage::InvalidateCrawlerCache)
+                .await;
+        }
+        "manual" => {
+            running.start_manual_crawl(room_id).await;
+        }
+        _ => unreachable!(),
+    }
+    assert!(
+        !running
+            .actor
+            .has_pending_live_completion_for_test(room_id.as_str()),
+        "{name} did not clear pending completion"
+    );
+    assert!(
+        !running.actor.has_live_completion_timer_for_test(),
+        "{name} left the timer armed"
+    );
+    drop(running);
+    drop(live);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pending_live_completion_is_cleared_by_reread_invalidation_and_manual_recrawl() {
+    assert_cleanup_clears(room_id!("!wait-reread:example.invalid"), "reread").await;
+    assert_cleanup_clears(room_id!("!wait-invalidate:example.invalid"), "invalidate").await;
+    assert_cleanup_clears(room_id!("!wait-manual:example.invalid"), "manual").await;
+}
+
+/// Pausing stops the deferred-completion wait and publishes Stopped; resuming
+/// republishes the waiting state and re-arms the timer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pausing_stops_the_deferred_completion_wait_and_resuming_rearms_it() {
+    let room_id = room_id!("!wait-pause:example.invalid");
+    let (_live, mut running) = waiting_room(room_id).await;
+    let mut paused = notification(room_id, "$live-wait:example.invalid", &[]);
+    paused.settings.speed = SearchCrawlerSpeed::Paused;
+    running.actor.handle_rooms_available_for_test(paused).await;
+    assert!(
+        running
+            .actor
+            .has_pending_live_completion_for_test(room_id.as_str())
+    );
+    assert!(!running.actor.has_live_completion_timer_for_test());
+    let mut saw_stopped = false;
+    while let Ok(actions) = running.action_rx.try_recv() {
+        for action in actions {
+            if matches!(
+                action,
+                AppAction::HistoryCrawlStopped { room_id: stopped } if stopped == room_id.as_str()
+            ) {
+                saw_stopped = true;
+            }
+        }
+    }
+    assert!(saw_stopped, "pausing must stop the waiting room row");
+
+    running
+        .notify(room_id, "$live-wait:example.invalid", &[])
+        .await;
+    assert!(running.actor.has_live_completion_timer_for_test());
+    let mut saw_waiting = false;
+    while let Ok(actions) = running.action_rx.try_recv() {
+        for action in actions {
+            if matches!(
+                action,
+                AppAction::HistoryCrawlWaitingForLiveSearch { room_id: waiting, .. }
+                    if waiting == room_id.as_str()
+            ) {
+                saw_waiting = true;
+            }
+        }
+    }
+    assert!(saw_waiting, "resuming must republish the waiting state");
+}
+
+/// #2844 review: active settings may be adopted by a held notification, a
+/// query's content policy, or an attachments content policy before the active
+/// `RoomsAvailable` arrives. A pending wait left without a timer by pause must
+/// still be re-armed by that active `RoomsAvailable`, not only when the same
+/// notification flips speed from paused to active.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn active_settings_adopted_before_rooms_available_rearm_pending_live_completion() {
+    for (room_id, path) in [
+        (
+            room_id!("!wait-rearm-held:example.invalid"),
+            "indexing_held",
+        ),
+        (room_id!("!wait-rearm-query:example.invalid"), "query"),
+        (
+            room_id!("!wait-rearm-attachments:example.invalid"),
+            "attachments",
+        ),
+    ] {
+        let (_live, mut running) = waiting_room(room_id).await;
+        let mut paused = notification(room_id, "$live-wait:example.invalid", &[]);
+        paused.settings.speed = SearchCrawlerSpeed::Paused;
+        running.actor.handle_rooms_available_for_test(paused).await;
+        assert!(
+            running
+                .actor
+                .has_pending_live_completion_for_test(room_id.as_str())
+        );
+        assert!(!running.actor.has_live_completion_timer_for_test());
+        while running.action_rx.try_recv().is_ok() {}
+
+        match path {
+            "indexing_held" => {
+                let mut held = notification(room_id, "$live-wait:example.invalid", &[]);
+                held.indexing_held = true;
+                running.actor.handle_rooms_available_for_test(held).await;
+            }
+            "query" => {
+                running
+                    .actor
+                    .handle_actor_message_for_test(SearchActorMessage::Query {
+                        request_id: RequestId {
+                            connection_id: RuntimeConnectionId(1),
+                            sequence: 1,
+                        },
+                        query: String::new(),
+                        scope: koushi_protocol::command::SearchScope::AllRooms,
+                        room_filter: koushi_search::SearchRoomFilter::AllRooms,
+                        content_policy: Some(SearchCrawlerSettings::default()),
+                        enqueued_at: std::time::Instant::now(),
+                    })
+                    .await;
+            }
+            "attachments" => {
+                running
+                    .actor
+                    .handle_actor_message_for_test(SearchActorMessage::Attachments {
+                        request_id: RequestId {
+                            connection_id: RuntimeConnectionId(1),
+                            sequence: 1,
+                        },
+                        scope: koushi_state::AttachmentScope::Account,
+                        filter: koushi_state::AttachmentFilter::default(),
+                        sort: koushi_state::AttachmentSort::default(),
+                        content_policy: Some(SearchCrawlerSettings::default()),
+                    })
+                    .await;
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            running
+                .actor
+                .has_pending_live_completion_for_test(room_id.as_str()),
+            "{path} must leave the pending completion in place"
+        );
+        assert!(
+            !running.actor.has_live_completion_timer_for_test(),
+            "{path} alone must not arm the timer"
+        );
+
+        running
+            .notify(room_id, "$live-wait:example.invalid", &[])
+            .await;
+        assert!(
+            running
+                .actor
+                .has_pending_live_completion_for_test(room_id.as_str()),
+            "{path}: the still-pending queue keeps the completion waiting"
+        );
+        assert!(
+            running.actor.has_live_completion_timer_for_test(),
+            "{path}: active RoomsAvailable must re-arm the pending timer"
+        );
+        let mut saw_waiting = false;
+        while let Ok(actions) = running.action_rx.try_recv() {
+            for action in actions {
+                if matches!(
+                    action,
+                    AppAction::HistoryCrawlWaitingForLiveSearch { room_id: waiting, .. }
+                        if waiting == room_id.as_str()
+                ) {
+                    saw_waiting = true;
+                }
+            }
+        }
+        assert!(
+            saw_waiting,
+            "{path}: re-arming must republish the waiting state"
+        );
+    }
+}
+
+/// A catch-up enqueue supersedes the pending completion before it can publish.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pending_live_completion_is_cleared_by_a_superseding_catch_up() {
+    let room_id = room_id!("!wait-catchup:example.invalid");
+    let (live, mut running) = waiting_room(room_id).await;
+    // Make the room's live batching delay short, then let it elapse so the
+    // catch-up enqueue happens immediately on the next room notification.
+    live.make_due().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    running
+        .notify(room_id, "$newer-wait:example.invalid", &[])
+        .await;
+    assert!(
+        !running
+            .actor
+            .has_pending_live_completion_for_test(room_id.as_str())
+    );
+    assert!(!running.actor.has_live_completion_timer_for_test());
+    running
+        .actor
+        .settle_pending_live_completions_for_test()
+        .await;
+    assert_no_completed(&mut running).await;
 }

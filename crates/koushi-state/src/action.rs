@@ -1961,6 +1961,11 @@ pub enum AppAction {
         indexed: u64,
         timestamp_ms: u64,
     },
+    HistoryCrawlWaitingForLiveSearch {
+        room_id: String,
+        processed: u64,
+        timestamp_ms: u64,
+    },
     HistoryCrawlCompleted {
         room_id: String,
         indexed: u64,

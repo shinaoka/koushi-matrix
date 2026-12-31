@@ -216,6 +216,8 @@ struct Native {
     bundle: Option<std::path::PathBuf>,
     #[cfg(feature = "local-qa")]
     test_manifests: Option<Vec<Vec<u8>>>,
+    #[cfg(feature = "updater-qa")]
+    qa_endpoint: Option<String>,
     tx: UnboundedSender<UpdateMsg>,
 }
 
@@ -235,13 +237,34 @@ impl Native {
         let can_install = true;
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let can_install = false;
+        #[cfg(feature = "updater-qa")]
+        let qa_endpoint = std::env::var("KOUSHI_UPDATER_QA_ENDPOINT")
+            .ok()
+            .map(|endpoint| endpoint.trim().to_owned())
+            .filter(|endpoint| !endpoint.is_empty());
+        #[cfg(feature = "updater-qa")]
+        if qa_endpoint
+            .as_deref()
+            .is_some_and(|endpoint| !endpoint.starts_with("http://127.0.0.1:"))
+        {
+            return None;
+        }
+        #[cfg(feature = "updater-qa")]
+        let feeds = match qa_endpoint {
+            Some(_) => Feeds::for_local_feed(key, version, can_install)?,
+            None => Feeds::new(key, version, can_install)?,
+        };
+        #[cfg(not(feature = "updater-qa"))]
+        let feeds = Feeds::new(key, version, can_install)?;
         Some(Self {
-            feeds: Feeds::new(key, version, can_install)?,
+            feeds,
             version: version.to_owned(),
             #[cfg(target_os = "macos")]
             bundle,
             #[cfg(feature = "local-qa")]
             test_manifests,
+            #[cfg(feature = "updater-qa")]
+            qa_endpoint,
             tx,
         })
     }
@@ -311,6 +334,13 @@ impl Backend<Release> for Native {
                         Completion::Check(
                             feeds.check_manifests(manifests.iter().map(Vec::as_slice), target),
                         )
+                    });
+                }
+                #[cfg(feature = "updater-qa")]
+                if let Some(endpoint) = self.qa_endpoint.clone() {
+                    return Box::pin(async move {
+                        let target = TARGET.unwrap_or_default();
+                        Completion::Check(feeds.check(&[endpoint.as_str()], target).await)
                     });
                 }
                 Box::pin(async move {

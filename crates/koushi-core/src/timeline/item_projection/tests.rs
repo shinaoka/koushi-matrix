@@ -160,10 +160,9 @@ use super::{
     project_local_megolm_rotation_reason, raw_event_reply_quote_media, reaction_groups_from_sdk,
     reply_quote_from_message_projection, reply_quote_from_timeline_item,
     reset_loading_link_previews_to_pending, room_name_notice_projection, spoiler_masked_preview,
-    state_event_notice_body, state_event_notice_projection, take_mention_marked_text_calls,
-    timeline_item_can_edit, timeline_item_can_react, timeline_item_can_redact,
-    timeline_item_should_be_hidden, validate_cancel_send, validate_redact_reaction,
-    validate_retry_send, validate_send_reaction,
+    state_event_notice_projection, take_mention_marked_text_calls, timeline_item_can_edit,
+    timeline_item_can_react, timeline_item_can_redact, timeline_item_should_be_hidden,
+    validate_cancel_send, validate_redact_reaction, validate_retry_send, validate_send_reaction,
 };
 
 use super::super::test_support::{fake_rid, room_key, timeline_item};
@@ -795,58 +794,48 @@ fn every_membership_change_projects_a_localizable_sentence() {
 }
 
 #[test]
-fn pinned_events_projection_is_a_supported_notice() {
-    assert_eq!(
-        state_event_notice_body("m.room.pinned_events").as_ref(),
-        "updated pinned messages"
-    );
-    assert_eq!(
-        state_event_notice_body("m.room.create").as_ref(),
-        "created the room"
-    );
-    assert_eq!(
-        state_event_notice_body("m.room.power_levels").as_ref(),
-        "updated room permissions"
-    );
-    assert_eq!(
-        state_event_notice_body("m.room.guest_access").as_ref(),
-        "updated guest access"
-    );
-    assert_eq!(
-        state_event_notice_body("m.room.encryption").as_ref(),
-        "enabled room encryption"
-    );
-    assert_eq!(
-        state_event_notice_body("m.space.parent").as_ref(),
-        "updated the parent space"
-    );
-    assert_eq!(
-        state_event_notice_body("m.room.join_rules").as_ref(),
-        "updated join rules"
-    );
-    assert_eq!(
-        state_event_notice_body("m.room.history_visibility").as_ref(),
-        "updated history visibility"
-    );
-    assert_eq!(state_event_notice_body("m.room.topic").as_ref(), "");
-}
-
-#[test]
 fn supported_state_event_notices_carry_i18n_keys() {
-    let projection = state_event_notice_projection("m.room.power_levels");
+    for (event_type, key) in [
+        ("m.room.create", TimelineNoticeI18nKey::RoomCreate),
+        (
+            "m.room.power_levels",
+            TimelineNoticeI18nKey::RoomPowerLevels,
+        ),
+        (
+            "m.room.guest_access",
+            TimelineNoticeI18nKey::RoomGuestAccess,
+        ),
+        ("m.room.encryption", TimelineNoticeI18nKey::RoomEncryption),
+        ("m.space.parent", TimelineNoticeI18nKey::SpaceParent),
+        ("m.room.join_rules", TimelineNoticeI18nKey::RoomJoinRules),
+        (
+            "m.room.history_visibility",
+            TimelineNoticeI18nKey::RoomHistoryVisibility,
+        ),
+        (
+            "m.room.pinned_events",
+            TimelineNoticeI18nKey::RoomPinnedEvents,
+        ),
+    ] {
+        let projection = state_event_notice_projection(event_type);
+        assert!(projection.body.is_none(), "{event_type}");
+        assert_eq!(
+            projection.notice_i18n,
+            Some(TimelineNoticeI18n {
+                value: None,
+                replacement_room_id: None,
+                key,
+                old_name: None,
+                new_name: None,
+            }),
+            "{event_type}"
+        );
+        assert!(!projection.body_is_user_content, "{event_type}");
+    }
 
-    assert_eq!(projection.body.as_deref(), Some("updated room permissions"));
-    assert_eq!(
-        projection.notice_i18n,
-        Some(TimelineNoticeI18n {
-            value: None,
-            replacement_room_id: None,
-            key: TimelineNoticeI18nKey::RoomPowerLevels,
-            old_name: None,
-            new_name: None,
-        })
-    );
-    assert!(!projection.body_is_user_content);
+    let hidden = state_event_notice_projection("m.room.topic");
+    assert!(hidden.body.is_none());
+    assert!(hidden.notice_i18n.is_none());
 }
 
 fn original_room_name_change(
@@ -866,10 +855,7 @@ fn original_room_name_change(
 fn room_name_notice_projects_initial_name_as_structured_set_notice() {
     let projection = room_name_notice_projection(&original_room_name_change("研究室 🧪", None));
 
-    assert_eq!(
-        projection.body.as_deref(),
-        Some("set the room name to 研究室 🧪")
-    );
+    assert!(projection.body.is_none());
     assert_eq!(
         projection.notice_i18n,
         Some(TimelineNoticeI18n {
@@ -889,10 +875,7 @@ fn room_name_notice_projects_old_and_new_names_for_change() {
     let projection =
         room_name_notice_projection(&original_room_name_change("<新しい部屋>", Some("Old room")));
 
-    assert_eq!(
-        projection.body.as_deref(),
-        Some("changed the room name from Old room to <新しい部屋>")
-    );
+    assert!(projection.body.is_none());
     assert_eq!(
         projection.notice_i18n,
         Some(TimelineNoticeI18n {
@@ -910,7 +893,7 @@ fn room_name_notice_projects_empty_name_as_removal() {
     let projection =
         room_name_notice_projection(&original_room_name_change("   ", Some("Old room")));
 
-    assert_eq!(projection.body.as_deref(), Some("removed the room name"));
+    assert!(projection.body.is_none());
     assert_eq!(
         projection.notice_i18n,
         Some(TimelineNoticeI18n {
@@ -942,7 +925,7 @@ fn room_name_notice_projects_redacted_content_as_safe_generic_notice() {
     );
     let projection = room_name_notice_projection(&redacted);
 
-    assert_eq!(projection.body.as_deref(), Some("changed the room name"));
+    assert!(projection.body.is_none());
     assert_eq!(
         projection.notice_i18n,
         Some(TimelineNoticeI18n {
@@ -953,7 +936,6 @@ fn room_name_notice_projects_redacted_content_as_safe_generic_notice() {
             new_name: None,
         })
     );
-    assert!(!projection.body.unwrap_or_default().contains("m.room.name"));
 }
 
 #[test]
@@ -1737,8 +1719,10 @@ fn timeline_item_can_redact_requires_own_renderable_event_content() {
 }
 
 #[test]
-fn timeline_item_can_edit_requires_own_editable_body() {
+fn timeline_item_can_edit_requires_own_editable_content() {
     assert!(timeline_item_can_edit(true, true, false, true));
+    // A local echo without an event id stays non-editable, even when it has
+    // editable content such as a captionless media attachment.
     assert!(!timeline_item_can_edit(false, true, false, true));
     assert!(!timeline_item_can_edit(true, false, false, true));
     assert!(!timeline_item_can_edit(true, true, true, true));
@@ -2402,8 +2386,11 @@ fn malformed_encryption_is_not_a_success_notice() {
         error: std::sync::Arc::new(serde_json::from_str::<serde_json::Value>("{").unwrap_err()),
     };
     let projection = super::message_projection_from_timeline_content(&content);
-    assert_ne!(projection.body.as_deref(), Some("enabled room encryption"));
-    assert!(projection.notice_i18n.is_some());
+    assert!(projection.body.is_none());
+    assert_eq!(
+        projection.notice_i18n.as_ref().map(|notice| notice.key),
+        Some(TimelineNoticeI18nKey::MalformedEvent)
+    );
 }
 
 fn recoverable_send() -> koushi_protocol::event::TimelineSendState {

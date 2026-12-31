@@ -33,6 +33,13 @@ use std::{
 };
 use thiserror::Error;
 
+mod cache;
+
+pub use cache::{
+    RoomListFact, RoomListProjectionCounters, RoomListProjectionInvalidation,
+    RoomListProjectionResult, RoomListProjectionState,
+};
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MatrixRoomListSnapshot {
     pub room_notification_modes: BTreeMap<String, koushi_state::RoomNotificationMode>,
@@ -2674,181 +2681,18 @@ async fn matrix_room_list_snapshot_from_rooms(
     rooms: impl IntoIterator<Item = matrix_sdk::Room>,
     ledger: &mut SdkUnreadTraceLedger,
 ) -> MatrixRoomListSnapshot {
-    let mut snapshot = MatrixRoomListSnapshot::default();
-    let mut user_profiles = BTreeMap::new();
-    let rooms: Vec<_> = rooms.into_iter().collect();
-    // Absence/corruption of cached account data is not evidence of an unmute.
-    let notification_settings = if let Some(room) = rooms.first() {
-        room.client()
-            .account()
-            .account_data::<matrix_sdk::ruma::events::push_rules::PushRulesEventContent>()
-            .await
-            .ok()
-            .flatten()
-            .and_then(|raw| raw.deserialize().ok())
-            .map(|rules| (room.client(), rules.global))
-    } else {
-        None
-    };
-    let notification_settings = match notification_settings {
-        Some((client, rules)) => Some((client.notification_settings().await, rules)),
-        None => None,
-    };
-    for room in rooms {
-        if room.state() != matrix_sdk::RoomState::Joined {
-            continue;
-        }
-
-        let room_id = room.room_id().to_string();
-        if let Some((settings, rules)) = &notification_settings {
-            use koushi_state::RoomNotificationMode as Mode;
-            use matrix_sdk::notification_settings::RoomNotificationMode as SdkMode;
-            let mode = match settings
-                .get_user_defined_room_notification_mode(room.room_id())
-                .await
-            {
-                Some(SdkMode::Mute) => Mode::Mute,
-                Some(SdkMode::MentionsAndKeywordsOnly) => Mode::Mentions,
-                Some(SdkMode::AllMessages) => Mode::All,
-                None => {
-                    // Older Koushi versions used an app-owned underride rule.
-                    let legacy_id = format!("org.matrix.desktop.notify.room.{room_id}");
-                    if rules.underride.iter().any(|rule| {
-                        rule.rule_id == legacy_id
-                            && rule.enabled
-                            && !rule.actions.iter().any(|a| a.should_notify())
-                    }) {
-                        Mode::Mentions
-                    } else {
-                        Mode::All
-                    }
-                }
-            };
-            snapshot
-                .room_notification_modes
-                .insert(room_id.clone(), mode);
-        }
-        let cached_display_name = room.cached_display_name();
-        let display_name_placeholder = cached_display_name
-            .as_ref()
-            .and_then(matrix_room_name_placeholder);
-        let display_name = cached_display_name
-            .map(|name| name.to_string())
-            .unwrap_or_else(|| room_id.clone());
-
-        if room.is_space() {
-            let child_room_ids = matrix_space_child_room_ids(&room).await;
-            let member_user_ids = matrix_space_member_user_ids_no_sync(&room).await;
-            if member_user_ids.is_some() && room.are_members_synced() {
-                snapshot.complete_space_member_ids.insert(room_id.clone());
-            }
-            snapshot.spaces.push(MatrixRoomListSpace {
-                space_id: room_id,
-                raw_name: room
-                    .name()
-                    .map(|name| name.trim().to_owned())
-                    .filter(|name| !name.is_empty()),
-                display_name,
-                avatar_mxc_uri: room.avatar_url().map(|uri| uri.to_string()),
-                join_rule: matrix_room_join_rule_or_default(&room),
-                topic: normalized_room_topic(&room),
-                child_room_ids,
-                member_user_ids: member_user_ids.unwrap_or_default(),
-                order: matrix_space_order(&room).await,
-            });
-            continue;
-        }
-
-        // Sliding Sync server counts may be dummy zeros; the SDK evaluates
-        // notifications and mentions locally, including encrypted events.
-        let is_marked_unread = room.is_marked_unread();
-        let unread_messages = room.num_unread_messages();
-        let (notification_count, highlight_count) = effective_room_notification_counts(&room);
-        // Keep raw unread messages separate from notification and manual-unread
-        // projections. The state layer derives activity from all four fields;
-        // a manual mark must not fabricate a Dock badge count.
-        let unread_count = unread_messages;
-
-        let parent_space_ids = matrix_parent_space_ids(&room).await;
-        let tags = matrix_room_tags(&room).await;
-
-        let is_dm = match direct_targets_by_room {
-            Some(direct_targets_by_room) => direct_targets_by_room.contains_key(&room_id),
-            None => {
-                if !room.direct_targets().is_empty() {
-                    true
-                } else {
-                    room.is_direct().await.unwrap_or_else(|_| room.is_dm())
-                }
-            }
-        };
-        let empty_direct_targets_by_room = BTreeMap::new();
-        let dm_targets_by_room = if is_dm {
-            direct_targets_by_room.unwrap_or(&empty_direct_targets_by_room)
-        } else {
-            &empty_direct_targets_by_room
-        };
-        let dm_user_ids =
-            matrix_room_list_dm_user_ids(&room, dm_targets_by_room, is_dm, &mut user_profiles)
-                .await;
-        let joined_members = room.joined_members_count();
-
-        let is_encrypted = room
-            .latest_encryption_state()
-            .await
-            .map(|state| state.is_encrypted())
-            .unwrap_or(false);
-        let (latest_event, conversation_activity) =
-            matrix_room_latest_event_projection(&room).await;
-        let fully_read_event_id = matrix_room_fully_read_event_id(&room).await;
-        let private_read_receipt_event_id = matrix_room_private_read_receipt_event_id(&room).await;
-        let recency_stamp = room.recency_stamp().map(Into::into);
-        if unread_count > 0 || notification_count > 0 || highlight_count > 0 || is_marked_unread {
-            trace_sdk_unread_snapshot(
-                ledger,
-                &room_id,
-                SdkUnreadTrace {
-                    unread_messages,
-                    unread_count,
-                    notification_count,
-                    highlight_count,
-                    marked_unread: is_marked_unread,
-                    latest_event: &latest_event,
-                    fully_read_event_id: fully_read_event_id.as_deref(),
-                    private_read_receipt_event_id: private_read_receipt_event_id.as_deref(),
-                    recency_stamp_present: recency_stamp.is_some(),
-                    conversation_activity,
-                },
-            );
-        } else {
-            ledger.forget(&room_id);
-        }
-
-        let mut list_room = matrix_room_list_room_from_counts(
-            room_id,
-            display_name,
-            room.avatar_url().map(|uri| uri.to_string()),
-            is_dm,
-            dm_user_ids,
-            tags,
-            notification_count,
-            highlight_count,
-            unread_count,
-            is_marked_unread,
-            recency_stamp,
-            conversation_activity,
-            latest_event,
-            fully_read_event_id,
-            private_read_receipt_event_id,
-            parent_space_ids,
-            is_encrypted,
-            joined_members,
-        );
-        list_room.display_name_placeholder = display_name_placeholder;
-        snapshot.rooms.push(list_room);
-    }
-    snapshot.user_profiles = user_profiles.into_values().collect();
-    snapshot
+    let mut state = cache::RoomListProjectionState::new();
+    let invalidation = cache::RoomListProjectionInvalidation::full_rebuild();
+    state
+        .project(
+            rooms.into_iter().collect(),
+            Vec::new(),
+            direct_targets_by_room,
+            &invalidation,
+            ledger,
+        )
+        .await
+        .snapshot
 }
 
 async fn matrix_direct_account_data_targets_by_room(
@@ -2881,6 +2725,7 @@ async fn matrix_room_list_dm_user_ids(
     direct_targets_by_room: &MatrixDirectTargetsByRoom,
     is_dm: bool,
     user_profiles: &mut BTreeMap<String, MatrixUserProfile>,
+    counters: &mut RoomListProjectionCounters,
 ) -> Vec<String> {
     let room_id = room.room_id().to_string();
     let own_user_id = room.own_user_id().to_string();
@@ -2924,6 +2769,7 @@ async fn matrix_room_list_dm_user_ids(
         let candidate_user_id_string = candidate_user_id.to_string();
         dm_user_ids.push(candidate_user_id_string.clone());
 
+        counters.profile_lookups = counters.profile_lookups.saturating_add(1);
         if let Some(member) = room
             .get_member_no_sync(&candidate_user_id)
             .await
@@ -3192,6 +3038,7 @@ async fn matrix_room_latest_remote_event_projection(
     room: &matrix_sdk::Room,
     timeline_event: matrix_sdk::deserialized_responses::TimelineEvent,
     cached_conversation_activity: Option<MatrixConversationActivity>,
+    profile_lookups: &mut u64,
 ) -> (
     Option<MatrixRoomLatestEventSummary>,
     Option<MatrixConversationActivity>,
@@ -3287,7 +3134,7 @@ async fn matrix_room_latest_remote_event_projection(
         .as_ref()
         .is_some_and(|content| content.thread_summary().is_some());
     let (sender_label, sender_avatar_mxc_uri) = match sender.as_ref() {
-        Some(sender) => matrix_room_member_display(room, sender).await,
+        Some(sender) => matrix_room_member_display(room, sender, profile_lookups).await,
         None => (None, None),
     };
     let conversation_activity = if is_redacted {
@@ -3461,8 +3308,20 @@ fn matrix_local_latest_event_projection(
     )
 }
 
+#[cfg(test)]
 async fn matrix_room_latest_event_projection(
     room: &matrix_sdk::Room,
+) -> (
+    Option<MatrixRoomLatestEventSummary>,
+    Option<MatrixConversationActivity>,
+) {
+    let mut profile_lookups = 0;
+    matrix_room_latest_event_projection_counted(room, &mut profile_lookups).await
+}
+
+async fn matrix_room_latest_event_projection_counted(
+    room: &matrix_sdk::Room,
+    profile_lookups: &mut u64,
 ) -> (
     Option<MatrixRoomLatestEventSummary>,
     Option<MatrixConversationActivity>,
@@ -3479,6 +3338,7 @@ async fn matrix_room_latest_event_projection(
                 room,
                 timeline_event,
                 cached_conversation_activity,
+                profile_lookups,
             )
             .await
         }
@@ -3606,7 +3466,9 @@ pub(super) fn matrix_conversation_activity_source(
 async fn matrix_room_member_display(
     room: &matrix_sdk::Room,
     user_id: &matrix_sdk::ruma::UserId,
+    profile_lookups: &mut u64,
 ) -> (Option<String>, Option<String>) {
+    *profile_lookups = profile_lookups.saturating_add(1);
     match room.get_member_no_sync(user_id).await {
         Ok(Some(member)) => (
             member.display_name().map(ToOwned::to_owned),
@@ -3856,6 +3718,8 @@ pub(crate) async fn matrix_space_child_room_ids(room: &matrix_sdk::Room) -> Vec<
     child_room_ids
 }
 
+#[cfg(test)]
+mod cache_tests;
 #[cfg(test)]
 mod invite_preview_tests;
 #[cfg(test)]

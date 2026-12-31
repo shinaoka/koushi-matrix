@@ -23,6 +23,8 @@ pub enum AccountsEvent {
     Clicked,
     /// Show the settings of the account on this tab.
     Settings(AccountTabId),
+    /// Closing this tab did not remove it.
+    CloseFailed(AccountTabId),
 }
 
 pub struct AccountTabs {
@@ -64,6 +66,8 @@ impl AccountTabs {
                 }
             }
         });
+        #[cfg(target_os = "macos")]
+        notifications::use_executor(cx.background_executor().clone());
         #[cfg(target_os = "macos")]
         let activation = notifications::observe_activation().map(|(observer, mut activated)| {
             let task = cx.spawn(async move |this, cx| {
@@ -284,6 +288,11 @@ impl AccountTabs {
                     .tab(tab.as_str())
                     .is_some_and(|tab| tab.status == AccountTabStatus::Ready);
                 notifications::clear(&tab, !ready, cx);
+            }
+            AccountsMsg::CloseResult { tab, closed } => {
+                if !closed {
+                    cx.emit(AccountsEvent::CloseFailed(tab));
+                }
             }
         }
     }

@@ -260,7 +260,7 @@ describe("SpaceMembersPanel space invite search (#508)", () => {
     const onInviteUser = vi.fn();
     const onInviteSearchCandidate = vi.fn();
     const onSearchInviteTargets = vi.fn(async () => [
-      candidate("alreadyInDestination"),
+      candidate("alreadyInSpace"),
       candidate("selectable", "@other-new:example.invalid")
     ]);
     const { rerender } = render(

@@ -2248,6 +2248,11 @@ fn reduce_action(state: &mut AppState, action: AppAction) -> Vec<AppEffect> {
         } => {
             search::handle_history_crawl_progress(state, room_id, processed, indexed, timestamp_ms)
         }
+        AppAction::HistoryCrawlWaitingForLiveSearch {
+            room_id,
+            processed,
+            timestamp_ms: _,
+        } => search::handle_history_crawl_waiting_for_live_search(state, room_id, processed),
         AppAction::HistoryCrawlCompleted {
             room_id,
             indexed,

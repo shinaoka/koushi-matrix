@@ -732,8 +732,15 @@ Each account remains an in-process actor system in `koushi-core`:
   invite payload or invite-membership change, performs one reconciliation after
   lag, and ignores ordinary joined-room updates whose invite fingerprint is
   unchanged. Closing the auxiliary broadcast disables only that wake arm; it
-  never starts a second sync loop or `RoomListService`. Room tags are projected into
-  `RoomSummary.tags` by the same Rust-owned room-list normalization path, and
+  never starts a second sync loop or `RoomListService`. The observer owns the
+  reusable per-room projection facts for its session and invalidates them
+  explicitly for membership, profiles, Space relations, access, direct targets,
+  notification rules, receipts and latest events; entries-stream wake hints are
+  checked against a cheap room signature so a reorder or a duplicate stream
+  update does no SDK work, unrelated rooms keep their cached facts, removed
+  entries are evicted, and lag or a reset rebuilds every current entry. Room
+  tags are projected into `RoomSummary.tags` by the same Rust-owned room-list
+  normalization path, and
   sidebar unread/mention affordances consume Rust-owned unread/highlight counts
   from `SidebarModel`. React must not derive favourite, low-priority, unread,
   or mention membership from local UI state. The visible Rooms / DMs / Low
@@ -3315,10 +3322,13 @@ Invariants:
   still not staged.
 - **Polling today; push is the target.** As shipped, MCP cannot wake a host
   that is not calling, so an agent polls. Two feeds exist. `wait_for_events` is
-  a long-poll of at most 50 s over a sampled feed: the host samples each joined
-  room's latest event every 2 s, coalesces bursts into one record per changed
-  room, seeds the first sample silently, reports no invites, and retains at most
-  500 records in memory. Cursors are opaque and bound to the account and to the
+  a long-poll of at most 50 s over a sampled feed: every 2 s the host reads
+  Core's cheap immutable joined-room latest-event view (#2863), coalesces
+  bursts into one record per changed room, seeds the first sample silently,
+  reports no invites, and retains at most 500 records in memory. Unchanged
+  ticks and timeline-only updates neither clone whole account state nor
+  rescan an unchanged room collection or rewrite identical baselines; partial
+  room updates reuse the shared fact storage and change tracking. Cursors are opaque and bound to the account and to the
   feed's random generation, which a bridge start or app restart replaces. A
   malformed, previous-generation, other-account, future, or expired cursor fails
   with `resync_required` and a stable reason; it never restarts silently at the

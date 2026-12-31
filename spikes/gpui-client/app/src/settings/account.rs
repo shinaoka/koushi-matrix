@@ -1,6 +1,7 @@
 //! Profile, ignored users, password, deactivation and signing out.
 
 use gpui_kit::{
+    base::TestTextExt as _,
     component::{
         Disableable as _, Icon, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariant, ButtonVariants as _},
@@ -286,6 +287,13 @@ impl Render for AccountPage {
             } => Some((uia::failure_text(*kind), true)),
             _ => None,
         };
+        let deactivated = matches!(
+            management,
+            AccountManagementState::Succeeded {
+                operation: AccountManagementOperation::DeactivateAccount,
+                ..
+            }
+        );
         let ignored: Vec<String> = state.profile.ignored_user_ids.iter().cloned().collect();
         let ignoring = matches!(
             state.profile.ignored_user_update,
@@ -456,6 +464,15 @@ impl Render for AccountPage {
                         } else {
                             crate::ui::muted(text, cx)
                         })
+                    })
+                    .when(deactivated, |this| {
+                        let text = t("settings.accountDeactivated");
+                        this.child(
+                            crate::ui::muted(text.clone(), cx)
+                                .id("deactivate-success")
+                                .test_support()
+                                .test_text(text),
+                        )
                     }),
             )
             .when(deactivate_capability != CapabilityState::Disabled, |this| {

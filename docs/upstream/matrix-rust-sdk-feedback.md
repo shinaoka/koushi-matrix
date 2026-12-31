@@ -1,5 +1,11 @@
 # Matrix Rust SDK Feedback Packet
 
+**Nothing is posted upstream from this file.** The Matrix Rust SDK's
+`CONTRIBUTING.md` AI policy does not allow issues, comments, commit messages or
+pull requests written by AI. The entries and the drafts below are notes for the
+maintainer only, not texts to post. The index of the fork's SDK bug fixes lives
+in [issue #2853](https://github.com/shinaoka/koushi-matrix/issues/2853).
+
 Date: 2026-08-03
 
 This note separates SDK-upstreamable material from desktop-product decisions. Element Desktop/Web compatibility work in this repository is UX-only and is intentionally out of scope for the SDK feedback.
@@ -2271,6 +2277,157 @@ parsing.
 
 Upstreaming intent: propose the index with the store watch, since the full scan
 is also upstream's. The update reader is a small addition on its own.
+
+## 2026-12-30 (#2807): ReplaceItem in RelationalLinkedChunk ignores the linked chunk id
+
+`Update::ReplaceItem` in `RelationalLinkedChunk`
+(`crates/matrix-sdk-common/src/linked_chunk/relational.rs`) found its row with
+`items_chunks.iter_mut().find(|item| item.position == at)`, without checking
+`linked_chunk_id`, unlike `RemoveItem`, `RemoveChunk` and `DetachLastItems` in
+the same `match`. A `MemoryStore` holding several linked chunks (for example a
+room and one of its threads) could therefore replace the row of a different
+linked chunk that happened to occupy the same position, leaving the requested
+chunk's row unchanged and corrupting the other chunk. SQLite keys rows by
+`(linked_chunk_id, chunk_id, position)` and was not affected.
+
+The fix adds `row.linked_chunk_id == linked_chunk_id` to the lookup. Regression
+test: `linked_chunk::relational::tests::test_replace_item_only_in_the_requested_linked_chunk`
+pushes a thread chunk first and then a room chunk with the same chunk id and
+positions, replaces an item in the room chunk, and asserts the room row changed
+while the thread row stayed intact. It failed before the fix (room row remained
+`'b'`). `cargo test -p matrix-sdk-common --lib` passes (168 tests, including 99
+linked-chunk tests).
+
+Fork branch `koushi/2807-replace-item-chunk-id` (commit `7ad1811a2`).
+Upstreaming intent: report upstream as a bug fix with the regression test; drop
+the fork delta once it lands.
+
+### Upstream draft (not posted)
+
+Title: `RelationalLinkedChunk: Update::ReplaceItem ignores linked_chunk_id`
+
+Body:
+
+```markdown
+`Update::ReplaceItem` in `RelationalLinkedChunk`
+(`crates/matrix-sdk-common/src/linked_chunk/relational.rs`) finds the row to
+replace with:
+
+    self.items_chunks.iter_mut().find(|item| item.position == at)
+
+It does not check `linked_chunk_id`, unlike `RemoveItem`, `RemoveChunk` and
+`DetachLastItems` in the same `match`. When a `MemoryStore` contains more than
+one linked chunk (for example a room and its threads), applying `ReplaceItem`
+to one linked chunk can match a row belonging to another linked chunk at the
+same position. The other chunk's row is overwritten, while the intended chunk's
+row is left unchanged.
+
+Reproduction: create two linked chunks (a room and a thread) that use the same
+chunk id and positions; push the thread chunk first, then push items into the
+room chunk and apply `Update::ReplaceItem` to the room at a shared position.
+Before the fix, the thread's row is replaced and the room's row keeps the old
+item. A unit test reproducing this is
+`linked_chunk::relational::tests::test_replace_item_only_in_the_requested_linked_chunk`.
+
+Proposed fix: match both fields:
+
+    .find(|row| row.linked_chunk_id == linked_chunk_id && row.position == at)
+
+Fork branch with the fix and test:
+https://github.com/shinaoka/matrix-rust-sdk-work/tree/koushi/2807-replace-item-chunk-id
+(commit `7ad1811a2`).
+```
+
+## 2026-12-30 (#2808): OrderTracker removes its reader token on drop
+
+`OrderTracker` registered a `ReaderToken` in `UpdatesInner::last_index_per_reader`
+when it was created, but had no `Drop` implementation to remove it. When a
+tracker was dropped, its token stayed in the map at its last read index. A dead
+token at index 0 (or any index older than the current tail) pinned `min_index`
+to that index in `UpdatesInner::garbage_collect()`, so `UpdatesInner::updates`
+kept copies of every later `Update<Event, Gap>` until `clear_pending()`.
+`EventLinkedChunk::shrink_to_last_reloaded_chunk` replaces `self.order_tracker`
+on every unload, rehydration, auto-shrink, limited sync and reload, so those
+dead tokens accumulated and retained updates.
+
+The fork branch `koushi/2808-ordertracker-drop` (commit `194c2bb01`, based on the
+pinned `597f2b56d`) adds `Drop for OrderTracker` to remove its token. The removal
+is a new `UpdatesInner::remove_reader_token` helper, also used by the existing
+`UpdateReader` and `UpdatesSubscriber` drops. The regression test
+`linked_chunk::updates::tests::test_dropped_order_tracker_does_not_retain_updates`
+fails before the fix (the dead token stays at index 0 and the update remains in
+memory) and passes after it. `cargo test -p matrix-sdk-common --lib` passes all
+168 tests.
+
+Upstreaming intent: propose this as a small correctness fix with the regression
+test to `matrix-org/matrix-rust-sdk`, and remove the fork commit once an
+equivalent upstream fix is pinned. The upstream issue/PR has not been opened;
+the draft below is held for the owner.
+
+Upstream draft (not posted):
+
+Title: `OrderTracker` never removes its reader token on drop, retaining updates
+
+Body:
+
+`OrderTracker` registers a `ReaderToken` in `UpdatesInner::last_index_per_reader`
+via `LinkedChunk::order_tracker` / `OrderTracker::new`, but unlike
+`UpdateReader` and `UpdatesSubscriber` it has no `Drop` implementation that
+removes the token. The dead entry stays at its last read index; if that index is
+0 (or older than the current tail), `UpdatesInner::garbage_collect()` computes
+`min_index` from it and `UpdatesInner::updates` retains every later
+`Update<Item, Gap>` until `clear_pending()`. In `matrix-sdk`,
+`EventLinkedChunk::shrink_to_last_reloaded_chunk` replaces `self.order_tracker`
+on every unload, rehydration, auto-shrink, limited sync and reload, so dead
+tokens accumulate and retain updates.
+
+Reproduction: create a `LinkedChunk` with update history, get an
+`OrderTracker`, push an item, let the main reader `take()` the update, then drop
+the tracker and call `take()` again. `garbage_collect()` leaves the update in
+`UpdatesInner::updates` and the dead token in `last_index_per_reader`. The
+regression test
+`linked_chunk::updates::tests::test_dropped_order_tracker_does_not_retain_updates`
+reproduces this and passes with the fix.
+
+Proposed fix: implement `Drop for OrderTracker` to remove its token from
+`UpdatesInner::last_index_per_reader` (shared with the existing reader drops via
+a small helper). No public API or behavior changes.
+
+Fork branch:
+https://github.com/shinaoka/matrix-rust-sdk-work/tree/koushi/2808-ordertracker-drop
+(commit `194c2bb01`).
+
+## 2026-12-30 (#2724): an unloaded room ignores non-history sync updates without reloading
+
+A typing-only, account-data-only or other-user-receipt update for an unloaded
+room created a `JoinedRoomUpdate` with no timeline events and no own receipt.
+`RoomEventCacheInner::handle_timeline` still acquired the room state write
+guard, whose selector rehydrates an unloaded room (#2614), and only then
+returned because the update was empty. The outer sync loop unloaded the room
+again, so repeated typing notifications reloaded the last chunk every time. The
+patch is on the fork branch `koushi/2724-finding7-typing-reload`:
+
+- `RoomEventCacheInner::needs_writable_history` makes one decision before the
+  guard: timeline events, a pagination token, own receipts, ambiguity changes
+  or avatar changes need writable history; account data and other users'
+  receipts do not.
+- `handle_timeline` returns before `state.write()` when nothing needs history,
+  so typing, account data and other users' receipt broadcasts are still
+  delivered without rehydration or chunk body reads. `handle_timeline_inner` no
+  longer repeats the check.
+- The existing #2614 memory bound and unload policy are unchanged; appends and
+  own receipts still rehydrate and recompute unread counts.
+
+Tests: `caches::room::history_residency_tests::test_ignored_updates_do_not_rehydrate_an_unloaded_room`
+and the encrypted SQLite headless test
+`typing_only_sliding_sync_updates_do_not_reload_unloaded_room_history` in
+`koushi-core`, which replays 100 typing-only Simplified Sliding Sync updates
+with account-data-only and other-user receipt updates, interleaves an append and
+an own receipt, checks unread counts and durable order after reopening, and
+keeps a retained room as control.
+
+Upstreaming intent: propose the pre-lock history decision with the regression
+tests; it adds no public API.
 
 ## 2026-12-30 (#2724): indexes of the pending backups and secret requests
 

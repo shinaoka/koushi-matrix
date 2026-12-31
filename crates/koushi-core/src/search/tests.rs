@@ -1141,6 +1141,60 @@ async fn progress_fixture() -> (SearchActor, mpsc::Receiver<Vec<AppAction>>) {
     (actor, action_rx)
 }
 
+#[tokio::test]
+async fn settle_pending_live_completion_drops_rooms_that_are_queued_active_or_backing_off() {
+    for mode in ["queued", "active", "backoff"] {
+        let (mut actor, mut action_rx) = progress_fixture().await;
+        let room = "!wait-guard:example.invalid";
+        actor.seed_pending_live_completion_for_test(room, "$latest", 3, 2);
+        match mode {
+            "queued" => {
+                actor.queued_crawl_rooms.insert(room.to_owned());
+            }
+            "active" => {
+                actor.active_crawl_checkpoint = Some(HistoryCrawlCheckpoint::new(
+                    room.to_owned(),
+                    SearchCrawlerSettings::default(),
+                    actor.crawl_settings_generation,
+                    false,
+                ));
+            }
+            "backoff" => {
+                actor.catch_up_backoff.insert(
+                    room.to_owned(),
+                    CatchUpBackoff {
+                        failures: 1,
+                        retry_at: executor::Instant::now() + Duration::from_secs(30),
+                        resume: None,
+                    },
+                );
+            }
+            _ => unreachable!(),
+        }
+        actor.settle_pending_live_completions_for_test().await;
+        assert!(
+            !actor.has_pending_live_completion_for_test(room),
+            "{mode} room kept a stale pending completion"
+        );
+        assert!(
+            !actor.has_live_completion_timer_for_test(),
+            "{mode} room kept a stale completion timer"
+        );
+        let mut completed = Vec::new();
+        while let Ok(actions) = action_rx.try_recv() {
+            for action in actions {
+                if matches!(action, AppAction::HistoryCrawlCompleted { .. }) {
+                    completed.push(action);
+                }
+            }
+        }
+        assert!(
+            completed.is_empty(),
+            "{mode} room emitted a stale Complete: {completed:?}"
+        );
+    }
+}
+
 fn progress_record(index_instance: &str, settings: &SearchCrawlerSettings) -> SearchProgress {
     SearchProgress::new(SearchProgressIdentity {
         index_contract_version: crate::store::SEARCH_INDEX_CONTRACT_VERSION,

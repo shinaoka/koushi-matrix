@@ -11,6 +11,7 @@ use crate::event_projection::{
 };
 use crate::media_staging::MediaStagingService;
 use crate::native_artifact::{NativeArtifactError, NativeArtifactKind, NativeArtifactPort};
+use crate::room_event_view::RoomEventViewSnapshot;
 use koushi_protocol::command::{
     AppCommand, CoreCommand, EventNavigationMissingTargetPolicy, RoomCommand,
 };
@@ -283,6 +284,7 @@ pub struct CoreConnection {
     pub(super) media_staging: Arc<MediaStagingService>,
     pub(super) event_rx: Option<broadcast::Receiver<CoreEvent>>,
     pub(super) snapshot_rx: watch::Receiver<VersionedAppStateSnapshot>,
+    room_event_view_rx: watch::Receiver<Arc<RoomEventViewSnapshot>>,
     /// This runtime's diagnostics lane, so a caller can scope the
     /// process-wide diagnostic ring to the runtime it is talking to.
     sliding_sync_diagnostics: crate::SlidingSyncDiagnostics,
@@ -356,6 +358,7 @@ impl CoreRuntime {
             media_staging: Arc::clone(&self.media_staging),
             event_rx,
             snapshot_rx: self.snapshot_rx.clone(),
+            room_event_view_rx: self.room_event_view_rx.clone(),
             sliding_sync_diagnostics: self.sliding_sync_diagnostics.clone(),
             next_sequence: AtomicU64::new(1),
             timeline_sender_hints: Default::default(),
@@ -1022,6 +1025,10 @@ impl CoreConnection {
             generation: 0,
             state: koushi_state::AppState::default(),
         });
+        let room_event_view_rx = crate::room_event_view::RoomEventViewState::from_rooms(
+            &koushi_state::SharedVec::default(),
+        )
+        .subscribe();
         (
             Self {
                 view_scopes: crate::view_scope_lifecycle::ViewScopeRegistry::default(),
@@ -1034,6 +1041,7 @@ impl CoreConnection {
                 ))),
                 event_rx: Some(event_rx),
                 snapshot_rx,
+                room_event_view_rx,
                 sliding_sync_diagnostics: crate::SlidingSyncDiagnostics::default(),
                 next_sequence: AtomicU64::new(1),
                 timeline_sender_hints: Default::default(),
@@ -1550,8 +1558,18 @@ impl CoreConnection {
         koushi_state::preview_create_room_access(&snapshot.state, scope, input)
     }
 
+    /// Cheap immutable view of joined-room latest-event facts.
+    ///
+    /// The watch borrow ends before the returned snapshot is read, so a
+    /// sampled feed never holds a watch borrow across its scan or an await.
+    pub fn room_event_view(&self) -> Arc<RoomEventViewSnapshot> {
+        self.room_event_view_rx.borrow().clone()
+    }
+
     /// Latest state snapshot (latest-wins watch semantics).
     pub fn snapshot(&self) -> AppStateSnapshot {
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::room_event_view::counters::record_whole_state_snapshot_clone();
         self.snapshot_rx.borrow().state.clone()
     }
 
@@ -1576,6 +1594,8 @@ impl CoreConnection {
 
     /// Latest state snapshot with the generation used by `StateDelta`.
     pub fn versioned_snapshot(&self) -> VersionedAppStateSnapshot {
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::room_event_view::counters::record_whole_state_snapshot_clone();
         self.snapshot_rx.borrow().clone()
     }
 

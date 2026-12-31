@@ -11,18 +11,19 @@ use super::{
 };
 
 /// Per-state crawler counts for the timeout diagnostic (#1198/#1199):
-/// `[idle, queued, running, completed, failed]`. No room identifiers.
+/// `[idle, queued, running, waiting, completed, failed]`. No room identifiers.
 fn crawler_state_counts(
     rooms: &koushi_state::SharedMap<String, SearchCrawlerRoomState>,
-) -> [u64; 5] {
-    let mut counts = [0u64; 5];
+) -> [u64; 6] {
+    let mut counts = [0u64; 6];
     for state in rooms.values() {
         match state {
             SearchCrawlerRoomState::Idle => counts[0] += 1,
             SearchCrawlerRoomState::Queued => counts[1] += 1,
             SearchCrawlerRoomState::Running { .. } => counts[2] += 1,
-            SearchCrawlerRoomState::Completed { .. } => counts[3] += 1,
-            SearchCrawlerRoomState::Failed { .. } => counts[4] += 1,
+            SearchCrawlerRoomState::WaitingForLiveSearch { .. } => counts[3] += 1,
+            SearchCrawlerRoomState::Completed { .. } => counts[4] += 1,
+            SearchCrawlerRoomState::Failed { .. } => counts[5] += 1,
         }
     }
     counts
@@ -72,12 +73,13 @@ pub(super) async fn run_search_crawler_stage(
     loop {
         let snap = conn.snapshot();
         if tokio::time::Instant::now() >= deadline {
-            let [idle, queued, running, completed, failed] =
+            let [idle, queued, running, waiting, completed, failed] =
                 crawler_state_counts(&snap.search_crawler.rooms);
             let target = match snap.search_crawler.rooms.get(room_id) {
                 Some(SearchCrawlerRoomState::Idle) => "idle",
                 Some(SearchCrawlerRoomState::Queued) => "queued",
                 Some(SearchCrawlerRoomState::Running { .. }) => "running",
+                Some(SearchCrawlerRoomState::WaitingForLiveSearch { .. }) => "waiting",
                 Some(SearchCrawlerRoomState::Completed { .. }) => "completed",
                 Some(SearchCrawlerRoomState::Failed { .. }) => "failed",
                 None => "absent",
@@ -89,7 +91,7 @@ pub(super) async fn run_search_crawler_stage(
                 super::diagnostics::search_crawl_backlog_summary(&koushi_diagnostics::snapshot())
                     .unwrap_or((0, 0));
             println!(
-                "crawl_backfill_timeout target={target} rooms={} idle={idle} queued={queued} running={running} completed={completed} failed={failed} last_active={} index_pending={index_pending} retry_pending={retry_pending}",
+                "crawl_backfill_timeout target={target} rooms={} idle={idle} queued={queued} running={running} waiting={waiting} completed={completed} failed={failed} last_active={} index_pending={index_pending} retry_pending={retry_pending}",
                 snap.search_crawler.rooms.len(),
                 snap.search_crawler.last_active.is_some(),
             );

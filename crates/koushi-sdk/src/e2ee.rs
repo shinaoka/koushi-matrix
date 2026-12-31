@@ -1641,7 +1641,12 @@ pub fn classify_secure_backup_inspection_failure(
 
 impl From<matrix_sdk::encryption::recovery::RecoveryError> for E2eeTrustError {
     fn from(error: matrix_sdk::encryption::recovery::RecoveryError) -> Self {
-        Self::Sdk(error.to_string())
+        match error {
+            matrix_sdk::encryption::recovery::RecoveryError::BackupExistsOnServer => {
+                Self::SecureBackupAlreadyExists
+            }
+            error => Self::Sdk(error.to_string()),
+        }
     }
 }
 
@@ -1799,12 +1804,54 @@ pub async fn bootstrap_cross_signing(
     cross_signing_status(session).await
 }
 
+/// Recreates the server backup when the local store still holds a backup key
+/// but the server's active backup version was deleted out-of-band (#2843).
+/// `recovery().enable()` decides whether to create a backup from the local
+/// state alone, so without this it would skip creation and leave the gate on
+/// SetupRequired. `enable_backup()` also writes the account-data marker that
+/// marks backups as enabled; `backups().create()` alone does not.
+///
+/// When the server instead has a backup that the local key does not fit, this
+/// refuses with [`E2eeTrustError::SecureBackupAlreadyExists`] rather than
+/// continuing with the stale local key (#2866).
+async fn recreate_server_backup_if_missing(
+    encryption: &matrix_sdk::encryption::Encryption,
+) -> Result<(), E2eeTrustError> {
+    let backups = encryption.backups();
+    if !backups.are_enabled().await {
+        return Ok(());
+    }
+    match backups.inspect_server_trust().await? {
+        matrix_sdk::encryption::backups::ServerBackupTrust::Absent => {
+            match encryption.recovery().enable_backup().await {
+                Ok(()) => Ok(()),
+                // Another client created a backup between the probe and the
+                // call. The local key does not fit it, so refuse rather than
+                // continuing with the stale key.
+                Err(matrix_sdk::encryption::recovery::RecoveryError::BackupExistsOnServer) => {
+                    Err(E2eeTrustError::SecureBackupAlreadyExists)
+                }
+                Err(error) => Err(error.into()),
+            }
+        }
+        matrix_sdk::encryption::backups::ServerBackupTrust::Trusted
+        | matrix_sdk::encryption::backups::ServerBackupTrust::Untrusted => Ok(()),
+        matrix_sdk::encryption::backups::ServerBackupTrust::Mismatch
+        | matrix_sdk::encryption::backups::ServerBackupTrust::MissingLocalKey => {
+            Err(E2eeTrustError::SecureBackupAlreadyExists)
+        }
+    }
+}
+
 pub async fn enable_key_backup(
     session: &MatrixClientSession,
     passphrase: Option<&AuthSecret>,
 ) -> Result<KeyBackupStatus, E2eeTrustError> {
     let encryption = session.client().encryption();
     if let Some(passphrase) = passphrase {
+        // `enable()` skips backup creation when a stale local key exists;
+        // `enable_backup()` in the other branch handles this already.
+        recreate_server_backup_if_missing(&encryption).await?;
         let _recovery_key = encryption
             .recovery()
             .enable()
@@ -2066,7 +2113,15 @@ pub async fn bootstrap_secure_backup(
     session: &MatrixClientSession,
     passphrase: Option<&AuthSecret>,
 ) -> Result<SecureBackupSetupSummary, E2eeTrustError> {
-    let recovery = session.client().encryption().recovery();
+    let encryption = session.client().encryption();
+    // `recovery().enable()` decides whether to create a server backup from the
+    // local backup state alone. When the server's active backup version was
+    // deleted out-of-band, the local store can still hold the old backup key,
+    // so `enable()` would skip creation and only rotate secret storage, leaving
+    // the gate on SetupRequired (#2843). Recreate the server backup first when
+    // the server has none; the fresh path still goes through `enable()`.
+    recreate_server_backup_if_missing(&encryption).await?;
+    let recovery = encryption.recovery();
     let recovery_key = match passphrase {
         Some(passphrase) => {
             recovery
@@ -3323,7 +3378,9 @@ impl MatrixClientSession {
     /// Creates the recovery key for on-screen reveal. The persisted
     /// delivery-pending marker stays set until the user explicitly confirms
     /// the key was saved ([`Self::confirm_recovery_key_delivered`]), so an
-    /// interrupted reveal re-enters `RecoveryKeyDeliveryRequired`.
+    /// interrupted reveal re-enters `RecoveryKeyDeliveryRequired`. A refused
+    /// setup (`SecureBackupAlreadyExists`) reveals no key and clears the
+    /// marker it set, unless a reveal was already pending.
     async fn setup_secure_backup_with_confirmation(
         &self,
         passphrase: Option<&AuthSecret>,
@@ -3349,8 +3406,17 @@ impl MatrixClientSession {
             }
         }
 
+        let already_pending = self.recovery_key_delivery_pending().await?;
         self.set_recovery_key_delivery_pending(true).await?;
-        let summary = bootstrap_secure_backup(self, passphrase).await?;
+        let summary = match bootstrap_secure_backup(self, passphrase).await {
+            Ok(summary) => summary,
+            Err(error) => {
+                if error == E2eeTrustError::SecureBackupAlreadyExists && !already_pending {
+                    let _ = self.set_recovery_key_delivery_pending(false).await;
+                }
+                return Err(error);
+            }
+        };
         reveal_created_recovery_key(summary, self.wait_for_secure_backup_steady_state()).await
     }
     /// Replaces the recovery key of the existing, trusted, locally enabled

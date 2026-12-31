@@ -1019,6 +1019,121 @@ fn loaded_old_root_reuses_message_projection_for_file_audio_and_sticker_content(
 }
 
 #[test]
+fn loaded_old_root_captionless_media_is_editable_only_for_own_unredacted_items() {
+    use matrix_sdk::ruma::user_id;
+
+    let own = user_id!("@alice:test");
+    let other = user_id!("@bob:test");
+    let activity = ThreadRootProjectionActivity {
+        activity_preview_formulas: Vec::new(),
+        room_id: "!room:test".to_owned(),
+        root_event_id: "$captionless-root:test".to_owned(),
+        activity_event_id: "$latest-reply:test".to_owned(),
+        activity_timestamp_ms: Some(1_700_000_100_000),
+        activity_sender: Some("@latest:test".to_owned()),
+        activity_sender_label: Some("Latest".to_owned()),
+        activity_body_preview: Some("live reply preview".to_owned()),
+    };
+
+    for msgtype in ["m.image", "m.video", "m.audio", "m.file"] {
+        for encrypted in [false, true] {
+            let source = if encrypted {
+                serde_json::json!({
+                    "file": {
+                        "url": format!("mxc://test/{msgtype}-encrypted"),
+                        "key": {
+                            "kty": "oct", "key_ops": ["decrypt", "encrypt"], "alg": "A256CTR",
+                            "k": "b50ACIv6LMn9AfMCFD1POJI_UAFWIclxAN1kWrEO2X8", "ext": true
+                        },
+                        "iv": "AK1wyzigZtQAAAABAAAAKA",
+                        "hashes": { "sha256": "/NogKqW5bz/m8xHgFiH5haFGjCNVmUIPLzfvOhHdrxY" },
+                        "v": "v2"
+                    }
+                })
+            } else {
+                serde_json::json!({ "url": format!("mxc://test/{msgtype}-plain") })
+            };
+            let mut content = serde_json::json!({
+                "msgtype": msgtype,
+                "body": "attachment.bin",
+                "filename": "attachment.bin",
+                "info": { "mimetype": "application/octet-stream", "size": 42 }
+            });
+            content
+                .as_object_mut()
+                .expect("content object")
+                .extend(source.as_object().expect("source object").clone());
+            let raw = serde_json::json!({
+                "event_id": "$captionless-root:test",
+                "sender": own.as_str(),
+                "origin_server_ts": 1_700_000_000_000u64,
+                "type": "m.room.message",
+                "content": content
+            });
+            let label = format!("{msgtype} encrypted={encrypted}");
+
+            let item = thread_root_projection_item_from_raw(
+                &room_key(),
+                Some(own),
+                &activity,
+                raw.clone(),
+            )
+            .expect("loaded media root");
+            assert!(item.can_edit, "{label}: own captionless media is editable");
+            assert!(
+                item.body.is_none(),
+                "{label}: captionless media has no body to prefill"
+            );
+            assert!(
+                item.actions.editable_document.is_none(),
+                "{label}: edit box opens empty rather than with the filename"
+            );
+            assert!(item.media.is_some(), "{label}: media projection is present");
+
+            let other_item = thread_root_projection_item_from_raw(
+                &room_key(),
+                Some(other),
+                &activity,
+                raw.clone(),
+            )
+            .expect("other loaded media root");
+            assert!(
+                !other_item.can_edit,
+                "{label}: other people's media stays non-editable"
+            );
+
+            let mut redacted = raw;
+            redacted["unsigned"] = serde_json::json!({ "redacted_because": {} });
+            let redacted_item =
+                thread_root_projection_item_from_raw(&room_key(), Some(own), &activity, redacted)
+                    .expect("redacted loaded media root");
+            assert!(
+                !redacted_item.can_edit,
+                "{label}: redacted media stays non-editable"
+            );
+        }
+    }
+
+    let state_root = thread_root_projection_item_from_raw(
+        &room_key(),
+        Some(own),
+        &activity,
+        serde_json::json!({
+            "event_id": "$captionless-root:test",
+            "sender": own.as_str(),
+            "origin_server_ts": 1_700_000_000_000u64,
+            "type": "m.room.name",
+            "content": { "name": "Room" }
+        }),
+    )
+    .expect("loaded state root");
+    assert!(
+        !state_root.can_edit,
+        "a non-media root without an editable body stays non-editable"
+    );
+}
+
+#[test]
 fn cached_root_relations_project_reactions_without_network_or_unrelated_targets() {
     let relations = vec![
         serde_json::json!({

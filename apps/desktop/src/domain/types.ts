@@ -2309,7 +2309,10 @@ export type InviteTargetCandidateSource =
 export type InviteTargetCandidateStatus =
   | "selectable"
   | "alreadySelected"
-  | "alreadyInDestination"
+  | "alreadyInRoom"
+  | "invitedToRoom"
+  | "alreadyInSpace"
+  | "invitedToSpace"
   | "invalidMatrixId";
 
 export interface InviteSelectedTarget {
@@ -4104,6 +4107,7 @@ export type SearchCrawlerRoomState =
   | { kind: "idle" }
   | { kind: "queued" }
   | { kind: "running"; processed: number; indexed: number }
+  | { kind: "waitingForLiveSearch"; processed: number }
   | { kind: "completed"; indexed: number }
   | { kind: "failed"; failureKind: SearchCrawlerFailureKind };
 

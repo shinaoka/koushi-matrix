@@ -131,10 +131,6 @@ fn insert_links(
                 }
                 drop(boundaries);
                 drop(text);
-                // TextView lays out each direct quote child separately.
-                if tag == "blockquote" {
-                    replacement = vec![element(local_name!("p"), vec![], replacement)];
-                }
                 let count = replacement.len();
                 children.splice(index..=index, replacement);
                 index += count;

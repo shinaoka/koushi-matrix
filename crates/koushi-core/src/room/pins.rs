@@ -1,12 +1,14 @@
 use super::actor::RoomActor;
 use super::actor::RoomMessage;
 use super::list_observer::state_contains_pinned_events;
-use super::operations::{classify_room_error, operation_failure_kind};
+use super::operations::{
+    classify_room_error, operation_failure_kind, room_failure_token, trace_room_operation,
+};
 use crate::executor;
 use koushi_protocol::event::{CoreEvent, RoomEvent};
 use koushi_protocol::failure::{CoreFailure, RoomFailureKind};
 use koushi_protocol::ids::RequestId;
-use koushi_sdk::MatrixClientSession;
+use koushi_sdk::{MatrixClientSession, MatrixPinnedEventOutcome};
 use koushi_state::{AppAction, PinnedEvent, PinnedEventState};
 use std::collections::{BTreeSet, HashSet};
 
@@ -311,6 +313,13 @@ fn pinned_event_from_raw(
     }
 }
 
+fn pinned_event_stage(outcome: MatrixPinnedEventOutcome) -> &'static str {
+    match outcome {
+        MatrixPinnedEventOutcome::Written => "written",
+        MatrixPinnedEventOutcome::Unchanged => "unchanged",
+    }
+}
+
 impl RoomActor {
     pub(super) async fn handle_pin_event(
         &mut self,
@@ -318,7 +327,9 @@ impl RoomActor {
         room_id: String,
         event_id: String,
     ) {
+        trace_room_operation("pin_event", "submitted", request_id);
         let Some(session) = &self.session else {
+            trace_room_operation("pin_event", "session_required", request_id);
             self.emit_failure(request_id, CoreFailure::SessionRequired);
             return;
         };
@@ -330,10 +341,18 @@ impl RoomActor {
         }])
         .await;
         if !self.ensure_known_room_for_message_interaction(request_id, &room_id) {
+            trace_room_operation("pin_event", "failed_not_found", request_id);
+            self.reduce_reliable(vec![AppAction::PinEventFailed {
+                request_id: request_id.sequence,
+                room_id,
+                kind: operation_failure_kind(RoomFailureKind::NotFound),
+            }])
+            .await;
             return;
         }
         match koushi_sdk::pin_event(session, &room_id, &event_id).await {
-            Ok(()) => {
+            Ok(outcome) => {
+                trace_room_operation("pin_event", pinned_event_stage(outcome), request_id);
                 self.reduce_reliable(vec![AppAction::PinEventCompleted {
                     request_id: request_id.sequence,
                     room_id: room_id.clone(),
@@ -348,6 +367,7 @@ impl RoomActor {
             }
             Err(error) => {
                 let kind = classify_room_error(&error);
+                trace_room_operation("pin_event", room_failure_token(kind), request_id);
                 self.reduce_reliable(vec![AppAction::PinEventFailed {
                     request_id: request_id.sequence,
                     room_id,
@@ -365,7 +385,9 @@ impl RoomActor {
         room_id: String,
         event_id: String,
     ) {
+        trace_room_operation("unpin_event", "submitted", request_id);
         let Some(session) = &self.session else {
+            trace_room_operation("unpin_event", "session_required", request_id);
             self.emit_failure(request_id, CoreFailure::SessionRequired);
             return;
         };
@@ -377,10 +399,18 @@ impl RoomActor {
         }])
         .await;
         if !self.ensure_known_room_for_message_interaction(request_id, &room_id) {
+            trace_room_operation("unpin_event", "failed_not_found", request_id);
+            self.reduce_reliable(vec![AppAction::UnpinEventFailed {
+                request_id: request_id.sequence,
+                room_id,
+                kind: operation_failure_kind(RoomFailureKind::NotFound),
+            }])
+            .await;
             return;
         }
         match koushi_sdk::unpin_event(session, &room_id, &event_id).await {
-            Ok(()) => {
+            Ok(outcome) => {
+                trace_room_operation("unpin_event", pinned_event_stage(outcome), request_id);
                 self.reduce_reliable(vec![AppAction::UnpinEventCompleted {
                     request_id: request_id.sequence,
                     room_id: room_id.clone(),
@@ -395,6 +425,7 @@ impl RoomActor {
             }
             Err(error) => {
                 let kind = classify_room_error(&error);
+                trace_room_operation("unpin_event", room_failure_token(kind), request_id);
                 self.reduce_reliable(vec![AppAction::UnpinEventFailed {
                     request_id: request_id.sequence,
                     room_id,
@@ -453,11 +484,19 @@ impl RoomActor {
     ) {
         match result {
             Ok(pinned) => {
+                if let Some(request_id) = request_id {
+                    trace_room_operation("pinned_events_refresh", "succeeded", request_id);
+                }
                 self.project_pinned_events(room_id, pinned, request_id)
                     .await
             }
             Err(kind) => {
                 if let Some(request_id) = request_id {
+                    trace_room_operation(
+                        "pinned_events_refresh",
+                        room_failure_token(kind),
+                        request_id,
+                    );
                     self.emit_failure(request_id, CoreFailure::RoomOperationFailed { kind });
                 }
             }
