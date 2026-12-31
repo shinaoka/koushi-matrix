@@ -2337,6 +2337,7 @@ Fork branch with the fix and test:
 https://github.com/shinaoka/matrix-rust-sdk-work/tree/koushi/2807-replace-item-chunk-id
 (commit `7ad1811a2`).
 ```
+
 ## 2026-12-30 (#2808): OrderTracker removes its reader token on drop
 
 `OrderTracker` registered a `ReaderToken` in `UpdatesInner::last_index_per_reader`
