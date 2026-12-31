@@ -1128,6 +1128,133 @@ async fn setup_refusal_after_foreign_backup_race_clears_the_delivery_marker() {
     );
 }
 
+/// #2871: a refused setup race must keep a delivery-pending marker that was
+/// already set (an interrupted earlier reveal), so recovering the other
+/// client's backup still asks for the lost key confirmation.
+#[tokio::test]
+async fn setup_refusal_after_foreign_backup_race_keeps_an_already_pending_marker() {
+    let (store_dir, store_config) = persistent_store_config();
+    let (server, session, _store) = session_with_persistent_account_data_store(&store_config).await;
+    let backup_versions = BackupVersionStore::default();
+    mount_backup_version_store(&server, &backup_versions).await;
+    server.mock_upload_keys().ok().mount().await;
+    server.mock_upload_cross_signing_keys().ok().mount().await;
+    server
+        .mock_upload_cross_signing_signatures()
+        .ok()
+        .mount()
+        .await;
+    session
+        .client()
+        .encryption()
+        .bootstrap_cross_signing(None)
+        .await
+        .expect("cross-signing bootstrap");
+    session
+        .setup_secure_backup(None)
+        .await
+        .expect("initial setup creates backup and recovery key");
+    session
+        .confirm_recovery_key_delivered()
+        .await
+        .expect("confirm saved recovery key");
+    assert_eq!(backup_versions.version(), "1");
+
+    // Snapshot the store while it still holds the stale local backup key and
+    // version 1.
+    let persistable = session
+        .persistable_session()
+        .expect("session should be persistable");
+    drop(session);
+    let snapshot_dir = tempfile::tempdir().expect("snapshot tempdir");
+    copy_store_dir(store_dir.path(), snapshot_dir.path());
+    let snapshot_config =
+        MatrixClientStoreConfig::new(snapshot_dir.path(), MatrixClientStoreKey::new([7; 32]));
+
+    // The other client replaces the server backup with a valid version 2 and
+    // secret storage carrying its recovery key.
+    let live = crate::restore_session_with_store(&persistable, Some(&store_config))
+        .await
+        .expect("session should restore from the persistent store");
+    live.client()
+        .encryption()
+        .wait_for_e2ee_initialization_tasks()
+        .await;
+    backup_versions.delete();
+    live.client()
+        .encryption()
+        .backups()
+        .create()
+        .await
+        .expect("the other client creates a new backup");
+    let other_recovery_key = live
+        .client()
+        .encryption()
+        .recovery()
+        .enable()
+        .await
+        .expect("the other client creates secret storage for its backup");
+    assert_eq!(backup_versions.version(), "2");
+    drop(live);
+
+    // Restore the stale session with a delivery marker left by an interrupted
+    // earlier reveal, then race its probe against the existing backup so setup
+    // refuses after seeing the marker already pending.
+    let stale = crate::restore_session_with_store(&persistable, Some(&snapshot_config))
+        .await
+        .expect("stale session should restore from the snapshot store");
+    stale
+        .client()
+        .encryption()
+        .wait_for_e2ee_initialization_tasks()
+        .await;
+    stale
+        .set_recovery_key_delivery_pending(true)
+        .await
+        .expect("marker write");
+    backup_versions.arm_hidden_backup_race();
+
+    let error = stale
+        .setup_secure_backup(None)
+        .await
+        .expect_err("a backup the local key does not fit must not be overwritten");
+    assert_eq!(error, super::E2eeTrustError::SecureBackupAlreadyExists);
+    assert!(
+        stale
+            .recovery_key_delivery_pending()
+            .await
+            .expect("marker read"),
+        "a refused setup must keep a delivery marker that was already pending"
+    );
+    let refused = stale
+        .inspect_secure_backup()
+        .await
+        .expect("inspection succeeds");
+    assert_eq!(
+        refused.recommended_gate_state(),
+        koushi_state::SecureBackupGateState::ExistingBackupNeedsRecovery {
+            failure: Some(koushi_state::SecureBackupGateFailureKind::BackupKeyMismatch),
+        }
+    );
+
+    stale
+        .recover_secure_backup(&koushi_state::RecoveryRequest {
+            secret: koushi_state::AuthSecret::new(other_recovery_key),
+        })
+        .await
+        .expect("recovering the other backup's valid key succeeds");
+
+    let recovered = stale
+        .inspect_secure_backup()
+        .await
+        .expect("inspection succeeds");
+    assert_eq!(
+        recovered.recommended_gate_state(),
+        koushi_state::SecureBackupGateState::RecoveryKeyDeliveryRequired,
+        "the kept delivery marker must still require the key confirmation after recovery"
+    );
+}
+
 /// #2866: when no local backup key is active, `enable()` itself reports
 /// `BackupExistsOnServer`. It must map to `SecureBackupAlreadyExists` and clear
 /// the delivery marker set by setup, just like the stale-local-key path.
