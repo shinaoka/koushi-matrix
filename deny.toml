@@ -53,6 +53,16 @@ ignore = [
     # SDK moves matrix-sdk-ui and oauth2 to a maintained alternative (jiff or
     # time), or the lockfile stops listing chrono at all.
     "RUSTSEC-2026-0543",
+    # RUSTSEC-2024-0436: paste is unmaintained. Only the GPUI native client
+    # reaches it, through gpui-component (gpui-kit, pinned rev) as a proc-macro
+    # dependency; the root workspace does not depend on it. Remove when
+    # gpui-kit drops paste (e.g. for pastey).
+    "RUSTSEC-2024-0436",
+    # RUSTSEC-2026-0192: ttf-parser is unmaintained, with no safe upgrade.
+    # Only the GPUI native client reaches it, through gpui/cosmic-text/fontdb
+    # and ab_glyph (ratex); the root workspace does not depend on it. Remove
+    # when those dependencies move to a maintained font parser (e.g. skrifa).
+    "RUSTSEC-2026-0192",
 ]
 
 [licenses]
@@ -140,4 +150,6 @@ allow-git = [
     # on the same revisions so shared types are the same crate instances.
     "https://github.com/ruma/ruma",
     "https://github.com/matrix-org/vodozemac/",
+    # The GPUI native client's UI kit (spikes/gpui-client/Cargo.lock only).
+    "https://github.com/longbridge/gpui-kit",
 ]
