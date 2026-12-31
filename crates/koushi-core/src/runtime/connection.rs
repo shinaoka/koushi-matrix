@@ -1552,6 +1552,8 @@ impl CoreConnection {
 
     /// Latest state snapshot (latest-wins watch semantics).
     pub fn snapshot(&self) -> AppStateSnapshot {
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::room_event_view::counters::record_whole_state_snapshot_clone();
         self.snapshot_rx.borrow().state.clone()
     }
 
@@ -1576,6 +1578,8 @@ impl CoreConnection {
 
     /// Latest state snapshot with the generation used by `StateDelta`.
     pub fn versioned_snapshot(&self) -> VersionedAppStateSnapshot {
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::room_event_view::counters::record_whole_state_snapshot_clone();
         self.snapshot_rx.borrow().clone()
     }
 

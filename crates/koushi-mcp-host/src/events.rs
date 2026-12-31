@@ -110,6 +110,42 @@ pub(crate) struct EventLog {
     /// Latest `latest_event.event_id` seen per `(account, room)`.
     seen: Mutex<HashMap<(String, String), Option<String>>>,
     notify: Notify,
+    #[cfg(test)]
+    metrics: EventLogMetrics,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct EventLogMetrics {
+    room_visits: std::sync::atomic::AtomicU64,
+    baseline_writes: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(test)]
+impl EventLogMetrics {
+    fn record_room_visit(&self) {
+        self.room_visits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn record_baseline_write(&self) {
+        self.baseline_writes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn reset(&self) {
+        self.room_visits.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.baseline_writes
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn room_visits(&self) -> u64 {
+        self.room_visits.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn baseline_writes(&self) -> u64 {
+        self.baseline_writes
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 impl EventLog {
@@ -129,7 +165,24 @@ impl EventLog {
             }),
             seen: Mutex::new(HashMap::new()),
             notify: Notify::new(),
+            #[cfg(test)]
+            metrics: EventLogMetrics::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_metrics(&self) {
+        self.metrics.reset();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn room_visits(&self) -> u64 {
+        self.metrics.room_visits()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn baseline_writes(&self) -> u64 {
+        self.metrics.baseline_writes()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, LogState> {
@@ -236,6 +289,8 @@ impl EventLog {
         };
         let mut appended = false;
         for room in rooms.room_iter() {
+            #[cfg(test)]
+            self.metrics.record_room_visit();
             let event_id = room
                 .latest_event
                 .as_ref()
@@ -245,6 +300,8 @@ impl EventLog {
             // start is not news.
             let changed = seen.get(&key).is_some_and(|previous| previous != &event_id);
             let is_new_room = !seen.contains_key(&key);
+            #[cfg(test)]
+            self.metrics.record_baseline_write();
             seen.insert(key, event_id.clone());
             if is_new_room || !changed {
                 continue;

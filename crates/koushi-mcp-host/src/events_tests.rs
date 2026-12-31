@@ -268,3 +268,241 @@ async fn invitations_do_not_enter_the_sampled_room_change_feed() {
     assert_eq!(result["events"].as_array().unwrap().len(), 1);
     assert_eq!(result["events"][0]["room_id"], "!joined:example.invalid");
 }
+
+// --- #2863: deterministic poller work counts with synthetic accounts ---
+
+use crate::{BridgeAccount, BridgeAccounts};
+use koushi_core::runtime::{CoreRuntime, IsolatedStores};
+use koushi_state::{
+    AppAction, CurrentDeviceTrustState, SessionAuthenticationMethod, SessionInfo, SessionState,
+    TimelineMediaDownloadState,
+};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+struct SyntheticAccount {
+    id: String,
+    runtime: Arc<CoreRuntime>,
+    media_cache_dir: PathBuf,
+}
+
+struct SyntheticAccounts {
+    accounts: Vec<SyntheticAccount>,
+}
+
+impl BridgeAccounts for SyntheticAccounts {
+    fn accounts(&self) -> Vec<BridgeAccount> {
+        self.accounts
+            .iter()
+            .map(|account| BridgeAccount {
+                id: account.id.clone(),
+                homeserver: None,
+                connection: account.runtime.attach(),
+                media_cache_dir: account.media_cache_dir.clone(),
+            })
+            .collect()
+    }
+}
+
+async fn signed_in_runtime() -> (Arc<CoreRuntime>, IsolatedStores) {
+    let (runtime, stores) = CoreRuntime::start_isolated_with_event_capacity(128);
+    let runtime = Arc::new(runtime);
+    runtime
+        .inject_actions(vec![
+            AppAction::RestoreSessionRequested,
+            AppAction::RestoreSessionSucceeded(SessionInfo {
+                homeserver: "https://example.invalid".to_owned(),
+                user_id: "@member1:example.invalid".to_owned(),
+                device_id: "SYNTHETIC".to_owned(),
+                authentication_method: SessionAuthenticationMethod::Unknown,
+            }),
+            AppAction::CurrentDeviceTrustChanged(CurrentDeviceTrustState::Verified),
+        ])
+        .await;
+    let connection = runtime.attach();
+    for _ in 0..2_000 {
+        if matches!(connection.snapshot().session, SessionState::Ready(_)) {
+            return (runtime, stores);
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("synthetic runtime did not become ready");
+}
+
+async fn wait_for_generation(runtime: &CoreRuntime, baseline: u64) {
+    let connection = runtime.attach();
+    for _ in 0..2_000 {
+        if connection.state_generation() > baseline {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("runtime generation did not advance past {baseline}");
+}
+
+async fn settle_tasks() {
+    for _ in 0..32 {
+        tokio::task::yield_now().await;
+    }
+}
+
+fn synthetic_room(
+    room_id: &str,
+    display_label: &str,
+    event_id: Option<&str>,
+    unread: u64,
+    highlight: u64,
+    recency: Option<u64>,
+) -> RoomSummary {
+    let mut room: RoomSummary = serde_json::from_value(json!({
+        "room_id": room_id,
+        "display_name": display_label,
+        "display_label": display_label,
+        "is_dm": false,
+        "unread_count": unread,
+        "notification_count": 0,
+        "highlight_count": highlight,
+        "parent_space_ids": [],
+        "joined_members": 0
+    }))
+    .expect("synthetic room");
+    room.recency_stamp = recency;
+    room.latest_event = event_id.map(|event_id| {
+        serde_json::from_value(json!({
+            "event_id": event_id,
+            "sender_id": "@sender:example.invalid",
+            "sender_label": "Sender",
+            "timestamp_ms": recency.unwrap_or(1)
+        }))
+        .expect("synthetic latest event")
+    });
+    room
+}
+
+fn synthetic_rooms(count: usize) -> Vec<RoomSummary> {
+    (0..count)
+        .map(|index| {
+            synthetic_room(
+                &format!("!room-{index}:example.invalid"),
+                &format!("Synthetic room {index}"),
+                Some(&format!("$seed-{index}:example.invalid")),
+                0,
+                0,
+                Some(index as u64),
+            )
+        })
+        .collect()
+}
+
+async fn seed_rooms(runtime: &CoreRuntime, rooms: Vec<RoomSummary>) {
+    let baseline = runtime.attach().state_generation();
+    runtime
+        .inject_actions(vec![AppAction::RoomListUpdated {
+            spaces: Vec::new(),
+            rooms,
+        }])
+        .await;
+    wait_for_generation(runtime, baseline).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn unchanged_ticks_and_timeline_only_updates_do_no_room_state_work() {
+    use koushi_core::room_event_view::counters as core_metrics;
+
+    let (runtime, _stores) = signed_in_runtime().await;
+    seed_rooms(&runtime, synthetic_rooms(12)).await;
+
+    let accounts: Arc<dyn BridgeAccounts> = Arc::new(SyntheticAccounts {
+        accounts: vec![SyntheticAccount {
+            id: A.to_owned(),
+            runtime: Arc::clone(&runtime),
+            media_cache_dir: PathBuf::from("."),
+        }],
+    });
+    let log = Arc::new(EventLog::new());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    spawn_poller(Arc::clone(&accounts), Arc::clone(&log), shutdown_rx);
+
+    for _ in 0..2_000 {
+        if log.seen.lock().expect("seen").len() == 12 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(log.seen.lock().expect("seen").len(), 12);
+    assert_eq!(log.after(A, 0).len(), 0, "first sample is silent");
+
+    core_metrics::reset();
+    log.reset_metrics();
+    for _ in 0..3 {
+        tokio::time::advance(POLL_INTERVAL).await;
+        settle_tasks().await;
+    }
+    assert_eq!(
+        core_metrics::whole_state_snapshot_clones(),
+        0,
+        "unchanged ticks must not clone whole AppState snapshots"
+    );
+    assert_eq!(
+        core_metrics::room_fact_visits(),
+        0,
+        "unchanged ticks must not rebuild room facts"
+    );
+    assert_eq!(
+        log.room_visits(),
+        0,
+        "unchanged ticks must not rescan joined rooms"
+    );
+    assert_eq!(
+        log.baseline_writes(),
+        0,
+        "unchanged ticks must not rewrite identical baselines"
+    );
+
+    core_metrics::reset();
+    log.reset_metrics();
+    let before_timeline = runtime.attach().state_generation();
+    let mut actions = Vec::new();
+    for index in 0..64 {
+        actions.push(AppAction::ThreadRootProjectionObserved {
+            room_id: "!room-0:example.invalid".to_owned(),
+            root_event_id: format!("$root-{index}:example.invalid"),
+            activity_event_id: format!("$activity-{index}:example.invalid"),
+            activity_timestamp_ms: Some(index as u64),
+        });
+        actions.push(AppAction::MediaDownloadUpdated {
+            room_id: "!room-0:example.invalid".to_owned(),
+            event_id: format!("$media-{index}:example.invalid"),
+            state: TimelineMediaDownloadState::Pending { progress: None },
+        });
+    }
+    runtime.inject_actions(actions).await;
+    wait_for_generation(&runtime, before_timeline).await;
+    for _ in 0..2 {
+        tokio::time::advance(POLL_INTERVAL).await;
+        settle_tasks().await;
+    }
+    assert_eq!(
+        core_metrics::whole_state_snapshot_clones(),
+        0,
+        "timeline-only updates and ticks must not clone whole AppState snapshots"
+    );
+    assert_eq!(
+        core_metrics::room_fact_visits(),
+        0,
+        "timeline-only updates must not visit room facts"
+    );
+    assert_eq!(
+        log.room_visits(),
+        0,
+        "timeline-only updates must not rescan joined rooms"
+    );
+    assert_eq!(
+        log.baseline_writes(),
+        0,
+        "timeline-only updates must not rewrite room baselines"
+    );
+
+    let _ = shutdown_tx.send(true);
+    settle_tasks().await;
+}
