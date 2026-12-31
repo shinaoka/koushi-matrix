@@ -60,6 +60,7 @@ async fn profile_changes_project_localizable_notices() {
             .notice_i18n
             .expect("profile changes must use the message catalog");
         assert_eq!(serde_json::to_value(notice.key).unwrap(), json!(expected));
+        assert!(projection.body.is_none());
         assert_eq!(projection.message_kind, TimelineMessageKind::Notice);
         assert!(!projection.body_is_user_content);
     }

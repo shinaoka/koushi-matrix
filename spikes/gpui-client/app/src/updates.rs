@@ -83,6 +83,8 @@ impl UpdateCenter {
         }
         self.state = state;
         cx.notify();
+        #[cfg(feature = "updater-qa")]
+        self.qa_advance(cx);
     }
 
     pub fn stop(&self) {
@@ -99,6 +101,92 @@ impl UpdateCenter {
     #[cfg(target_os = "windows")]
     pub fn finish_install(&self) -> bool {
         self.updates.finish_install()
+    }
+}
+
+#[cfg(feature = "updater-qa")]
+fn qa_log(line: &str) {
+    let Some(path) = std::env::var_os("KOUSHI_UPDATER_QA_LOG") else {
+        return;
+    };
+    use std::io::Write as _;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "pid={} {line}", std::process::id());
+    }
+}
+
+/// CI only: records which client started, before the first update check.
+#[cfg(feature = "updater-qa")]
+pub fn qa_log_start(version: &str) {
+    let mode = std::env::var("KOUSHI_UPDATER_QA_MODE").unwrap_or_default();
+    qa_log(&format!("start version={version} mode={mode}"));
+}
+
+#[cfg(feature = "updater-qa")]
+impl UpdateCenter {
+    /// CI only: drives the in-app update through check, download and install,
+    /// or verifies that a wrong signature is refused. Never in user builds.
+    fn qa_advance(&mut self, cx: &mut Context<Self>) {
+        let Ok(mode) = std::env::var("KOUSHI_UPDATER_QA_MODE") else {
+            return;
+        };
+        let state = self.state.clone();
+        let json = serde_json::to_string(&state).unwrap_or_else(|_| "null".to_owned());
+        qa_log(&format!("state={json}"));
+        match (mode.as_str(), state) {
+            (
+                "update",
+                State::Available {
+                    generation,
+                    notification_only: false,
+                    ..
+                },
+            ) => {
+                qa_log(&format!("action=download generation={generation}"));
+                self.updates.download(generation);
+            }
+            ("update", State::Ready { version }) => {
+                qa_log(&format!("action=install version={version}"));
+                self.updates.install();
+            }
+            ("update", State::UpToDate { version }) => {
+                qa_log(&format!("result=up_to_date version={version}"));
+                cx.quit();
+            }
+            (
+                "wrong-signature",
+                State::Available {
+                    generation,
+                    notification_only: false,
+                    ..
+                },
+            ) => {
+                qa_log(&format!("action=download generation={generation}"));
+                self.updates.download(generation);
+            }
+            (
+                "wrong-signature",
+                State::Failed {
+                    stage: Stage::DownloadOrVerify,
+                },
+            ) => {
+                qa_log("result=wrong_signature_refused");
+                cx.quit();
+            }
+            ("wrong-signature", State::UpToDate { version }) => {
+                qa_log(&format!("result=unexpected_up_to_date version={version}"));
+                cx.quit();
+            }
+            (_, State::Failed { stage }) => {
+                qa_log(&format!("result=failed stage={stage:?}"));
+                cx.quit();
+            }
+            _ => {}
+        }
     }
 }
 

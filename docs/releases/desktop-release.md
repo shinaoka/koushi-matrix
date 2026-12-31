@@ -497,6 +497,12 @@ and `windows_feed=true` so the entry is never dropped. A failed Windows build
 stops the whole publication, as a failed Linux build does. Every release still
 needs the maintainer's explicit approval before it is published.
 
+The `windows-update` row in `native-client.yml` builds a previous and the
+current beta with a throwaway updater key, installs the previous one, serves a
+local signed feed, updates inside the client, checks the relaunched version and
+kept profile and settings, and checks that a wrong-key feed is refused. It
+never uses production keys or repository secrets.
+
 Going back to the stable Tauri client: the 0.42.6 installer is built with
 `allowDowngrades: false`, so it refuses a silent, passive or update install over
 the native beta. Uninstall the native beta first (its uninstaller keeps the
