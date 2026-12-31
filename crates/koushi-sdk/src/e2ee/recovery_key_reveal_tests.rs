@@ -142,11 +142,22 @@ fn copy_store_dir(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).expect("create snapshot store dir");
     for entry in std::fs::read_dir(from).expect("read store dir") {
         let entry = entry.expect("store dir entry");
-        let target = to.join(entry.file_name());
+        let name = entry.file_name();
+        let target = to.join(&name);
         if entry.file_type().expect("store entry type").is_dir() {
             copy_store_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).expect("copy store file");
+        } else if name.to_string_lossy().ends_with(".sqlite3") {
+            // Snapshot each live SQLite database through SQLite itself: a raw
+            // file copy races with SQLite removing -wal/-shm sidecars, while
+            // VACUUM INTO yields a complete standalone copy of the database.
+            let conn = rusqlite::Connection::open(entry.path()).expect("open store sqlite");
+            conn.busy_timeout(std::time::Duration::from_secs(5))
+                .expect("set store sqlite busy timeout");
+            conn.execute(
+                "VACUUM INTO ?1",
+                rusqlite::params![target.to_str().expect("snapshot path is UTF-8")],
+            )
+            .expect("snapshot store sqlite database");
         }
     }
 }
