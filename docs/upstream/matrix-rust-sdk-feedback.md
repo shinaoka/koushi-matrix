@@ -2428,3 +2428,73 @@ keeps a retained room as control.
 
 Upstreaming intent: propose the pre-lock history decision with the regression
 tests; it adds no public API.
+
+## 2027-01-01 (#2879): MemoryStore takes its key request locks in one order
+
+`MemoryStore::get_secret_request_by_info` held the `key_requests_by_info` read
+guard while it waited for `outgoing_key_requests`. `MemoryStore::save_changes`
+takes the write guards of the same two locks in the opposite order. They are
+blocking `std` locks, so when the two calls overlapped, both runtime workers
+stopped for good. In `koushi-core` this hung the test
+`same_event_rerequest_aborts_held_outbound_send_and_completes_replacement`: its
+60 s timeout fired, but dropping the runtime then waited for the deadlocked
+workers. Koushi stores its crypto state in SQLite, so the app does not run this
+code.
+
+The fork branch `koushi/2879-memorystore-lock-order` (commit `58f088b97`, based on
+the pinned `a17b41d92`) makes the lookup take `outgoing_key_requests` first, as
+`save_changes` does. No other function in `memorystore.rs` holds one of its
+blocking locks while it takes another. The regression test
+`store::memorystore::tests::test_secret_request_lookup_does_not_deadlock_with_save_changes`
+makes both calls wait for `outgoing_key_requests` and then releases it. It
+fails at its 10 s deadline before the fix and passes after it.
+`cargo test -p matrix-sdk-crypto --lib` passes (579 passed, 1 ignored).
+
+Upstreaming intent: propose this as a small correctness fix with the regression
+test to `matrix-org/matrix-rust-sdk`, and remove the fork commit once an
+equivalent upstream fix is pinned. The upstream issue/PR has not been opened;
+the draft below is held for the owner.
+
+Upstream draft (not posted):
+
+Title: `MemoryStore` can deadlock between `get_secret_request_by_info` and `save_changes`
+
+Body:
+
+`MemoryStore::get_secret_request_by_info` takes `key_requests_by_info.read()`
+and, inside the `and_then` closure, `outgoing_key_requests.read()` while the
+first guard is still alive. `MemoryStore::save_changes` takes
+`outgoing_key_requests.write()` and then `key_requests_by_info.write()`. If the
+calls overlap on two threads, each waits for the lock the other holds. The locks
+are blocking, so async timeouts cannot recover the threads and dropping a
+multi-threaded tokio runtime waits forever.
+
+Reproduction: save a key request, then run `save_changes` with a new request for
+the same info concurrently with `get_secret_request_by_info`. The regression test
+`test_secret_request_lookup_does_not_deadlock_with_save_changes` holds
+`outgoing_key_requests` until both calls wait for it, which reproduces the
+deadlock on Linux.
+
+Proposed fix: take `outgoing_key_requests` before `key_requests_by_info` in
+`get_secret_request_by_info`. No public API or behavior changes.
+
+Fork branch:
+https://github.com/shinaoka/matrix-rust-sdk-work/tree/koushi/2879-memorystore-lock-order
+(commit `58f088b97`).
+
+### wiremock: destructors spin when the tokio coop budget is exhausted
+
+The other hang in #2879 is in `wiremock` 0.6.5, which only tests use.
+`MockServer::drop` and `MockGuard::drop` lock a `tokio::sync::RwLock` inside
+`futures::executor::block_on`. If the surrounding tokio task has used up its
+coop budget, the lock returns `Pending` and wakes itself at once. The task cannot
+yield from a destructor, so the budget is never refilled and the destructor
+spins forever at full CPU. `koushi-core` works around it with
+`wiremock_test_support::with_mock_servers`, which runs a test body in
+`tokio::task::unconstrained`; the test
+`mock_servers_drop_after_the_coop_budget_is_exhausted` spins without it. Only the
+two tests that hung use the helper so far.
+
+Upstream report for `LukeMathWalker/wiremock-rs` (not posted): the destructors
+should not poll tokio's budgeted locks under a foreign executor. Wrapping the
+future in `tokio::task::unconstrained` before `block_on` is enough.
