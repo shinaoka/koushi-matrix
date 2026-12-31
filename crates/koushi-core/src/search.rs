@@ -2242,7 +2242,6 @@ impl SearchActor {
         }
         self.available_crawl_rooms = room_ids.iter().cloned().collect();
         self.latest_event_ids = latest_event_ids;
-        let was_paused = self.crawler_is_paused();
         // The account's content policy applies to queries even while the
         // crawler is paused, so record it before the speed check.
         self.set_crawler_settings(settings.clone());
@@ -2273,7 +2272,12 @@ impl SearchActor {
             self.stop_all_history_crawls().await;
             return;
         }
-        if was_paused {
+        // `set_crawler_settings` is also called by held notifications, query
+        // content policies, and attachment content policies, any of which may
+        // have switched the crawler from paused to active before this
+        // notification arrived. Re-arm the wait whenever it is still pending
+        // without a timer, not only when this notification itself unpaused.
+        if !self.pending_live_completion.is_empty() && self.live_completion_timer.is_none() {
             self.resume_pending_live_completions().await;
         }
 

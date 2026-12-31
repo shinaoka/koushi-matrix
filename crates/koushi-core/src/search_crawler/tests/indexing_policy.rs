@@ -1657,6 +1657,118 @@ async fn pausing_stops_the_deferred_completion_wait_and_resuming_rearms_it() {
     assert!(saw_waiting, "resuming must republish the waiting state");
 }
 
+/// #2844 review: active settings may be adopted by a held notification, a
+/// query's content policy, or an attachments content policy before the active
+/// `RoomsAvailable` arrives. A pending wait left without a timer by pause must
+/// still be re-armed by that active `RoomsAvailable`, not only when the same
+/// notification flips speed from paused to active.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn active_settings_adopted_before_rooms_available_rearm_pending_live_completion() {
+    for (room_id, path) in [
+        (
+            room_id!("!wait-rearm-held:example.invalid"),
+            "indexing_held",
+        ),
+        (room_id!("!wait-rearm-query:example.invalid"), "query"),
+        (
+            room_id!("!wait-rearm-attachments:example.invalid"),
+            "attachments",
+        ),
+    ] {
+        let (_live, mut running) = waiting_room(room_id).await;
+        let mut paused = notification(room_id, "$live-wait:example.invalid", &[]);
+        paused.settings.speed = SearchCrawlerSpeed::Paused;
+        running.actor.handle_rooms_available_for_test(paused).await;
+        assert!(
+            running
+                .actor
+                .has_pending_live_completion_for_test(room_id.as_str())
+        );
+        assert!(!running.actor.has_live_completion_timer_for_test());
+        while running.action_rx.try_recv().is_ok() {}
+
+        match path {
+            "indexing_held" => {
+                let mut held = notification(room_id, "$live-wait:example.invalid", &[]);
+                held.indexing_held = true;
+                running.actor.handle_rooms_available_for_test(held).await;
+            }
+            "query" => {
+                running
+                    .actor
+                    .handle_actor_message_for_test(SearchActorMessage::Query {
+                        request_id: RequestId {
+                            connection_id: RuntimeConnectionId(1),
+                            sequence: 1,
+                        },
+                        query: String::new(),
+                        scope: koushi_protocol::command::SearchScope::AllRooms,
+                        room_filter: koushi_search::SearchRoomFilter::AllRooms,
+                        content_policy: Some(SearchCrawlerSettings::default()),
+                        enqueued_at: std::time::Instant::now(),
+                    })
+                    .await;
+            }
+            "attachments" => {
+                running
+                    .actor
+                    .handle_actor_message_for_test(SearchActorMessage::Attachments {
+                        request_id: RequestId {
+                            connection_id: RuntimeConnectionId(1),
+                            sequence: 1,
+                        },
+                        scope: koushi_state::AttachmentScope::Account,
+                        filter: koushi_state::AttachmentFilter::default(),
+                        sort: koushi_state::AttachmentSort::default(),
+                        content_policy: Some(SearchCrawlerSettings::default()),
+                    })
+                    .await;
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            running
+                .actor
+                .has_pending_live_completion_for_test(room_id.as_str()),
+            "{path} must leave the pending completion in place"
+        );
+        assert!(
+            !running.actor.has_live_completion_timer_for_test(),
+            "{path} alone must not arm the timer"
+        );
+
+        running
+            .notify(room_id, "$live-wait:example.invalid", &[])
+            .await;
+        assert!(
+            running
+                .actor
+                .has_pending_live_completion_for_test(room_id.as_str()),
+            "{path}: the still-pending queue keeps the completion waiting"
+        );
+        assert!(
+            running.actor.has_live_completion_timer_for_test(),
+            "{path}: active RoomsAvailable must re-arm the pending timer"
+        );
+        let mut saw_waiting = false;
+        while let Ok(actions) = running.action_rx.try_recv() {
+            for action in actions {
+                if matches!(
+                    action,
+                    AppAction::HistoryCrawlWaitingForLiveSearch { room_id: waiting, .. }
+                        if waiting == room_id.as_str()
+                ) {
+                    saw_waiting = true;
+                }
+            }
+        }
+        assert!(
+            saw_waiting,
+            "{path}: re-arming must republish the waiting state"
+        );
+    }
+}
+
 /// A catch-up enqueue supersedes the pending completion before it can publish.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pending_live_completion_is_cleared_by_a_superseding_catch_up() {

@@ -522,8 +522,16 @@ pub fn report_text(
 }
 
 fn state_lines(state: &AppState) -> Vec<String> {
-    let mut crawler = [0u64; 6];
-    let [running, queued, completed, failed, processed, indexed] = &mut crawler;
+    let mut crawler = [0u64; 7];
+    let [
+        running,
+        queued,
+        waiting,
+        completed,
+        failed,
+        processed,
+        indexed,
+    ] = &mut crawler;
     for room in state.search_crawler.rooms.values() {
         match room {
             SearchCrawlerRoomState::Idle => {}
@@ -537,6 +545,7 @@ fn state_lines(state: &AppState) -> Vec<String> {
                 *indexed += kept;
             }
             SearchCrawlerRoomState::WaitingForLiveSearch { processed: seen } => {
+                *waiting += 1;
                 *processed += seen;
             }
             SearchCrawlerRoomState::Completed { indexed: kept } => {
@@ -546,7 +555,15 @@ fn state_lines(state: &AppState) -> Vec<String> {
             SearchCrawlerRoomState::Failed { .. } => *failed += 1,
         }
     }
-    let [running, queued, completed, failed, processed, indexed] = crawler;
+    let [
+        running,
+        queued,
+        waiting,
+        completed,
+        failed,
+        processed,
+        indexed,
+    ] = crawler;
     let thread = match &state.thread {
         ThreadPaneState::Closed => "closed".to_owned(),
         ThreadPaneState::Opening { .. } => "opening".to_owned(),
@@ -591,7 +608,7 @@ fn state_lines(state: &AppState) -> Vec<String> {
         format!("Timeline room open: {}", state.timeline.room_id.is_some()),
         format!("Timeline subscribed: {}", state.timeline.is_subscribed),
         format!(
-            "Search crawler running={running} queued={queued}: processed={processed} indexed={indexed}"
+            "Search crawler running={running} queued={queued} waiting={waiting}: processed={processed} indexed={indexed}"
         ),
         format!("Search crawler completed={completed} failed={failed}"),
         format!("Thread panel: {thread}"),

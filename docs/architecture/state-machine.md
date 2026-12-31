@@ -7921,9 +7921,12 @@ stateDiagram-v2
   `Complete (N indexed)` matches what is searchable (#2844). The wait rechecks
   at the earliest due time capped at `CATCH_UP_POLICY_RECHECK` (60 s), with
   backoff up to that cap when a due room has not drained; pausing stops the
-  wait and clears the timer, resuming republishes it, and any disable, leave,
-  reread, cache invalidation, manual recrawl, or superseding catch-up clears
-  the pending completion. Editing and redacting previously searchable content
+  wait and clears the timer, and an active `RoomsAvailable` republishes and
+  re-arms any still-pending completion whose timer is missing (including after
+  active settings were adopted earlier by a held notification or a query or
+  attachments content policy), and any disable, leave, reread, cache
+  invalidation, manual recrawl, or superseding catch-up clears the pending
+  completion. Editing and redacting previously searchable content
   still runs immediately.
   A page preempted by timeline pagination keeps its checkpoint, including the
   persisted cursor, its history source and its first-page work. Cancelling the

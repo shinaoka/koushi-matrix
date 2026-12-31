@@ -106,6 +106,7 @@ export function qaSearchCrawlerDiagnosticTokens(snapshot: DesktopSnapshot): stri
     {
       running: 0,
       queued: 0,
+      waiting: 0,
       completed: 0,
       failed: 0,
       processed: 0,
@@ -115,6 +116,7 @@ export function qaSearchCrawlerDiagnosticTokens(snapshot: DesktopSnapshot): stri
   return [
     `crawler_running=${summary.running}`,
     `crawler_queued=${summary.queued}`,
+    `crawler_waiting=${summary.waiting}`,
     `crawler_completed=${summary.completed}`,
     `crawler_failed=${summary.failed}`,
     `crawler_processed=${summary.processed}`,
@@ -126,6 +128,7 @@ function summarizeCrawlerRoomState(
   current: {
     running: number;
     queued: number;
+    waiting: number;
     completed: number;
     failed: number;
     processed: number;
@@ -139,6 +142,9 @@ function summarizeCrawlerRoomState(
     current.indexed += roomState.indexed;
   } else if (roomState.kind === "queued") {
     current.queued += 1;
+  } else if (roomState.kind === "waitingForLiveSearch") {
+    current.waiting += 1;
+    current.processed += roomState.processed;
   } else if (roomState.kind === "completed") {
     current.completed += 1;
     current.indexed += roomState.indexed;
