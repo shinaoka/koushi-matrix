@@ -319,6 +319,11 @@ impl BridgeAccounts for SyntheticAccounts {
     }
 }
 
+/// Time ceiling for a change published on the runtime snapshot watch. The
+/// watch wakes immediately when the change lands; the deadline only catches a
+/// publication that never arrives.
+const STATE_CHANGE_DEADLINE: Duration = Duration::from_secs(10);
+
 async fn signed_in_runtime() -> (Arc<CoreRuntime>, IsolatedStores) {
     let (runtime, stores) = CoreRuntime::start_isolated_with_event_capacity(128);
     let runtime = Arc::new(runtime);
@@ -334,25 +339,51 @@ async fn signed_in_runtime() -> (Arc<CoreRuntime>, IsolatedStores) {
             AppAction::CurrentDeviceTrustChanged(CurrentDeviceTrustState::Verified),
         ])
         .await;
-    let connection = runtime.attach();
-    for _ in 0..2_000 {
-        if matches!(connection.snapshot().session, SessionState::Ready(_)) {
-            return (runtime, stores);
+    let mut connection = runtime.attach();
+    let ready = tokio::time::timeout(STATE_CHANGE_DEADLINE, async {
+        loop {
+            if connection
+                .with_state_snapshot(|state| matches!(&state.session, SessionState::Ready(_)))
+            {
+                return true;
+            }
+            if connection.next_versioned_snapshot().await.is_none() {
+                return false;
+            }
         }
-        tokio::task::yield_now().await;
+    })
+    .await;
+    match ready {
+        Ok(true) => (runtime, stores),
+        Ok(false) => panic!("synthetic runtime snapshot channel closed before becoming ready"),
+        Err(_) => {
+            panic!("synthetic runtime did not become ready within {STATE_CHANGE_DEADLINE:?}")
+        }
     }
-    panic!("synthetic runtime did not become ready");
 }
 
 async fn wait_for_generation(runtime: &CoreRuntime, baseline: u64) {
-    let connection = runtime.attach();
-    for _ in 0..10_000 {
-        if connection.state_generation() > baseline {
-            return;
+    let mut connection = runtime.attach();
+    let advanced = tokio::time::timeout(STATE_CHANGE_DEADLINE, async {
+        loop {
+            if connection.state_generation() > baseline {
+                return true;
+            }
+            if connection.next_versioned_snapshot().await.is_none() {
+                return false;
+            }
         }
-        tokio::task::yield_now().await;
+    })
+    .await;
+    match advanced {
+        Ok(true) => {}
+        Ok(false) => {
+            panic!("runtime snapshot channel closed before generation advanced past {baseline}")
+        }
+        Err(_) => panic!(
+            "runtime generation did not advance past {baseline} within {STATE_CHANGE_DEADLINE:?}"
+        ),
     }
-    panic!("runtime generation did not advance past {baseline}");
 }
 
 async fn settle_tasks() {
