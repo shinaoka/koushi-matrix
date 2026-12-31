@@ -3322,10 +3322,13 @@ Invariants:
   still not staged.
 - **Polling today; push is the target.** As shipped, MCP cannot wake a host
   that is not calling, so an agent polls. Two feeds exist. `wait_for_events` is
-  a long-poll of at most 50 s over a sampled feed: the host samples each joined
-  room's latest event every 2 s, coalesces bursts into one record per changed
-  room, seeds the first sample silently, reports no invites, and retains at most
-  500 records in memory. Cursors are opaque and bound to the account and to the
+  a long-poll of at most 50 s over a sampled feed: every 2 s the host reads
+  Core's cheap immutable joined-room latest-event view (#2863), coalesces
+  bursts into one record per changed room, seeds the first sample silently,
+  reports no invites, and retains at most 500 records in memory. Unchanged
+  ticks and timeline-only updates neither clone whole account state nor
+  rescan an unchanged room collection or rewrite identical baselines; partial
+  room updates reuse the shared fact storage and change tracking. Cursors are opaque and bound to the account and to the
   feed's random generation, which a bridge start or app restart replaces. A
   malformed, previous-generation, other-account, future, or expired cursor fails
   with `resync_required` and a stable reason; it never restarts silently at the
