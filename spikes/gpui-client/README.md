@@ -144,7 +144,7 @@ macOS shows notification banners only for an application bundle:
 - No calls or voice messages. Spell checking is macOS only. Only the official
   build updates itself, on Macs with Apple silicon and on Windows x64.
 - Linux desktop integration depends on the notification service and launcher.
-- Only tried on a real desktop on macOS. Linux builds are exercised headlessly on CI (exclusion, data takeover, package launch and the headless tests); drawing, fonts, input methods, scaling and the tray on Linux have not been tried on a real computer. Windows builds are built by CI and the installed installer, update-over-Tauri and hand-over checks run on `windows-2025` (`native-client.yml`); the Windows update feed, signature check, installer staging and arguments are covered by headless tests, but a client-initiated Windows update and relaunch has not been run on Windows yet. Drawing, fonts, input methods, scaling and the tray on Windows have not been tried on a real computer.
+- Only tried on a real desktop on macOS. Linux builds are exercised headlessly on CI (exclusion, data takeover, package launch and the headless tests); drawing, fonts, input methods, scaling and the tray on Linux have not been tried on a real computer. Windows builds are built by CI and the installed installer, update-over-Tauri and hand-over checks run on `windows-2025` (`native-client.yml`); its `windows-update` row also runs a client-initiated Windows update from a throwaway-key local feed, verifies the relaunched version keeps the profile and settings, and checks that a wrong signature is refused. Drawing, fonts, input methods, scaling and the tray on Windows have not been tried on a real computer.
 
 ## Lessons about GPUI's `list`
 

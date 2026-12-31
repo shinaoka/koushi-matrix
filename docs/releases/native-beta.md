@@ -49,11 +49,11 @@ after the maintainer's explicit approval.
 Playing audio and video inside the window needs macOS 14 or later. On an older
 system they open in another app.
 
-Known limits: on Windows, only the update feed, signature check, installer
-staging and arguments are covered by headless tests; installing an update from
-the client and relaunching has not been run on a real Windows computer yet.
-A student has used the native client on a real Windows computer without
-problems. The Windows updater signature must name the announced
+Known limits: the Windows in-app update, relaunch with the kept profile and
+settings, and wrong-signature refusal are covered on a real `windows-2025`
+runner with a throwaway updater key; production-key signing is still exercised
+only by the release rehearsal. A student has used the native client on a real
+Windows computer without problems. The Windows updater signature must name the announced
 version; a version-less signature is refused on Windows. Koushi checks the
 installer's update signature before it runs it. The installer has no Windows
 code signature, so Windows may show a warning (More info, then Run anyway) at

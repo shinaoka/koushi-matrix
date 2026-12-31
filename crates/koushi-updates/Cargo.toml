@@ -9,6 +9,8 @@ description = "Lifecycle and channel policy of desktop application updates, for 
 # Feeds, signatures and installation without Tauri's updater plugin, from the
 # crates that plugin uses and in its formats.
 native = ["dep:base64", "dep:flate2", "dep:libc", "dep:minisign-verify", "dep:reqwest", "dep:semver", "dep:serde_json", "dep:tar", "dep:tempfile"]
+# Updater CI only: a local plain-HTTP feed on loopback. Never in user builds.
+qa-http = []
 
 [dependencies]
 base64 = { version = "0.22", optional = true }
