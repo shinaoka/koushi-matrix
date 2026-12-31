@@ -7909,7 +7909,10 @@ stateDiagram-v2
   The actor retains a wake only while a candidate is waiting, then refreshes
   room tags and picks up due work. A history pass leaves roots owned by the
   live queue to that worker, and the queue acknowledges each bounded page only
-  after its index commit. Editing and redacting previously searchable content
+  after its index commit. A room whose history pass finishes while that queue
+  still holds its roots stays out of `Completed`; `HistoryCrawlCompleted` is
+  published only once the queue drains, so `Complete (N indexed)` matches what
+  is searchable (#2844). Editing and redacting previously searchable content
   still runs immediately.
   A page preempted by timeline pagination keeps its checkpoint, including the
   persisted cursor, its history source and its first-page work. Cancelling the
