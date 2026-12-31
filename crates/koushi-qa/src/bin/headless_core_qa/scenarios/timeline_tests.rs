@@ -1210,6 +1210,23 @@ fn timeline_stress_blank_row_detection_rejects_empty_formatted_body() {
 }
 
 #[test]
+fn timeline_stress_blank_row_detection_accepts_membership_notice_row() {
+    let mut item = synthetic_timeline_item("$member-notice:test", None, None, None, None);
+    item.notice_i18n = Some(koushi_protocol::event::TimelineNoticeI18n {
+        key: koushi_protocol::event::TimelineNoticeI18nKey::MemberJoined,
+        value: None,
+        old_name: None,
+        new_name: None,
+        replacement_room_id: None,
+    });
+
+    assert!(
+        timeline_item_has_visible_payload(&item),
+        "a membership notice row renders from notice_i18n, not body"
+    );
+}
+
+#[test]
 fn scheduled_send_scenario_runs_after_timeline_and_reports_private_tokens() {
     assert_eq!(
         QaScenario::from_env_value("scheduled_send").unwrap(),

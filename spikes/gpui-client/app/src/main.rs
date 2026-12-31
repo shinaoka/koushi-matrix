@@ -244,6 +244,8 @@ fn main() {
 
         accounts.restore();
         let version = env!("CARGO_PKG_VERSION");
+        #[cfg(feature = "updater-qa")]
+        updates::qa_log_start(version);
         let (updates, messages) = Updates::start(&accounts, updates::PUBLIC_KEY, version);
         // The build for checks shows the dialog, without a key to update with.
         let shows_updates = OFFICIAL || cfg!(feature = "driver");

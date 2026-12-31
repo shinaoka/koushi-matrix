@@ -1710,7 +1710,6 @@ fn message_projection_from_loaded_root_raw(
         Some("m.room.encrypted") => Some((
             super::item_projection::localized_notice_projection(
                 koushi_protocol::event::TimelineNoticeI18nKey::UnableToDecrypt,
-                "Unable to decrypt message",
             ),
             false,
         )),
@@ -1887,14 +1886,19 @@ fn thread_root_projection_item_from_raw_with_context(
     let message_projection = loaded_root_message.map(|(projection, _)| projection);
     let body = message_projection
         .as_ref()
-        .and_then(|projection| projection.body.clone())
-        .or_else(|| {
-            (raw.get("type").and_then(serde_json::Value::as_str) == Some("m.room.encrypted"))
-                .then(|| "Unable to decrypt message".to_owned())
-        });
+        .and_then(|projection| projection.body.clone());
     let notice_i18n = message_projection
         .as_ref()
         .and_then(|projection| projection.notice_i18n.clone());
+    let has_renderable_content = timeline_content_is_renderable(
+        body.as_deref(),
+        message_projection
+            .as_ref()
+            .and_then(|projection| projection.media.as_ref()),
+        message_projection
+            .as_ref()
+            .and_then(|projection| projection.formatted.as_ref()),
+    ) || notice_i18n.is_some();
     let message_kind = message_projection
         .as_ref()
         .map(|projection| projection.message_kind)
@@ -1957,15 +1961,14 @@ fn thread_root_projection_item_from_raw_with_context(
         mentioned_user_ids: mentioned_user_ids_from_event_json(&raw),
         mentions_room: mentions_room_from_event_json(&raw),
         reactions: context.reactions,
-        can_react: !is_redacted
-            && timeline_content_is_renderable(body.as_deref(), media.as_ref(), formatted.as_ref()),
+        can_react: !is_redacted && has_renderable_content,
         is_redacted,
         // A loaded old root is deliberately visible even if it is a
         // non-message event; the terminal state must be observable rather
         // than triggering another history fetch.
         is_hidden: false,
         can_redact: !is_redacted
-            && timeline_content_is_renderable(body.as_deref(), media.as_ref(), formatted.as_ref())
+            && has_renderable_content
             && own_user_id
                 .zip(sender.as_deref())
                 .is_some_and(|(own, event_sender)| own.as_str() == event_sender),
