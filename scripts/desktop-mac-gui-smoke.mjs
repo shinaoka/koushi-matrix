@@ -888,6 +888,7 @@ function summarizeQaStatus(status) {
     "timeline_dl",
     "timeline_backfill",
     "crawler_running",
+    "crawler_waiting",
     "crawler_completed",
     "crawler_failed",
     "crawler_processed",

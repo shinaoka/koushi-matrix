@@ -1138,7 +1138,7 @@ describe("UserSettingsPanel", () => {
     expect(crawlerActivity).toBeTruthy();
     expect(crawlerStatus).toBeTruthy();
     expect(activityScope.getByText("Indexing message history... 1 of 4 rooms")).toBeTruthy();
-    expect(screen.getByText("1 running, 1 queued, 1 complete, 1 failed")).toBeTruthy();
+    expect(screen.getByText("1 running, 0 waiting, 1 queued, 1 complete, 1 failed")).toBeTruthy();
     expect(activityScope.getByText("Running room")).toBeTruthy();
     expect(statusScope.getByText("Queued room")).toBeTruthy();
     expect(
@@ -1252,7 +1252,7 @@ describe("UserSettingsPanel", () => {
     const statusScope = within(crawlerStatus);
 
     expect(activityScope.getByText("Message history indexing is paused. 1 of 4 rooms indexed")).toBeTruthy();
-    expect(screen.getByText("0 running, 1 queued, 1 complete, 1 failed")).toBeTruthy();
+    expect(screen.getByText("0 running, 0 waiting, 1 queued, 1 complete, 1 failed")).toBeTruthy();
     expect(activityScope.getByText("Queued room")).toBeTruthy();
     expect(statusScope.getByText("Queued room")).toBeTruthy();
     expect(statusScope.getByText("Complete room")).toBeTruthy();

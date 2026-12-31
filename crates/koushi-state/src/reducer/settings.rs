@@ -84,6 +84,7 @@ pub(crate) fn handle_account_settings_loaded(
             if matches!(
                 room_state,
                 crate::state::SearchCrawlerRoomState::Completed { .. }
+                    | crate::state::SearchCrawlerRoomState::WaitingForLiveSearch { .. }
             ) {
                 *room_state = crate::state::SearchCrawlerRoomState::Idle;
             }
@@ -253,6 +254,7 @@ pub(crate) fn handle_settings_update_requested(
             if matches!(
                 room_state,
                 crate::state::SearchCrawlerRoomState::Completed { .. }
+                    | crate::state::SearchCrawlerRoomState::WaitingForLiveSearch { .. }
             ) {
                 *room_state = crate::state::SearchCrawlerRoomState::Idle;
             }

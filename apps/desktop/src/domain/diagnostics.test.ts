@@ -178,6 +178,10 @@ describe("diagnosticReport", () => {
             search_crawler: {
               rooms: {
                 "!queued-room:example.invalid": { kind: "queued" },
+                "!waiting-room:example.invalid": {
+                  kind: "waitingForLiveSearch",
+                  processed: 8
+                },
                 "!private-room:example.invalid": {
                   kind: "running",
                   processed: 42,
@@ -300,7 +304,7 @@ describe("diagnosticReport", () => {
       "Potential UI load: search crawler running=1 queued=1; worker=1"
     );
     expect(report).toContain(
-      "Search crawler running=1 queued=1: processed=42 indexed=24"
+      "Search crawler running=1 queued=1 waiting=1: processed=50 indexed=24"
     );
     expect(report).toContain("Potential UI lag: max frame gap 125 ms");
     expect(report).toContain("UI frame gap: last=18ms avg=26.5ms max=125ms longFrames=2 samples=8");

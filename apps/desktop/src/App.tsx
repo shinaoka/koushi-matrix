@@ -670,7 +670,10 @@ function searchCrawlerHasPendingIndexing(
   crawler: DesktopSnapshot["state"]["domain"]["search_crawler"]
 ): boolean {
   return Object.values(crawler.rooms).some(
-    (room) => room.kind === "queued" || room.kind === "running"
+    (room) =>
+      room.kind === "queued" ||
+      room.kind === "running" ||
+      room.kind === "waitingForLiveSearch"
   );
 }
 

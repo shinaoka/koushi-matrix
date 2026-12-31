@@ -34,6 +34,7 @@ const SPEEDS: [(SearchCrawlerSpeed, &str); 3] = [
 #[derive(Default, Debug, PartialEq, Eq)]
 pub(crate) struct Summary {
     pub running: usize,
+    pub waiting: usize,
     pub queued: usize,
     pub completed: usize,
     pub failed: usize,
@@ -44,6 +45,7 @@ pub(crate) fn summarize<'a>(states: impl Iterator<Item = &'a SearchCrawlerRoomSt
     for state in states {
         match state {
             SearchCrawlerRoomState::Running { .. } => summary.running += 1,
+            SearchCrawlerRoomState::WaitingForLiveSearch { .. } => summary.waiting += 1,
             SearchCrawlerRoomState::Queued => summary.queued += 1,
             SearchCrawlerRoomState::Completed { .. } => summary.completed += 1,
             SearchCrawlerRoomState::Failed { .. } => summary.failed += 1,
@@ -53,14 +55,15 @@ pub(crate) fn summarize<'a>(states: impl Iterator<Item = &'a SearchCrawlerRoomSt
     summary
 }
 
-/// Running rooms first, then queued, idle, failed and done; the shipped order.
+/// Running rooms first, then waiting, queued, idle, failed and done; the shipped order.
 fn rank(state: &SearchCrawlerRoomState) -> u8 {
     match state {
         SearchCrawlerRoomState::Running { .. } => 0,
-        SearchCrawlerRoomState::Queued => 1,
-        SearchCrawlerRoomState::Idle => 2,
-        SearchCrawlerRoomState::Failed { .. } => 3,
-        SearchCrawlerRoomState::Completed { .. } => 4,
+        SearchCrawlerRoomState::WaitingForLiveSearch { .. } => 1,
+        SearchCrawlerRoomState::Queued => 2,
+        SearchCrawlerRoomState::Idle => 3,
+        SearchCrawlerRoomState::Failed { .. } => 4,
+        SearchCrawlerRoomState::Completed { .. } => 5,
     }
 }
 
@@ -74,6 +77,10 @@ fn state_text(state: &SearchCrawlerRoomState) -> SharedString {
                 ("processed", &processed.to_string()),
                 ("indexed", &indexed.to_string()),
             ],
+        ),
+        SearchCrawlerRoomState::WaitingForLiveSearch { processed } => tf(
+            "settings.searchHistoryRoomWaitingForLiveSearch",
+            &[("processed", &processed.to_string())],
         ),
         SearchCrawlerRoomState::Completed { indexed } => tf(
             "settings.searchHistoryRoomCompleted",
@@ -231,6 +238,7 @@ impl Render for SearchPage {
             "settings.searchHistoryActivitySummary",
             &[
                 ("running", &summary.running.to_string()),
+                ("waiting", &summary.waiting.to_string()),
                 ("queued", &summary.queued.to_string()),
                 ("completed", &summary.completed.to_string()),
                 ("failed", &summary.failed.to_string()),
@@ -251,7 +259,8 @@ impl Render for SearchPage {
         );
         // Paused work only waits; a running room does not.
         let busy = state.search_crawler.rooms.values().any(|room| match room {
-            SearchCrawlerRoomState::Running { .. } => !paused,
+            SearchCrawlerRoomState::Running { .. }
+            | SearchCrawlerRoomState::WaitingForLiveSearch { .. } => !paused,
             SearchCrawlerRoomState::Queued => true,
             _ => false,
         });
@@ -430,12 +439,16 @@ impl Render for SearchPage {
                                     | SearchCrawlerRoomState::Queued
                             );
                             let reindex = matches!(room, SearchCrawlerRoomState::Completed { .. });
+                            let waiting =
+                                matches!(room, SearchCrawlerRoomState::WaitingForLiveSearch { .. });
                             let action = if running {
-                                "settings.searchHistoryStopRoom"
+                                Some("settings.searchHistoryStopRoom")
                             } else if reindex {
-                                "settings.searchHistoryReindexRoom"
+                                Some("settings.searchHistoryReindexRoom")
+                            } else if waiting {
+                                None
                             } else {
-                                "settings.searchHistoryStartRoom"
+                                Some("settings.searchHistoryStartRoom")
                             };
                             h_flex()
                                 .gap_2()
@@ -447,16 +460,18 @@ impl Render for SearchPage {
                                         .child(div().text_sm().truncate().child(label.clone()))
                                         .child(crate::ui::muted(state_text(&room), cx)),
                                 )
-                                .child(
-                                    Button::new(("crawl-room", ix))
-                                        .small()
-                                        .outline()
-                                        .label(t(action))
-                                        .tooltip(label)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.crawl(room_id.clone(), !running, cx)
-                                        })),
-                                )
+                                .when_some(action, |this, action| {
+                                    this.child(
+                                        Button::new(("crawl-room", ix))
+                                            .small()
+                                            .outline()
+                                            .label(t(action))
+                                            .tooltip(label)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.crawl(room_id.clone(), !running, cx)
+                                            })),
+                                    )
+                                })
                         });
                     this.child(
                         ui::section(t("settings.searchHistoryRoomStatus"), cx)
@@ -482,6 +497,7 @@ mod tests {
                 processed: 3,
                 indexed: 1,
             },
+            SearchCrawlerRoomState::WaitingForLiveSearch { processed: 4 },
             SearchCrawlerRoomState::Completed { indexed: 9 },
             SearchCrawlerRoomState::Completed { indexed: 2 },
         ];
@@ -489,6 +505,7 @@ mod tests {
             summarize(states.iter()),
             Summary {
                 running: 1,
+                waiting: 1,
                 queued: 1,
                 completed: 2,
                 failed: 0
