@@ -2429,6 +2429,30 @@ keeps a retained room as control.
 Upstreaming intent: propose the pre-lock history decision with the regression
 tests; it adds no public API.
 
+## 2026-12-30 (#2724): indexes of the pending backups and secret requests
+
+The backup task asks the crypto store for the next sessions to back up, and each
+sync asks it for the secret requests to send. Both queries filter on a flag
+without an index, so they read every completed row even if nothing is pending.
+The patch is on the fork branch `koushi/2724-pending-work-indexes`:
+
+- One partial index for each query holds only the pending rows
+  (`migrations/crypto_store/pending_work_indexes.sql`). The queries, their
+  results and the order of a batch do not change.
+- The indexes are created whenever a store is opened, and the schema version
+  stays the same. A fork migration with its own number would make a store skip
+  the upstream migration that gets this number later.
+- Koushi 0.42.6 has the same schema version and the same bundled SQLite. It opens
+  a store with these indexes and keeps them up to date.
+
+Tests: `crypto_store::pending_work_index_tests` in `matrix-sdk-sqlite`, with a
+measurement of the costs that is ignored by default, and
+`crypto_pending_work` in the integration tests of `koushi-sdk`.
+
+Upstreaming intent: propose the indexes as a regular numbered migration. Once it
+is in the fork, remove the unnumbered file; the migration must use the same
+index names with `IF NOT EXISTS`, or drop these indexes first.
+
 ## 2027-01-01 (#2879): MemoryStore takes its key request locks in one order
 
 `MemoryStore::get_secret_request_by_info` held the `key_requests_by_info` read
