@@ -184,6 +184,17 @@ async fn an_upload_settlement_failure_still_reveals_the_created_key() {
 #[derive(Clone, Default)]
 struct BackupVersionStore(Arc<Mutex<Option<serde_json::Value>>>);
 
+impl BackupVersionStore {
+    /// Simulates an out-of-band deletion of the server's active backup version.
+    fn delete(&self) {
+        *self.0.lock().expect("backup version store lock") = None;
+    }
+
+    fn is_present(&self) -> bool {
+        self.0.lock().expect("backup version store lock").is_some()
+    }
+}
+
 impl Respond for BackupVersionStore {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let mut stored = self.0.lock().expect("backup version store lock");
@@ -381,4 +392,95 @@ async fn a_failed_identity_bootstrap_enable_clears_the_delivery_marker() {
             .expect("marker read"),
         "a failed bootstrap must not leave the delivery marker set"
     );
+}
+
+/// #2843: after the server's active backup version is deleted out-of-band, the
+/// local crypto store still holds the old backup key, so `recovery().enable()`
+/// skips creating a server backup. Creating a recovery key must recreate the
+/// backup on the server and let the gate open after the saved confirmation.
+#[tokio::test]
+async fn setup_recreates_the_server_backup_after_its_version_was_deleted() {
+    let (server, session, _store) = session_with_account_data_store().await;
+    let backup_versions = BackupVersionStore::default();
+    Mock::given(path_regex(
+        r"^/_matrix/client/(r0|v3|unstable)/room_keys/version$",
+    ))
+    .respond_with(backup_versions.clone())
+    .mount(server.server())
+    .await;
+    server.mock_upload_keys().ok().mount().await;
+    server.mock_upload_cross_signing_keys().ok().mount().await;
+    server
+        .mock_upload_cross_signing_signatures()
+        .ok()
+        .mount()
+        .await;
+    let encryption = session.client().encryption();
+    encryption
+        .bootstrap_cross_signing(None)
+        .await
+        .expect("cross-signing bootstrap");
+
+    let first_key = session
+        .setup_secure_backup(None)
+        .await
+        .expect("initial setup creates backup and recovery key");
+    session
+        .confirm_recovery_key_delivered()
+        .await
+        .expect("confirm saved recovery key");
+    let first_inspection = session
+        .inspect_secure_backup()
+        .await
+        .expect("inspection succeeds");
+    assert_eq!(first_inspection.server, super::MatrixSecureBackupServerState::Present);
+    assert_eq!(
+        first_inspection.recommended_gate_state(),
+        koushi_state::SecureBackupGateState::Ready
+    );
+
+    backup_versions.delete();
+    assert!(!backup_versions.is_present());
+    let after_delete = session
+        .inspect_secure_backup()
+        .await
+        .expect("inspection succeeds");
+    assert_eq!(after_delete.server, super::MatrixSecureBackupServerState::Absent);
+    assert_eq!(after_delete.local, super::MatrixSecureBackupLocalState::Enabled);
+    assert_eq!(
+        after_delete.recommended_gate_state(),
+        koushi_state::SecureBackupGateState::SetupRequired
+    );
+
+    let new_key = session
+        .setup_secure_backup(None)
+        .await
+        .expect("creating a recovery key recreates the server backup");
+    session
+        .confirm_recovery_key_delivered()
+        .await
+        .expect("confirm saved recovery key");
+
+    assert!(backup_versions.is_present(), "a new server backup must exist");
+    let final_inspection = session
+        .inspect_secure_backup()
+        .await
+        .expect("inspection succeeds");
+    assert_eq!(final_inspection.server, super::MatrixSecureBackupServerState::Present);
+    assert_eq!(final_inspection.local, super::MatrixSecureBackupLocalState::Enabled);
+    assert_eq!(
+        final_inspection.recovery,
+        super::MatrixSecureBackupRecoveryState::Enabled
+    );
+    assert_eq!(
+        final_inspection.recommended_gate_state(),
+        koushi_state::SecureBackupGateState::Ready,
+        "the gate must not return to SetupRequired"
+    );
+    assert_ne!(new_key.recovery_key.as_str(), first_key.recovery_key.as_str());
+    encryption
+        .recovery()
+        .recover(new_key.recovery_key.as_str())
+        .await
+        .expect("the new recovery key unlocks secret storage");
 }
