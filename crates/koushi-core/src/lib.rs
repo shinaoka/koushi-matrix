@@ -80,6 +80,8 @@ pub mod timeline;
 pub(crate) mod unread_trace;
 mod view_budget;
 mod view_scope_lifecycle;
+#[cfg(test)]
+mod wiremock_test_support;
 
 pub use command_policy::CoreCommandPolicy;
 pub use direct_message_classification::DirectAccountDataSource;

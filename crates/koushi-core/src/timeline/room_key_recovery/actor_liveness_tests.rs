@@ -935,10 +935,14 @@ fn room_key_request_session_id(request: &wiremock::Request) -> Option<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn same_event_rerequest_aborts_held_outbound_send_and_completes_replacement() {
-    // Cover setup, actor mailbox sends, and shutdown as well as the timed observations.
-    tokio::time::timeout(Duration::from_secs(60), check_same_event_rerequest())
-        .await
-        .expect("timed out waiting for the same-event re-request to abort the held send, complete its replacement, and stop the actor");
+    // The timeout drops the mock server when it fires, so it belongs inside too.
+    crate::wiremock_test_support::with_mock_servers(async {
+        // Cover setup, actor mailbox sends, and shutdown as well as the timed observations.
+        tokio::time::timeout(Duration::from_secs(60), check_same_event_rerequest())
+            .await
+            .expect("timed out waiting for the same-event re-request to abort the held send, complete its replacement, and stop the actor");
+    })
+    .await;
 }
 
 async fn check_same_event_rerequest() {
