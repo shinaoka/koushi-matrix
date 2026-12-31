@@ -256,6 +256,7 @@ jobs:
   rust:
     name: Rust (workspace / src-tauri / wasm)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       # Keep CI artifacts under a predictable repo-local target dir.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target-ci
