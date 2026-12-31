@@ -33,8 +33,8 @@ use super::actor::{ThreadSummaryProjectionWake, TimelineActor};
 use super::item_projection::{
     MessageProjection, is_attention_eligible_event, link_ranges_for_message_projection,
     mentioned_user_ids_from_event_json, mentions_room_from_event_json,
-    message_projection_from_msgtype, sticker_projection_from_body, timeline_content_is_renderable,
-    timeline_item_event_id,
+    message_projection_from_msgtype, msgtype_carries_editable_caption,
+    sticker_projection_from_body, timeline_content_is_renderable, timeline_item_event_id,
 };
 use super::manager::{TimelineManagerActor, TimelineMessage};
 use super::navigation::TimelineActorGenerationGate;
@@ -1691,22 +1691,27 @@ pub(super) fn thread_summary_observations_for_windows<'a>(
 /// same content-to-rendering functions as a canonical SDK timeline item. The
 /// SDK's `EventTimelineItem` constructor is private, so deliberately do not
 /// construct a second timeline merely for this projection.
-fn message_projection_from_loaded_root_raw(raw: &serde_json::Value) -> Option<MessageProjection> {
+fn message_projection_from_loaded_root_raw(
+    raw: &serde_json::Value,
+) -> Option<(MessageProjection, bool)> {
     let content = raw.get("content")?.clone();
     match raw.get("type").and_then(serde_json::Value::as_str) {
         Some("m.room.message") => {
             let message = serde_json::from_value::<RoomMessageEventContent>(content).ok()?;
-            Some(message_projection_from_msgtype(
-                &message.msgtype,
-                message.body(),
+            Some((
+                message_projection_from_msgtype(&message.msgtype, message.body()),
+                msgtype_carries_editable_caption(&message.msgtype),
             ))
         }
         Some("m.sticker") => {
             let sticker = serde_json::from_value::<StickerEventContent>(content).ok()?;
-            Some(sticker_projection_from_body(&sticker.body))
+            Some((sticker_projection_from_body(&sticker.body), false))
         }
-        Some("m.room.encrypted") => Some(super::item_projection::localized_notice_projection(
-            koushi_protocol::event::TimelineNoticeI18nKey::UnableToDecrypt,
+        Some("m.room.encrypted") => Some((
+            super::item_projection::localized_notice_projection(
+                koushi_protocol::event::TimelineNoticeI18nKey::UnableToDecrypt,
+            ),
+            false,
         )),
         _ => None,
     }
@@ -1874,7 +1879,11 @@ fn thread_root_projection_item_from_raw_with_context(
         .get("unsigned")
         .and_then(|unsigned| unsigned.get("redacted_because"))
         .is_some();
-    let message_projection = message_projection_from_loaded_root_raw(&raw);
+    let loaded_root_message = message_projection_from_loaded_root_raw(&raw);
+    let has_editable_media_caption = loaded_root_message
+        .as_ref()
+        .is_some_and(|(_, editable_caption)| *editable_caption);
+    let message_projection = loaded_root_message.map(|(projection, _)| projection);
     let body = message_projection
         .as_ref()
         .and_then(|projection| projection.body.clone());
@@ -1965,7 +1974,7 @@ fn thread_root_projection_item_from_raw_with_context(
                 .is_some_and(|(own, event_sender)| own.as_str() == event_sender),
         is_edited: context.is_edited,
         can_edit: !is_redacted
-            && actionable_body.is_some()
+            && (actionable_body.is_some() || has_editable_media_caption)
             && own_user_id
                 .zip(sender.as_deref())
                 .is_some_and(|(own, event_sender)| own.as_str() == event_sender),
