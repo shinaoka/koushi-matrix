@@ -15,13 +15,15 @@
 //! records is rejected with `resync_required` instead of silently restarting at
 //! the head, so an empty result always means "no change was sampled".
 
+#[cfg(test)]
 use koushi_state::RoomCollection;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use koushi_core::room_event_view::{RoomEventFacts, RoomEventViewSnapshot};
 use koushi_mcp::wire::{ErrorCode, WireError};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -36,7 +38,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 pub(crate) const COVERAGE: &str = "sampled_room_changes";
 const CURSOR_VERSION: &str = "ev1";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct EventRecord {
     pub(crate) seq: u64,
     pub(crate) account_id: String,
@@ -109,6 +111,8 @@ pub(crate) struct EventLog {
     state: Mutex<LogState>,
     /// Latest `latest_event.event_id` seen per `(account, room)`.
     seen: Mutex<HashMap<(String, String), Option<String>>>,
+    /// The last immutable room-event view sampled per account.
+    views: Mutex<HashMap<String, Arc<RoomEventViewSnapshot>>>,
     notify: Notify,
     #[cfg(test)]
     metrics: EventLogMetrics,
@@ -124,7 +128,8 @@ struct EventLogMetrics {
 #[cfg(test)]
 impl EventLogMetrics {
     fn record_room_visit(&self) {
-        self.room_visits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.room_visits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn record_baseline_write(&self) {
@@ -133,7 +138,8 @@ impl EventLogMetrics {
     }
 
     fn reset(&self) {
-        self.room_visits.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.room_visits
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         self.baseline_writes
             .store(0, std::sync::atomic::Ordering::Relaxed);
     }
@@ -164,6 +170,7 @@ impl EventLog {
                 evicted_through: HashMap::new(),
             }),
             seen: Mutex::new(HashMap::new()),
+            views: Mutex::new(HashMap::new()),
             notify: Notify::new(),
             #[cfg(test)]
             metrics: EventLogMetrics::default(),
@@ -277,50 +284,93 @@ impl EventLog {
     }
 
     /// Sample only joined room summaries. Invites are a separate workflow.
+    #[cfg(test)]
     pub(crate) fn observe_snapshot(&self, account_id: &str, snapshot: &koushi_state::AppState) {
         self.observe(account_id, &snapshot.rooms);
     }
 
     /// Records room activity that changed since the previous observation.
+    #[cfg(test)]
     pub(crate) fn observe(&self, account_id: &str, rooms: &(impl RoomCollection + ?Sized)) {
+        let facts = rooms
+            .room_iter()
+            .map(RoomEventFacts::from_summary)
+            .collect::<Vec<_>>();
+        self.observe_facts(account_id, facts.iter());
+    }
+
+    /// Sample Core's cheap immutable room-event view.
+    ///
+    /// The view Arc is cloned out of the watch before this runs, so no watch
+    /// borrow is held across the scan. An unchanged view costs one pointer
+    /// comparison; a changed view visits only rooms whose facts moved.
+    pub(crate) fn observe_view(&self, account_id: &str, view: Arc<RoomEventViewSnapshot>) {
+        let previous = {
+            let views = self
+                .views
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            views.get(account_id).cloned()
+        };
+        if previous
+            .as_ref()
+            .is_some_and(|previous| Arc::ptr_eq(previous, &view))
+        {
+            return;
+        }
+        let changed = match previous.as_deref() {
+            Some(previous) => view.changed_room_facts_since(previous),
+            None => view.all_room_facts(),
+        };
+        self.observe_facts(account_id, changed.iter().map(Arc::as_ref));
+        self.views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(account_id.to_owned(), view);
+    }
+
+    fn observe_facts<'a>(
+        &self,
+        account_id: &str,
+        facts: impl IntoIterator<Item = &'a RoomEventFacts>,
+    ) {
         let mut seen = match self.seen.lock() {
             Ok(seen) => seen,
             Err(_) => return,
         };
         let mut appended = false;
-        for room in rooms.room_iter() {
+        for fact in facts {
             #[cfg(test)]
             self.metrics.record_room_visit();
-            let event_id = room
-                .latest_event
-                .as_ref()
-                .map(|latest| latest.event_id.clone());
-            let key = (account_id.to_owned(), room.room_id.clone());
-            // First observation seeds the baseline without emitting: an app
-            // start is not news.
-            let changed = seen.get(&key).is_some_and(|previous| previous != &event_id);
-            let is_new_room = !seen.contains_key(&key);
-            #[cfg(test)]
-            self.metrics.record_baseline_write();
-            seen.insert(key, event_id.clone());
-            if is_new_room || !changed {
+            let key = (account_id.to_owned(), fact.room_id.clone());
+            let Some(previous) = seen.get(&key) else {
+                // First observation seeds the baseline without emitting: an app
+                // start is not news.
+                #[cfg(test)]
+                self.metrics.record_baseline_write();
+                seen.insert(key, fact.event_id.clone());
+                continue;
+            };
+            if previous == &fact.event_id {
                 continue;
             }
-            let latest = room.latest_event.as_ref();
+            #[cfg(test)]
+            self.metrics.record_baseline_write();
+            seen.insert(key, fact.event_id.clone());
             let mut state = self.lock();
             let seq = state.next_seq;
             state.next_seq += 1;
             state.records.push(EventRecord {
                 seq,
                 account_id: account_id.to_owned(),
-                room_id: room.room_id.clone(),
-                room_name: room.display_label.clone(),
-                event_id,
-                sender_id: latest.and_then(|latest| latest.sender_id.clone()),
-                sender_label: latest.and_then(|latest| latest.sender_label.clone()),
-                unread_count: room.unread_count,
-                highlight_count: room.highlight_count,
-                recency_stamp: room.recency_stamp,
+                room_id: fact.room_id.clone(),
+                room_name: fact.display_label.clone(),
+                event_id: fact.event_id.clone(),
+                sender_id: fact.sender_id.clone(),
+                sender_label: fact.sender_label.clone(),
+                unread_count: fact.unread_count,
+                highlight_count: fact.highlight_count,
+                recency_stamp: fact.recency_stamp,
             });
             if state.records.len() > MAX_RECORDS {
                 let excess = state.records.len() - MAX_RECORDS;
@@ -380,7 +430,8 @@ pub(crate) fn spawn_poller(
                 }
                 _ = ticker.tick() => {
                     for account in accounts.accounts() {
-                        log.observe_snapshot(&account.id, &account.connection.snapshot());
+                        let view = account.connection.room_event_view();
+                        log.observe_view(&account.id, view);
                     }
                 }
             }

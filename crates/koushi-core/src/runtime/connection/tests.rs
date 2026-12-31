@@ -1,4 +1,5 @@
 use super::*;
+use crate::room_event_view::RoomEventViewState;
 
 #[tokio::test]
 async fn runtime_loop_settles_inactive_reader_without_manual_actor_pumping() {
@@ -115,6 +116,8 @@ pub(super) fn scripted_connection(
             ))),
             event_rx: Some(event_rx),
             snapshot_rx,
+            room_event_view_rx: RoomEventViewState::from_rooms(&koushi_state::SharedVec::default())
+                .subscribe(),
             sliding_sync_diagnostics: crate::SlidingSyncDiagnostics::default(),
             next_sequence: AtomicU64::new(1),
             timeline_sender_hints: Default::default(),
@@ -927,6 +930,8 @@ async fn timeline_sender_label_and_reaction_sender_preview_follow_people_facing_
         ))),
         event_rx: Some(event_rx),
         snapshot_rx,
+        room_event_view_rx: RoomEventViewState::from_rooms(&koushi_state::SharedVec::default())
+            .subscribe(),
         sliding_sync_diagnostics: crate::SlidingSyncDiagnostics::default(),
         next_sequence: AtomicU64::new(1),
         timeline_sender_hints: Default::default(),

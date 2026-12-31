@@ -108,6 +108,7 @@ use koushi_protocol::state_update::VersionedAppStateSnapshot;
 
 use crate::executor;
 use crate::native_artifact::{NativeArtifactPort, RejectingNativeArtifactPort};
+use crate::room_event_view::{RoomEventViewSnapshot, RoomEventViewState};
 use crate::settings::SettingsStore;
 use crate::state_delta::build_state_delta;
 use crate::store::{StoreActor, session_key_id_from_info};
@@ -523,6 +524,7 @@ pub struct CoreRuntime {
     event_tx: broadcast::Sender<CoreEvent>,
     event_capacity: usize,
     snapshot_rx: watch::Receiver<VersionedAppStateSnapshot>,
+    room_event_view_rx: watch::Receiver<Arc<RoomEventViewSnapshot>>,
     composer_draft_leases: Arc<ComposerDraftLeaseRegistry>,
     sliding_sync_diagnostics: crate::SlidingSyncDiagnostics,
     native_artifacts: Arc<dyn NativeArtifactPort>,
@@ -951,6 +953,8 @@ impl CoreRuntime {
             generation: 0,
             state: initial_state.clone(),
         });
+        let room_event_view = RoomEventViewState::from_rooms(&initial_state.rooms);
+        let room_event_view_rx = room_event_view.subscribe();
 
         // Spawn AccountActor with shared channels.
         let account_actor =
@@ -1008,6 +1012,7 @@ impl CoreRuntime {
             composer_draft_test_rx,
             event_tx: event_tx.clone(),
             snapshot_tx,
+            room_event_view,
             state: initial_state,
             settings_store,
             settings_updates: Some(settings_updates),
@@ -1100,6 +1105,7 @@ impl CoreRuntime {
             event_tx,
             event_capacity: event_capacity.next_power_of_two(),
             snapshot_rx,
+            room_event_view_rx,
             composer_draft_leases,
             sliding_sync_diagnostics,
             native_artifacts,
@@ -1429,6 +1435,7 @@ impl CoreRuntime {
             event_tx: _,
             event_capacity: _,
             snapshot_rx: _,
+            room_event_view_rx: _,
             composer_draft_leases: _,
             sliding_sync_diagnostics: _,
             native_artifacts: _,
@@ -1571,6 +1578,7 @@ struct AppActor {
     composer_draft_test_rx: mpsc::Receiver<ComposerDraftTestMutation>,
     event_tx: broadcast::Sender<CoreEvent>,
     snapshot_tx: watch::Sender<VersionedAppStateSnapshot>,
+    room_event_view: RoomEventViewState,
     state: AppState,
     settings_store: SettingsStore,
     settings_updates: Option<watch::Receiver<AppSettingsValues>>,
@@ -7238,6 +7246,7 @@ impl AppActor {
             build_state_delta(self.state_generation + 1, &published.state, &self.state)
         };
         let delta = delta?;
+        self.room_event_view.apply_delta(&delta, &self.state.rooms);
         self.state_generation = delta.generation;
         let _ = self.snapshot_tx.send(VersionedAppStateSnapshot {
             generation: self.state_generation,
