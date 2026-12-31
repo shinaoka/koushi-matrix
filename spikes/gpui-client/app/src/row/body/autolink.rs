@@ -49,7 +49,11 @@ fn name(local: html5ever::LocalName) -> QualName {
     QualName::new(None, ns!(html), local)
 }
 
-fn element(local: html5ever::LocalName, attrs: Vec<Attribute>, children: Vec<Handle>) -> Handle {
+pub(super) fn element(
+    local: html5ever::LocalName,
+    attrs: Vec<Attribute>,
+    children: Vec<Handle>,
+) -> Handle {
     let node = Node::new(NodeData::Element {
         name: name(local),
         attrs: attrs.into(),
@@ -66,6 +70,10 @@ pub(super) fn text_node(text: &str) -> Handle {
     })
 }
 
+pub(super) fn blocks_inline_formatting(tag: &str) -> bool {
+    matches!(tag, "a" | "code" | "pre" | "script" | "style" | "textarea")
+}
+
 fn insert_links(
     parent: &Handle,
     ranges: &mut Peekable<impl Iterator<Item = TimelineLinkRange>>,
@@ -77,7 +85,7 @@ fn insert_links(
         NodeData::Element { name, .. } => name.local.as_ref(),
         _ => "",
     };
-    let blocked = blocked || matches!(tag, "a" | "code" | "pre" | "script" | "style" | "textarea");
+    let blocked = blocked || blocks_inline_formatting(tag);
     let mut children = parent.children.borrow_mut();
     let mut index = 0;
     while index < children.len() {

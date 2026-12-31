@@ -6,7 +6,9 @@ use koushi_gpui_bridge::protocol::{TimelineLinkRange, TimelineSpoilerSpan};
 use markup5ever_rcdom::{Handle, NodeData};
 
 mod autolink;
+mod inline_math;
 pub(super) use autolink::formatted as link_formatted_html;
+pub(super) use inline_math::mark_unformatted_tex;
 
 const SPOILER_MASK: &str = "\u{2588}\u{2588}\u{2588}\u{2588}";
 
