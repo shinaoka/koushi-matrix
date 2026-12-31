@@ -1200,3 +1200,69 @@ async fn an_active_page_is_stopped_before_the_policy_is_acknowledged() {
     running.start_manual_crawl(room_id).await;
     assert!(running.actor.pop_crawl_checkpoint_for_test().is_none());
 }
+
+/// #2844: a history crawl that finishes while the durable live-search queue
+/// still owns roots must not report `Complete (N indexed)` until those roots
+/// are actually searchable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn completed_status_waits_for_deferred_live_search_queue() {
+    let room_id = room_id!("!status-live:example.invalid");
+    let mut live = LiveRoom::start(room_id).await;
+    // A fresh crawl record, as a first crawl after history arrived live.
+    live.install = Installation::new(live.install.session.clone());
+    let live_event = event_id!("$live-status:example.invalid");
+    live.receive(live.factory.text_msg("liveneedle").event_id(live_event))
+        .await;
+    live.wait("the live message is queued", async || {
+        live.pending().await == 1
+    })
+    .await;
+    assert_eq!(live.install.hits(room_id, "liveneedle").await, 0);
+
+    let mut running = live.install.start();
+    running.notify(room_id, live_event.as_str(), &[]).await;
+    live.install.crawl_all(&mut running).await;
+
+    let mut completed = Vec::new();
+    while let Ok(actions) = running.action_rx.try_recv() {
+        for action in actions {
+            if let AppAction::HistoryCrawlCompleted { indexed, .. } = action {
+                completed.push(indexed);
+            }
+        }
+    }
+    assert!(
+        completed.is_empty(),
+        "Complete must wait for the deferred live queue: {completed:?}"
+    );
+    assert!(running.actor.has_live_completion_timer_for_test());
+    assert_eq!(live.install.hits(room_id, "liveneedle").await, 0);
+
+    live.make_due().await;
+    live.wait("the deferred live message is indexed", async || {
+        live.install.hits(room_id, "liveneedle").await == 1
+    })
+    .await;
+    live.wait("the queue is settled", async || live.pending().await == 0)
+        .await;
+
+    running
+        .actor
+        .settle_pending_live_completions_for_test()
+        .await;
+    let mut completed = Vec::new();
+    while let Ok(actions) = running.action_rx.try_recv() {
+        for action in actions {
+            if let AppAction::HistoryCrawlCompleted { indexed, .. } = action {
+                completed.push(indexed);
+            }
+        }
+    }
+    assert_eq!(
+        completed,
+        vec![2],
+        "Complete reports exactly the searchable messages"
+    );
+    assert_eq!(live.install.hits(room_id, "liveneedle").await, 1);
+    assert_eq!(live.install.hits(room_id, "originalneedle").await, 1);
+}

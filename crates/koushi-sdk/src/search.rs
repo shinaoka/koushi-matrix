@@ -94,6 +94,51 @@ pub fn live_search_batch_delay(
     })
 }
 
+/// Wall-clock epoch milliseconds at which each room's deferred live-search
+/// queue becomes due, keyed by room id.
+///
+/// Empty when durable live batching is disabled or no room has waiting live
+/// roots. The worker may acknowledge a due page later, so callers re-check.
+pub async fn live_search_pending_deadlines(
+    session: &MatrixClientSession,
+) -> Result<HashMap<String, u64>, MatrixSearchError> {
+    let client = session.client();
+    let Some(policy) = client
+        .event_cache()
+        .and_then(|cache| cache.live_search_batching())
+    else {
+        return Ok(HashMap::new());
+    };
+    let state = client
+        .event_cache_store()
+        .lock()
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    let (matrix_sdk_base::event_cache::store::EventCacheStoreLockState::Clean(store)
+    | matrix_sdk_base::event_cache::store::EventCacheStoreLockState::Dirty(store)) = state;
+    let rooms = store
+        .deferred_search_rooms()
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    let mut deadlines = HashMap::with_capacity(rooms.len());
+    for pending in rooms {
+        let Some(room) = client.get_room(&pending.room_id) else {
+            continue;
+        };
+        let delay = if room.is_low_priority() {
+            policy.low_priority
+        } else {
+            policy.normal
+        };
+        let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+        deadlines.insert(
+            pending.room_id.to_string(),
+            pending.first_pending_ms.saturating_add(delay_ms),
+        );
+    }
+    Ok(deadlines)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MatrixSearchCandidate {
     pub room_id: String,

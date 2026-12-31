@@ -130,6 +130,9 @@ const CATCH_UP_RETRY_BASE_DELAY: Duration = Duration::from_secs(30);
 const CATCH_UP_RETRY_MAX_DELAY: Duration = Duration::from_secs(15 * 60);
 /// Reload live batching policy periodically even without a room notification.
 const CATCH_UP_POLICY_RECHECK: Duration = Duration::from_secs(60);
+/// How soon to re-check a completed room whose deferred live-search queue was
+/// due but has not been acknowledged yet (#2844).
+const LIVE_COMPLETION_RECHECK: Duration = Duration::from_secs(1);
 
 /// How many skipped rooms and persisted pages one Files query rebuilds.
 ///
@@ -1054,6 +1057,11 @@ pub(crate) struct SearchActor {
     /// `handle_rooms_available` skips their auto-start unless their latest
     /// event changed since completion, which queues a catch-up (#996).
     completed_rooms: HashMap<String, CompletedHistoryCrawl>,
+    /// Completed rooms whose UI status waits for the SDK's deferred live-search
+    /// queue to drain (#2844): room id -> indexed count to report.
+    pending_live_completion: HashMap<String, u64>,
+    /// Earliest deadline at which to re-check `pending_live_completion`.
+    live_completion_timer: Option<executor::Instant>,
     /// Per-room wait after failed catch-up attempts. Bounded by the joined-room
     /// set and pruned when a room leaves or the policy changes.
     catch_up_backoff: HashMap<String, CatchUpBackoff>,
@@ -1178,6 +1186,8 @@ impl SearchActor {
             active_crawl_page: None,
             active_crawl_checkpoint: None,
             completed_rooms: HashMap::new(),
+            pending_live_completion: HashMap::new(),
+            live_completion_timer: None,
             catch_up_backoff: HashMap::new(),
             latest_event_ids: std::collections::BTreeMap::new(),
             crawl_settings_generation: 0,
@@ -1296,6 +1306,12 @@ impl SearchActor {
                     self.catch_up_timer = None;
                     Box::pin(self.queue_due_catch_up()).await;
                     self.start_next_history_crawl_page();
+                }
+                _ = async {
+                    executor::sleep_until(self.live_completion_timer.unwrap()).await;
+                }, if self.live_completion_timer.is_some() => {
+                    self.live_completion_timer = None;
+                    Box::pin(self.settle_pending_live_completions()).await;
                 }
                 sdk_result = async {
                     self.active_sdk_search.as_mut().unwrap().await
@@ -2029,6 +2045,7 @@ impl SearchActor {
         }
         self.remove_history_crawl_room(&room_id).await;
         self.completed_rooms.remove(&room_id);
+        self.pending_live_completion.remove(&room_id);
         if settings.speed == SearchCrawlerSpeed::Paused {
             self.emit_history_crawl_stopped(room_id).await;
             return;
@@ -2301,6 +2318,76 @@ impl SearchActor {
             .action_tx
             .send(vec![AppAction::HistoryCrawlStopped { room_id }])
             .await;
+    }
+
+    fn arm_live_completion_timer(&mut self, deadline: executor::Instant) {
+        self.live_completion_timer = Some(
+            self.live_completion_timer
+                .map_or(deadline, |old| old.min(deadline)),
+        );
+    }
+
+    async fn emit_history_crawl_completed(&self, room_id: String, indexed: u64) {
+        let _ = self
+            .action_tx
+            .send(vec![AppAction::HistoryCrawlCompleted {
+                room_id: room_id.clone(),
+                indexed,
+                timestamp_ms: crate::time::current_epoch_ms(),
+            }])
+            .await;
+        self.emit(CoreEvent::Search(SearchEvent::HistoryCrawlCompleted {
+            room_id,
+            indexed,
+        }));
+    }
+
+    /// Publish `Complete (N indexed)` for rooms whose deferred live-search queue
+    /// has drained, and re-arm for rooms still waiting (#2844).
+    async fn settle_pending_live_completions(&mut self) {
+        if self.pending_live_completion.is_empty() {
+            return;
+        }
+        let now_ms = crate::time::current_epoch_ms();
+        let deadlines = match koushi_sdk::live_search_pending_deadlines(&self.session).await {
+            Ok(deadlines) => deadlines,
+            Err(_) => {
+                self.arm_live_completion_timer(executor::Instant::now() + CATCH_UP_POLICY_RECHECK);
+                return;
+            }
+        };
+        let mut earliest_due_ms: Option<u64> = None;
+        let rooms: Vec<String> = self.pending_live_completion.keys().cloned().collect();
+        for room_id in rooms {
+            let Some(indexed) = self.pending_live_completion.get(&room_id).copied() else {
+                continue;
+            };
+            if self.disabled_indexing_rooms.contains(&room_id)
+                || !self.completed_rooms.contains_key(&room_id)
+            {
+                self.pending_live_completion.remove(&room_id);
+                continue;
+            }
+            if let Some(due_ms) = deadlines.get(&room_id).copied() {
+                earliest_due_ms =
+                    Some(earliest_due_ms.map_or(due_ms, |current| current.min(due_ms)));
+                continue;
+            }
+            self.pending_live_completion.remove(&room_id);
+            self.emit_history_crawl_completed(room_id, indexed).await;
+        }
+        if let Some(due_ms) = earliest_due_ms {
+            let wait_ms = if due_ms > now_ms {
+                due_ms - now_ms
+            } else {
+                LIVE_COMPLETION_RECHECK
+                    .as_millis()
+                    .min(u128::from(u64::MAX)) as u64
+            };
+            self.arm_live_completion_timer(
+                executor::Instant::now() + Duration::from_millis(wait_ms),
+            );
+        }
     }
 
     fn arm_catch_up_timer(&mut self, deadline: executor::Instant) {
@@ -2642,18 +2729,33 @@ impl SearchActor {
                     };
                     self.completed_rooms
                         .insert(checkpoint.room_id.clone(), crawl);
-                    let _ = self
-                        .action_tx
-                        .send(vec![AppAction::HistoryCrawlCompleted {
-                            room_id: checkpoint.room_id.clone(),
-                            indexed: checkpoint.indexed,
-                            timestamp_ms: crate::time::current_epoch_ms(),
-                        }])
+                    let pending_live_due =
+                        match koushi_sdk::live_search_pending_deadlines(&self.session).await {
+                            Ok(deadlines) => deadlines.get(&checkpoint.room_id).copied(),
+                            // Cannot prove the room searchable: keep Complete
+                            // off until the queue can be read again.
+                            Err(_) => Some(completed_at_ms),
+                        };
+                    if let Some(due_ms) = pending_live_due {
+                        self.pending_live_completion
+                            .insert(checkpoint.room_id.clone(), checkpoint.indexed);
+                        let wait_ms = if due_ms > completed_at_ms {
+                            due_ms - completed_at_ms
+                        } else {
+                            LIVE_COMPLETION_RECHECK
+                                .as_millis()
+                                .min(u128::from(u64::MAX)) as u64
+                        };
+                        self.arm_live_completion_timer(
+                            executor::Instant::now() + Duration::from_millis(wait_ms),
+                        );
+                    } else {
+                        self.emit_history_crawl_completed(
+                            checkpoint.room_id.clone(),
+                            checkpoint.indexed,
+                        )
                         .await;
-                    self.emit(CoreEvent::Search(SearchEvent::HistoryCrawlCompleted {
-                        room_id: checkpoint.room_id.clone(),
-                        indexed: checkpoint.indexed,
-                    }));
+                    }
                     // An event that arrived while this crawl ran (or while the
                     // app was closed before a durable resume) has no later
                     // notification to trigger its catch-up; check now.
@@ -2833,6 +2935,7 @@ impl SearchActor {
             room.resume_checkpoint = None;
         }
         self.completed_rooms.remove(room_id);
+        self.pending_live_completion.remove(room_id);
         // A fresh reread supersedes any catch-up retry wait for this room.
         self.catch_up_backoff.remove(room_id);
         // The re-read rebuilds the room's rows as it goes, so the on-demand
@@ -3035,6 +3138,17 @@ impl SearchActor {
     #[cfg(test)]
     pub(crate) async fn handle_crawl_result_for_test(&mut self, result: HistoryCrawlPageResult) {
         self.handle_history_crawl_page_result(result).await;
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn settle_pending_live_completions_for_test(&mut self) {
+        self.live_completion_timer = None;
+        self.settle_pending_live_completions().await;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_live_completion_timer_for_test(&self) -> bool {
+        self.live_completion_timer.is_some()
     }
 
     /// Record what a committed crawl batch means for the durable record.
@@ -3258,6 +3372,8 @@ impl SearchActor {
         }
         self.completed_rooms
             .retain(|room_id, _| self.available_crawl_rooms.contains(room_id));
+        self.pending_live_completion
+            .retain(|room_id, _| self.available_crawl_rooms.contains(room_id));
         self.catch_up_backoff
             .retain(|room_id, _| self.available_crawl_rooms.contains(room_id));
         self.crawl_queue.retain(|checkpoint| {
@@ -3330,6 +3446,7 @@ impl SearchActor {
         self.queued_crawl_rooms.remove(room_id);
         self.pending_reread.remove(room_id);
         self.completed_rooms.remove(room_id);
+        self.pending_live_completion.remove(room_id);
         self.catch_up_backoff.remove(room_id);
         let active_matches = self
             .active_crawl_checkpoint
@@ -3368,6 +3485,8 @@ impl SearchActor {
 
     async fn invalidate_history_crawler_cache(&mut self) {
         self.completed_rooms.clear();
+        self.pending_live_completion.clear();
+        self.live_completion_timer = None;
         // Attachment rows were built under the old content policy, and the
         // Files view must rebuild them under the new one.
         self.document_store.clear();

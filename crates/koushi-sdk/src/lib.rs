@@ -224,10 +224,10 @@ pub use search::{
     MatrixSearchIndexStoreConfig, MatrixSearchMembershipDiagnostics, MatrixSearchScope,
     cached_invalid_replacement_ids, cached_redacted_event_ids, index_room_events_now,
     index_room_events_now_for_origin, index_room_events_now_for_origin_committed,
-    live_search_batch_delay, merge_room_index, merge_room_index_for_origin,
-    persisted_event_read_diagnostics, persisted_read_sample, persisted_room_event_page,
-    persisted_room_event_page_validated, record_persisted_read_delta, resolve_cached_message,
-    search_message_candidates, search_message_candidates_blocking,
+    live_search_batch_delay, live_search_pending_deadlines, merge_room_index,
+    merge_room_index_for_origin, persisted_event_read_diagnostics, persisted_read_sample,
+    persisted_room_event_page, persisted_room_event_page_validated, record_persisted_read_delta,
+    resolve_cached_message, search_message_candidates, search_message_candidates_blocking,
     search_message_candidates_scoped, validate_persisted_room_cursor,
 };
 
