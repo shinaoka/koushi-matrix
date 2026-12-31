@@ -170,6 +170,41 @@ fn assert_above(vcx: &mut VisualTestContext, upper: &str, lower: &str) {
 }
 
 #[gpui_kit::test]
+fn an_edited_message_can_mix_dollar_tex_and_marked_math(cx: &mut TestAppContext) {
+    let body = r"Check $ \ket{u} = a_2 Q^2 \ket{v} $. Compare $ \ket{v} $ with $z^3$.";
+    let html = body.replace(
+        "$z^3$",
+        r#"<span data-mx-maths="z^3"><code>z^3</code></span>"#,
+    );
+    let mixed = serde_json::json!({ "html": html, "plain_text": body, "code_blocks": [] });
+    let edit = |n, contents| {
+        message(
+            n,
+            serde_json::json!({
+                "body": body, "is_edited": true, "formatted": contents,
+            }),
+        )
+    };
+    let vcx = open(
+        cx,
+        "mixed-math",
+        vec![edit(1, formatted(body)), edit(2, mixed)],
+    );
+    let lines = visible_texts(vcx);
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.text().contains("Compare"))
+            .count(),
+        2
+    );
+    assert!(
+        lines.iter().all(|line| !line.text().contains('$')),
+        "the message still shows inline TeX source"
+    );
+}
+
+#[gpui_kit::test]
 fn text_before_a_list_is_shown(cx: &mut TestAppContext) {
     let body = "A-text\n- A-item 1\n- A-item 2";
     let item = message(

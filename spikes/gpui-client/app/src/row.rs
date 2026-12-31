@@ -670,10 +670,9 @@ fn body_view(
     };
     let text = caption.and_then(|_| {
         if let Some(formatted) = &item.formatted {
-            Some(format!(
-                "{prefix}{}",
-                body::formatted_html(&formatted.html, revealed, &mut spoiler_controls)
-            ))
+            let html = body::formatted_html(&formatted.html, revealed, &mut spoiler_controls);
+            let html = body::mark_unformatted_tex(html, item.body.as_deref());
+            Some(format!("{prefix}{html}"))
         } else {
             item.body.as_ref().map(|text| {
                 format!(

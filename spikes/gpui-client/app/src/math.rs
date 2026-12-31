@@ -223,6 +223,7 @@ fn closing(html: &str, name: &str) -> Option<usize> {
 fn unescape(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
+        .replace("&nbsp;", "\u{a0}")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&#x27;", "'")
@@ -296,6 +297,18 @@ mod tests {
         assert_eq!(formulas(&long, 14., 0), long);
         let deep = format!(r#"<span data-mx-maths="{}">x</span>"#, "{".repeat(1000));
         assert_eq!(formulas(&deep, 14., 0), deep);
+    }
+
+    #[core::prelude::v1::test]
+    fn spaced_kets_render_alongside_other_inline_formulas() {
+        for space in [" ", "&nbsp;"] {
+            let html = format!(
+                r#"<span data-mx-maths="{space}\ket{{\alpha}}{space}">first</span> and <span data-mx-maths="x_1">second</span>"#
+            );
+            let out = formulas(&html, 14., 0);
+            assert_eq!(out.matches("<img ").count(), 2, "space {space:?}");
+            assert!(out.contains(r#"alt="\ket{\alpha}""#));
+        }
     }
 
     /// The picture is as large as the text it stands in expects.

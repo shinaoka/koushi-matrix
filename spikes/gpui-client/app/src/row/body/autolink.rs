@@ -49,7 +49,11 @@ fn name(local: html5ever::LocalName) -> QualName {
     QualName::new(None, ns!(html), local)
 }
 
-fn element(local: html5ever::LocalName, attrs: Vec<Attribute>, children: Vec<Handle>) -> Handle {
+pub(super) fn element(
+    local: html5ever::LocalName,
+    attrs: Vec<Attribute>,
+    children: Vec<Handle>,
+) -> Handle {
     let node = Node::new(NodeData::Element {
         name: name(local),
         attrs: attrs.into(),
