@@ -11,7 +11,11 @@ use std::{
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use wiremock::{Mock, Request, Respond, ResponseTemplate, matchers::path_regex};
 
-use super::{MatrixClientSession, SessionInfo, reset_recovery_key};
+use super::{
+    MatrixClientSession, MatrixSecureBackupLocalState, MatrixSecureBackupRecoveryState,
+    MatrixSecureBackupServerState, SessionInfo, reset_recovery_key,
+};
+use crate::{MatrixClientStoreConfig, MatrixClientStoreKey};
 
 /// Minimal in-memory global account-data store so secret storage written by
 /// one call can be read back by `recover()`.
@@ -32,6 +36,21 @@ impl AccountDataStore {
             .next()
             .expect("account data path has an event type")
             .to_owned()
+    }
+
+    fn set(&self, event_type: &str, content: serde_json::Value) {
+        self.data
+            .lock()
+            .expect("account data store lock")
+            .insert(event_type.to_owned(), content);
+    }
+
+    fn get(&self, event_type: &str) -> Option<serde_json::Value> {
+        self.data
+            .lock()
+            .expect("account data store lock")
+            .get(event_type)
+            .cloned()
     }
 }
 
@@ -72,6 +91,18 @@ async fn session_with_account_data() -> (MatrixMockServer, MatrixClientSession) 
 
 async fn session_with_account_data_store()
 -> (MatrixMockServer, MatrixClientSession, AccountDataStore) {
+    session_with_account_data_store_and_builder(None).await
+}
+
+async fn session_with_persistent_account_data_store(
+    store_config: &MatrixClientStoreConfig,
+) -> (MatrixMockServer, MatrixClientSession, AccountDataStore) {
+    session_with_account_data_store_and_builder(Some(store_config)).await
+}
+
+async fn session_with_account_data_store_and_builder(
+    store_config: Option<&MatrixClientStoreConfig>,
+) -> (MatrixMockServer, MatrixClientSession, AccountDataStore) {
     let server = MatrixMockServer::new().await;
     let store = AccountDataStore::default();
     Mock::given(path_regex(
@@ -81,7 +112,13 @@ async fn session_with_account_data_store()
     .mount(server.server())
     .await;
     server.mock_query_keys().ok().mount().await;
-    let client = server.client_builder().build().await;
+    server.mock_versions().ok().mount().await;
+    let builder = server.client_builder();
+    let builder = match store_config {
+        Some(store_config) => builder.on_builder(|builder| store_config.apply_to_builder(builder)),
+        None => builder,
+    };
+    let client = builder.build().await;
     let info = SessionInfo {
         homeserver: server.server().uri(),
         user_id: client.user_id().expect("mock user").to_string(),
@@ -93,6 +130,31 @@ async fn session_with_account_data_store()
         MatrixClientSession::from_client_for_testing(client, info),
         store,
     )
+}
+
+fn persistent_store_config() -> (tempfile::TempDir, MatrixClientStoreConfig) {
+    let dir = tempfile::tempdir().expect("store tempdir");
+    let config = MatrixClientStoreConfig::new(dir.path(), MatrixClientStoreKey::new([7; 32]));
+    (dir, config)
+}
+
+async fn restart_session(
+    session: MatrixClientSession,
+    store_config: &MatrixClientStoreConfig,
+) -> MatrixClientSession {
+    let persistable = session
+        .persistable_session()
+        .expect("session should be persistable");
+    drop(session);
+    let restored = crate::restore_session_with_store(&persistable, Some(store_config))
+        .await
+        .expect("session should restore from the persistent store");
+    restored
+        .client()
+        .encryption()
+        .wait_for_e2ee_initialization_tasks()
+        .await;
+    restored
 }
 
 #[tokio::test]
@@ -179,27 +241,84 @@ async fn an_upload_settlement_failure_still_reveals_the_created_key() {
     assert_eq!(revealed.recovery_key.as_str(), "synthetic-created-key-927");
 }
 
-/// Minimal server-side key-backup version store: echoes back the signed
-/// `auth_data` the client created so trust inspection sees a real backup.
+#[derive(Default)]
+struct BackupVersionState {
+    body: Option<serde_json::Value>,
+    version: u64,
+    uploads: Vec<(String, serde_json::Value)>,
+}
+
+/// Minimal server-side key-backup store: echoes back the signed `auth_data`
+/// the client created so trust inspection sees a real backup, increments the
+/// version on every create, and records room-key uploads per version.
 #[derive(Clone, Default)]
-struct BackupVersionStore(Arc<Mutex<Option<serde_json::Value>>>);
+struct BackupVersionStore(Arc<Mutex<BackupVersionState>>);
+
+impl BackupVersionStore {
+    /// Simulates an out-of-band deletion of the server's active backup version.
+    fn delete(&self) {
+        self.0.lock().expect("backup version store lock").body = None;
+    }
+
+    fn is_present(&self) -> bool {
+        self.0
+            .lock()
+            .expect("backup version store lock")
+            .body
+            .is_some()
+    }
+
+    fn version(&self) -> String {
+        self.0
+            .lock()
+            .expect("backup version store lock")
+            .version
+            .to_string()
+    }
+
+    fn uploads_for(&self, version: &str) -> Vec<serde_json::Value> {
+        self.0
+            .lock()
+            .expect("backup version store lock")
+            .uploads
+            .iter()
+            .filter(|(uploaded_version, _)| uploaded_version == version)
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+}
 
 impl Respond for BackupVersionStore {
     fn respond(&self, request: &Request) -> ResponseTemplate {
-        let mut stored = self.0.lock().expect("backup version store lock");
+        let mut state = self.0.lock().expect("backup version store lock");
+        if request.url.path().ends_with("/room_keys/keys") {
+            let version = request
+                .url
+                .query_pairs()
+                .find(|(key, _)| key == "version")
+                .map(|(_, value)| value.into_owned())
+                .unwrap_or_default();
+            let body: serde_json::Value =
+                serde_json::from_slice(&request.body).expect("room keys upload body is JSON");
+            state.uploads.push((version, body));
+            return ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "count": 1, "etag": "0" }));
+        }
         if request.method.as_str() == "POST" {
             let body: serde_json::Value =
                 serde_json::from_slice(&request.body).expect("backup version body is JSON");
-            *stored = Some(body);
-            return ResponseTemplate::new(200).set_body_json(serde_json::json!({ "version": "1" }));
+            state.version += 1;
+            state.body = Some(body);
+            return ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "version": state.version.to_string() }));
         }
-        match stored.as_ref() {
+        match state.body.as_ref() {
             Some(body) => ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "algorithm": body["algorithm"],
                 "auth_data": body["auth_data"],
                 "count": 0,
                 "etag": "0",
-                "version": "1",
+                "version": state.version.to_string(),
             })),
             None => ResponseTemplate::new(404).set_body_json(serde_json::json!({
                 "errcode": "M_NOT_FOUND",
@@ -207,6 +326,24 @@ impl Respond for BackupVersionStore {
             })),
         }
     }
+}
+
+async fn mount_backup_version_store(
+    server: &MatrixMockServer,
+    backup_versions: &BackupVersionStore,
+) {
+    Mock::given(path_regex(
+        r"^/_matrix/client/(r0|v3|unstable)/room_keys/version$",
+    ))
+    .respond_with(backup_versions.clone())
+    .mount(server.server())
+    .await;
+    Mock::given(path_regex(
+        r"^/_matrix/client/(r0|v3|unstable)/room_keys/keys$",
+    ))
+    .respond_with(backup_versions.clone())
+    .mount(server.server())
+    .await;
 }
 
 /// NEW-1: `enable()` created and enabled the backup but was interrupted before
@@ -380,5 +517,309 @@ async fn a_failed_identity_bootstrap_enable_clears_the_delivery_marker() {
             .await
             .expect("marker read"),
         "a failed bootstrap must not leave the delivery marker set"
+    );
+}
+
+/// #2843: after the server's active backup version is deleted out-of-band, the
+/// local crypto store still holds the old backup key, so `recovery().enable()`
+/// skips creating a server backup. Creating a recovery key must recreate the
+/// backup on the server and let the gate open after the saved confirmation.
+#[tokio::test]
+async fn setup_recreates_the_server_backup_after_its_version_was_deleted() {
+    let (_store_dir, store_config) = persistent_store_config();
+    let (server, session, _store) = session_with_persistent_account_data_store(&store_config).await;
+    let backup_versions = BackupVersionStore::default();
+    mount_backup_version_store(&server, &backup_versions).await;
+    server.mock_upload_keys().ok().mount().await;
+    server.mock_upload_cross_signing_keys().ok().mount().await;
+    server
+        .mock_upload_cross_signing_signatures()
+        .ok()
+        .mount()
+        .await;
+    let encryption = session.client().encryption();
+    encryption
+        .bootstrap_cross_signing(None)
+        .await
+        .expect("cross-signing bootstrap");
+
+    // Seed one room key so backup uploads can be observed across versions.
+    let key_dir = tempfile::tempdir().expect("key export tempdir");
+    let key_path = key_dir.path().join("room-keys.txt");
+    std::fs::write(
+        &key_path,
+        super::e2ee_trust_tests::ELEMENT_COMPATIBLE_KEY_EXPORT,
+    )
+    .expect("write room key fixture");
+    let imported = super::import_room_keys_from_file(
+        &session,
+        key_path,
+        &koushi_state::AuthSecret::new("1234"),
+    )
+    .await
+    .expect("room key fixture imports");
+    assert_eq!(imported.imported_count, 1);
+
+    let first_key = session
+        .setup_secure_backup(None)
+        .await
+        .expect("initial setup creates backup and recovery key");
+    session
+        .confirm_recovery_key_delivered()
+        .await
+        .expect("confirm saved recovery key");
+    assert_eq!(backup_versions.version(), "1");
+    assert!(
+        !backup_versions.uploads_for("1").is_empty(),
+        "the seeded room key must upload to version 1"
+    );
+    let first_inspection = session
+        .inspect_secure_backup()
+        .await
+        .expect("inspection succeeds");
+    assert_eq!(
+        first_inspection.server,
+        MatrixSecureBackupServerState::Present
+    );
+    assert_eq!(
+        first_inspection.recommended_gate_state(),
+        koushi_state::SecureBackupGateState::Ready
+    );
+
+    backup_versions.delete();
+    assert!(!backup_versions.is_present());
+    // A restart resumes from the stale local backup key in the SQLite store.
+    let session = restart_session(session, &store_config).await;
+    let after_delete = session
+        .inspect_secure_backup()
+        .await
+        .expect("inspection succeeds");
+    assert_eq!(after_delete.server, MatrixSecureBackupServerState::Absent);
+    assert_eq!(after_delete.local, MatrixSecureBackupLocalState::Enabled);
+    assert_eq!(
+        after_delete.recommended_gate_state(),
+        koushi_state::SecureBackupGateState::SetupRequired
+    );
+
+    let new_key = session
+        .setup_secure_backup(None)
+        .await
+        .expect("creating a recovery key recreates the server backup");
+    session
+        .confirm_recovery_key_delivered()
+        .await
+        .expect("confirm saved recovery key");
+
+    assert!(
+        backup_versions.is_present(),
+        "a new server backup must exist"
+    );
+    assert_eq!(backup_versions.version(), "2");
+    assert!(
+        !backup_versions.uploads_for("2").is_empty(),
+        "the room key must upload again to the recreated version 2"
+    );
+    let final_inspection = session
+        .inspect_secure_backup()
+        .await
+        .expect("inspection succeeds");
+    assert_eq!(
+        final_inspection.server,
+        MatrixSecureBackupServerState::Present
+    );
+    assert_eq!(
+        final_inspection.local,
+        MatrixSecureBackupLocalState::Enabled
+    );
+    assert_eq!(
+        final_inspection.recovery,
+        MatrixSecureBackupRecoveryState::Enabled
+    );
+    assert_eq!(
+        final_inspection.recommended_gate_state(),
+        koushi_state::SecureBackupGateState::Ready,
+        "the gate must not return to SetupRequired"
+    );
+    assert_ne!(
+        new_key.recovery_key.as_str(),
+        first_key.recovery_key.as_str()
+    );
+    session
+        .client()
+        .encryption()
+        .recovery()
+        .recover(new_key.recovery_key.as_str())
+        .await
+        .expect("the new recovery key unlocks secret storage");
+}
+
+/// #2843: another client disabled recovery while this device kept the old local
+/// backup key across a restart. Re-enabling must recreate the server backup and
+/// write both the stable and unstable backup-enabled account-data markers.
+#[tokio::test]
+async fn reenable_after_external_disable_marks_backups_enabled() {
+    let (_store_dir, store_config) = persistent_store_config();
+    let (server, session, store) = session_with_persistent_account_data_store(&store_config).await;
+    let backup_versions = BackupVersionStore::default();
+    mount_backup_version_store(&server, &backup_versions).await;
+    server.mock_upload_keys().ok().mount().await;
+    server.mock_upload_cross_signing_keys().ok().mount().await;
+    server
+        .mock_upload_cross_signing_signatures()
+        .ok()
+        .mount()
+        .await;
+    session
+        .client()
+        .encryption()
+        .bootstrap_cross_signing(None)
+        .await
+        .expect("cross-signing bootstrap");
+    let first_key = session
+        .setup_secure_backup(None)
+        .await
+        .expect("initial setup creates backup and recovery key");
+    session
+        .confirm_recovery_key_delivered()
+        .await
+        .expect("confirm saved recovery key");
+    assert_eq!(backup_versions.version(), "1");
+
+    // Another client disables recovery: deletes the server backup, empties the
+    // default secret-storage key and marks backups disabled.
+    backup_versions.delete();
+    store.set("m.secret_storage.default_key", serde_json::json!({}));
+    store.set("m.key_backup", serde_json::json!({ "enabled": false }));
+    store.set(
+        "m.org.matrix.custom.backup_disabled",
+        serde_json::json!({ "disabled": true }),
+    );
+
+    let session = restart_session(session, &store_config).await;
+    let disabled = session
+        .inspect_secure_backup()
+        .await
+        .expect("inspection succeeds");
+    assert_eq!(disabled.server, MatrixSecureBackupServerState::Absent);
+    assert_eq!(disabled.local, MatrixSecureBackupLocalState::Enabled);
+    assert_eq!(disabled.recovery, MatrixSecureBackupRecoveryState::Disabled);
+    assert_eq!(
+        disabled.recommended_gate_state(),
+        koushi_state::SecureBackupGateState::ExplicitlyDisabledRequiresSetup
+    );
+
+    let new_key = session
+        .reenable_secure_backup(None)
+        .await
+        .expect("re-enable recreates the server backup");
+    assert!(backup_versions.is_present());
+    assert_eq!(backup_versions.version(), "2");
+    assert_eq!(
+        store.get("m.key_backup"),
+        Some(serde_json::json!({ "enabled": true })),
+        "the stable m.key_backup marker must be enabled"
+    );
+    assert_eq!(
+        store.get("m.org.matrix.custom.backup_disabled"),
+        Some(serde_json::json!({ "disabled": false })),
+        "the unstable marker must also be enabled"
+    );
+    session
+        .confirm_recovery_key_delivered()
+        .await
+        .expect("confirm saved recovery key");
+    let final_inspection = session
+        .inspect_secure_backup()
+        .await
+        .expect("inspection succeeds");
+    assert_eq!(
+        final_inspection.server,
+        MatrixSecureBackupServerState::Present
+    );
+    assert_eq!(
+        final_inspection.recovery,
+        MatrixSecureBackupRecoveryState::Enabled
+    );
+    assert_eq!(
+        final_inspection.recommended_gate_state(),
+        koushi_state::SecureBackupGateState::Ready
+    );
+    assert_ne!(
+        new_key.recovery_key.as_str(),
+        first_key.recovery_key.as_str()
+    );
+    session
+        .client()
+        .encryption()
+        .recovery()
+        .recover(new_key.recovery_key.as_str())
+        .await
+        .expect("the new recovery key unlocks secret storage");
+}
+
+/// The passphrase branch of `enable_key_backup` went through `enable()` alone
+/// and had the same stale-local-key bug; it must also recreate and mark backups
+/// enabled.
+#[tokio::test]
+async fn enable_key_backup_with_passphrase_recreates_after_external_disable() {
+    let (_store_dir, store_config) = persistent_store_config();
+    let (server, session, store) = session_with_persistent_account_data_store(&store_config).await;
+    let backup_versions = BackupVersionStore::default();
+    mount_backup_version_store(&server, &backup_versions).await;
+    server.mock_upload_keys().ok().mount().await;
+    server.mock_upload_cross_signing_keys().ok().mount().await;
+    server
+        .mock_upload_cross_signing_signatures()
+        .ok()
+        .mount()
+        .await;
+    session
+        .client()
+        .encryption()
+        .bootstrap_cross_signing(None)
+        .await
+        .expect("cross-signing bootstrap");
+    session
+        .setup_secure_backup(None)
+        .await
+        .expect("initial setup creates backup and recovery key");
+    session
+        .confirm_recovery_key_delivered()
+        .await
+        .expect("confirm saved recovery key");
+
+    backup_versions.delete();
+    store.set("m.secret_storage.default_key", serde_json::json!({}));
+    store.set("m.key_backup", serde_json::json!({ "enabled": false }));
+    store.set(
+        "m.org.matrix.custom.backup_disabled",
+        serde_json::json!({ "disabled": true }),
+    );
+    let session = restart_session(session, &store_config).await;
+
+    super::enable_key_backup(
+        &session,
+        Some(&koushi_state::AuthSecret::new("synthetic-passphrase")),
+    )
+    .await
+    .expect("passphrase enable recreates the server backup");
+
+    assert!(backup_versions.is_present());
+    assert_eq!(backup_versions.version(), "2");
+    assert_eq!(
+        store.get("m.key_backup"),
+        Some(serde_json::json!({ "enabled": true }))
+    );
+    assert_eq!(
+        store.get("m.org.matrix.custom.backup_disabled"),
+        Some(serde_json::json!({ "disabled": false }))
+    );
+    let inspection = session
+        .inspect_secure_backup()
+        .await
+        .expect("inspection succeeds");
+    assert_eq!(
+        inspection.recommended_gate_state(),
+        koushi_state::SecureBackupGateState::Ready
     );
 }

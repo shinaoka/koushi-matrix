@@ -1799,12 +1799,38 @@ pub async fn bootstrap_cross_signing(
     cross_signing_status(session).await
 }
 
+/// Recreates the server backup when the local store still holds a backup key
+/// but the server's active backup version was deleted out-of-band (#2843).
+/// `recovery().enable()` decides whether to create a backup from the local
+/// state alone, so without this it would skip creation and leave the gate on
+/// SetupRequired. `enable_backup()` also writes the account-data marker that
+/// marks backups as enabled; `backups().create()` alone does not.
+async fn recreate_server_backup_if_missing(
+    encryption: &matrix_sdk::encryption::Encryption,
+) -> Result<(), E2eeTrustError> {
+    let backups = encryption.backups();
+    if !backups.are_enabled().await || backups.fetch_exists_on_server().await? {
+        return Ok(());
+    }
+    match encryption.recovery().enable_backup().await {
+        Ok(()) => Ok(()),
+        // Another client created a backup between the probe and the call.
+        // `enable()` handles that server state, so keep going with it rather
+        // than turning the race into an error.
+        Err(matrix_sdk::encryption::recovery::RecoveryError::BackupExistsOnServer) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub async fn enable_key_backup(
     session: &MatrixClientSession,
     passphrase: Option<&AuthSecret>,
 ) -> Result<KeyBackupStatus, E2eeTrustError> {
     let encryption = session.client().encryption();
     if let Some(passphrase) = passphrase {
+        // `enable()` skips backup creation when a stale local key exists;
+        // `enable_backup()` in the other branch handles this already.
+        recreate_server_backup_if_missing(&encryption).await?;
         let _recovery_key = encryption
             .recovery()
             .enable()
@@ -2066,7 +2092,15 @@ pub async fn bootstrap_secure_backup(
     session: &MatrixClientSession,
     passphrase: Option<&AuthSecret>,
 ) -> Result<SecureBackupSetupSummary, E2eeTrustError> {
-    let recovery = session.client().encryption().recovery();
+    let encryption = session.client().encryption();
+    // `recovery().enable()` decides whether to create a server backup from the
+    // local backup state alone. When the server's active backup version was
+    // deleted out-of-band, the local store can still hold the old backup key,
+    // so `enable()` would skip creation and only rotate secret storage, leaving
+    // the gate on SetupRequired (#2843). Recreate the server backup first when
+    // the server has none; the fresh path still goes through `enable()`.
+    recreate_server_backup_if_missing(&encryption).await?;
+    let recovery = encryption.recovery();
     let recovery_key = match passphrase {
         Some(passphrase) => {
             recovery
