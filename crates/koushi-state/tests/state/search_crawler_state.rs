@@ -143,6 +143,38 @@ fn crawl_progress_updates_running_counters_and_emits_event() {
 }
 
 #[test]
+fn crawl_waiting_for_live_search_does_not_claim_indexed_messages() {
+    let mut state = ready_state_with_rooms(&["room-a"]);
+
+    reduce(
+        &mut state,
+        AppAction::HistoryCrawlStarted {
+            request_id: 1,
+            room_id: "room-a".to_owned(),
+            timestamp_ms: 1_000,
+        },
+    );
+
+    let effects = reduce(
+        &mut state,
+        AppAction::HistoryCrawlWaitingForLiveSearch {
+            room_id: "room-a".to_owned(),
+            processed: 50,
+            timestamp_ms: 2_000,
+        },
+    );
+
+    assert_eq!(
+        state.search_crawler.rooms.get("room-a"),
+        Some(&SearchCrawlerRoomState::WaitingForLiveSearch { processed: 50 })
+    );
+    assert_eq!(
+        effects,
+        vec![AppEffect::EmitUiEvent(UiEvent::SearchCrawlerChanged)]
+    );
+}
+
+#[test]
 fn crawl_completed_sets_completed_state_and_emits_event() {
     let mut state = ready_state_with_rooms(&["room-a"]);
 

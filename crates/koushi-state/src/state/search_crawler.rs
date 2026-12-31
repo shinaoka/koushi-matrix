@@ -25,6 +25,7 @@ impl std::fmt::Debug for SearchCrawlerState {
         let mut idle = 0u32;
         let mut queued = 0u32;
         let mut running = 0u32;
+        let mut waiting = 0u32;
         let mut completed = 0u32;
         let mut failed = 0u32;
         for state in self.rooms.values() {
@@ -32,6 +33,7 @@ impl std::fmt::Debug for SearchCrawlerState {
                 SearchCrawlerRoomState::Idle => idle += 1,
                 SearchCrawlerRoomState::Queued => queued += 1,
                 SearchCrawlerRoomState::Running { .. } => running += 1,
+                SearchCrawlerRoomState::WaitingForLiveSearch { .. } => waiting += 1,
                 SearchCrawlerRoomState::Completed { .. } => completed += 1,
                 SearchCrawlerRoomState::Failed { .. } => failed += 1,
             }
@@ -40,6 +42,7 @@ impl std::fmt::Debug for SearchCrawlerState {
             .field("idle", &idle)
             .field("queued", &queued)
             .field("running", &running)
+            .field("waiting", &waiting)
             .field("completed", &completed)
             .field("failed", &failed)
             .field(
@@ -91,6 +94,12 @@ pub enum SearchCrawlerRoomState {
     Running {
         processed: u64,
         indexed: u64,
+    },
+    /// The history scan finished, but the SDK's deferred live-search queue
+    /// still holds roots for this room. No message is claimed searchable until
+    /// the queue drains (#2844).
+    WaitingForLiveSearch {
+        processed: u64,
     },
     Completed {
         indexed: u64,

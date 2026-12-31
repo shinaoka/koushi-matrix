@@ -122,10 +122,12 @@ pub async fn live_search_pending_deadlines(
         .map_err(|_| MatrixSearchError::Internal)?;
     let mut deadlines = HashMap::with_capacity(rooms.len());
     for pending in rooms {
-        let Some(room) = client.get_room(&pending.room_id) else {
-            continue;
-        };
-        let delay = if room.is_low_priority() {
+        // A missing room must fail open to the shorter normal delay rather
+        // than omit the room, or the caller would think no roots are pending.
+        let delay = if client
+            .get_room(&pending.room_id)
+            .is_some_and(|room| room.is_low_priority())
+        {
             policy.low_priority
         } else {
             policy.normal

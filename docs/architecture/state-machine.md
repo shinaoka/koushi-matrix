@@ -7866,8 +7866,13 @@ stateDiagram-v2
     Running --> Running : HistoryCrawlProgress\n(processed / indexed updated)
     Queued --> Idle : HistoryCrawlStopped\n(stop / pause / prune)
     Running --> Idle : HistoryCrawlStopped\n(stop / pause / prune)
+    Running --> WaitingForLiveSearch : HistoryCrawlWaitingForLiveSearch\n(history scan done, deferred\nlive-search queue still pending, #2844)
     Running --> Completed : HistoryCrawlCompleted
     Running --> Failed : HistoryCrawlFailed
+    WaitingForLiveSearch --> Completed : HistoryCrawlCompleted\n(deferred live-search queue drained)
+    WaitingForLiveSearch --> Idle : HistoryCrawlStopped\n(pause / prune / disable)
+    WaitingForLiveSearch --> Queued : HistoryCrawlStarted\n(catch-up or manual recrawl supersedes)
+    WaitingForLiveSearch --> Idle : content-setting toggle\n(include_media_captions or\ninclude_filenames changed)
     Completed --> Idle : content-setting toggle\n(include_media_captions or\ninclude_filenames changed)
     Completed --> Idle : HistoryCrawlStopped\n(room pruned)
     Failed --> Queued : HistoryCrawlStarted\n(retry)
@@ -7910,9 +7915,15 @@ stateDiagram-v2
   room tags and picks up due work. A history pass leaves roots owned by the
   live queue to that worker, and the queue acknowledges each bounded page only
   after its index commit. A room whose history pass finishes while that queue
-  still holds its roots stays out of `Completed`; `HistoryCrawlCompleted` is
-  published only once the queue drains, so `Complete (N indexed)` matches what
-  is searchable (#2844). Editing and redacting previously searchable content
+  still holds its roots enters `WaitingForLiveSearch { processed }` (never
+  `Running`, so the UI claims no indexed count and offers no Stop action) and
+  `HistoryCrawlCompleted` is published only once the queue drains, so
+  `Complete (N indexed)` matches what is searchable (#2844). The wait rechecks
+  at the earliest due time capped at `CATCH_UP_POLICY_RECHECK` (60 s), with
+  backoff up to that cap when a due room has not drained; pausing stops the
+  wait and clears the timer, resuming republishes it, and any disable, leave,
+  reread, cache invalidation, manual recrawl, or superseding catch-up clears
+  the pending completion. Editing and redacting previously searchable content
   still runs immediately.
   A page preempted by timeline pagination keeps its checkpoint, including the
   persisted cursor, its history source and its first-page work. Cancelling the

@@ -91,7 +91,7 @@ describe("SearchHistorySection settings scopes", () => {
 
     expect(
       screen.getByText(
-        t("settings.searchHistoryActivitySummary", { running: 1, queued: 0, completed: 1, failed: 0 })
+        t("settings.searchHistoryActivitySummary", { running: 1, waiting: 0, queued: 0, completed: 1, failed: 0 })
       )
     ).toBeTruthy();
     expect(
@@ -115,6 +115,7 @@ describe("SearchHistorySection settings scopes", () => {
 
     expect(screen.getByText(t("settings.searchHistoryActivitySummary", {
       running: 1,
+      waiting: 0,
       queued: 0,
       completed: 1,
       failed: 0
@@ -156,6 +157,50 @@ describe("SearchHistorySection settings scopes", () => {
         name: t("settings.searchHistoryReindexRoom")
       })
     ).toBeTruthy();
+  });
+});
+
+describe("SearchHistorySection deferred live completion", () => {
+  test("waiting for live search does not claim indexed or offer Stop/Start", () => {
+    const waitingState: SearchCrawlerState = {
+      rooms: {
+        "!alpha:example.invalid": { kind: "waitingForLiveSearch", processed: 12 }
+      },
+      last_active: null
+    };
+    render(
+      <SearchHistorySection
+        crawlerSettings={settings}
+        crawlerState={waitingState}
+        rooms={rooms}
+        isSaving={false}
+        onUpdateSettings={() => undefined}
+        onRebuildSearchIndex={() => undefined}
+        onStartCrawlRoom={() => undefined}
+        onStopCrawlRoom={() => undefined}
+      />
+    );
+
+    const list = screen.getByRole("region", { name: t("settings.searchHistoryRoomStatus") });
+    const row = list.querySelector<HTMLElement>(".crawler-room-status-row");
+    expect(row).toBeTruthy();
+    expect(row?.textContent).toContain(
+      t("settings.searchHistoryRoomWaitingForLiveSearch", { processed: 12 })
+    );
+    expect(row?.textContent).not.toContain("indexed");
+    expect(
+      screen.queryByRole("button", { name: t("settings.searchHistoryStopRoom") })
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: t("settings.searchHistoryStartRoom") })
+    ).toBeNull();
+    expect(screen.getByText(t("settings.searchHistoryActivitySummary", {
+      running: 0,
+      waiting: 1,
+      queued: 0,
+      completed: 0,
+      failed: 0
+    }))).toBeTruthy();
   });
 });
 

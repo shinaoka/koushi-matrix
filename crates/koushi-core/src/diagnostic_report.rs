@@ -536,6 +536,9 @@ fn state_lines(state: &AppState) -> Vec<String> {
                 *processed += seen;
                 *indexed += kept;
             }
+            SearchCrawlerRoomState::WaitingForLiveSearch { processed: seen } => {
+                *processed += seen;
+            }
             SearchCrawlerRoomState::Completed { indexed: kept } => {
                 *completed += 1;
                 *indexed += kept;

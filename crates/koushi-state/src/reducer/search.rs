@@ -272,6 +272,22 @@ pub(crate) fn handle_history_crawl_progress(
     vec![AppEffect::EmitUiEvent(UiEvent::SearchCrawlerChanged)]
 }
 
+pub(crate) fn handle_history_crawl_waiting_for_live_search(
+    state: &mut AppState,
+    room_id: String,
+    processed: u64,
+) -> Vec<AppEffect> {
+    if state.settings.values.search_crawler.speed == crate::state::SearchCrawlerSpeed::Paused {
+        return Vec::new();
+    }
+
+    state.search_crawler.rooms.insert(
+        room_id,
+        crate::state::SearchCrawlerRoomState::WaitingForLiveSearch { processed },
+    );
+    vec![AppEffect::EmitUiEvent(UiEvent::SearchCrawlerChanged)]
+}
+
 pub(crate) fn handle_history_crawl_stopped(
     state: &mut AppState,
     room_id: String,

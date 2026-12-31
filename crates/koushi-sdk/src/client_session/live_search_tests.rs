@@ -251,6 +251,57 @@ async fn low_priority_queue_survives_reopen_and_uses_the_new_room_tag() {
 }
 
 #[tokio::test]
+async fn pending_deadline_fails_open_to_normal_when_room_is_missing() {
+    use matrix_sdk::linked_chunk::LinkedChunkId;
+
+    let root = tempfile::tempdir().unwrap();
+    let config = store(root.path());
+    let server = MatrixMockServer::new().await;
+    let policy = LiveSearchBatching {
+        normal: Duration::from_secs(60),
+        low_priority: Duration::from_secs(24 * 60 * 60),
+    };
+    let relay = client(&server, &config, Some(policy)).await;
+    let room_id = room_id!("!missing-deadline:example.invalid");
+    let first_pending_ms = {
+        let (EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store)) =
+            relay.event_cache_store().lock().await.unwrap();
+        store
+            .persist_deferred_search(
+                LinkedChunkId::Room(room_id),
+                Vec::new(),
+                vec![event_id!("$missing:example.invalid").to_owned()],
+            )
+            .await
+            .unwrap();
+        store
+            .deferred_search_rooms()
+            .await
+            .unwrap()
+            .pop()
+            .expect("pending room")
+            .first_pending_ms
+    };
+    let session = crate::MatrixClientSession::from_client_for_testing(
+        relay.clone(),
+        koushi_state::SessionInfo {
+            homeserver: server.server().uri(),
+            user_id: relay.user_id().unwrap().to_string(),
+            device_id: relay.device_id().unwrap().to_string(),
+            authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+        },
+    );
+    let deadlines = crate::live_search_pending_deadlines(&session)
+        .await
+        .unwrap();
+    assert_eq!(
+        deadlines.get(room_id.as_str()).copied(),
+        Some(first_pending_ms + 60_000),
+        "a pending room absent from the client must use the normal delay"
+    );
+}
+
+#[tokio::test]
 async fn an_old_search_acknowledgement_does_not_discard_a_newer_delivery() {
     use matrix_sdk::linked_chunk::LinkedChunkId;
 

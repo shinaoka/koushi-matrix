@@ -21,6 +21,7 @@ fn crawler_state_counts(
             SearchCrawlerRoomState::Idle => counts[0] += 1,
             SearchCrawlerRoomState::Queued => counts[1] += 1,
             SearchCrawlerRoomState::Running { .. } => counts[2] += 1,
+            SearchCrawlerRoomState::WaitingForLiveSearch { .. } => {}
             SearchCrawlerRoomState::Completed { .. } => counts[3] += 1,
             SearchCrawlerRoomState::Failed { .. } => counts[4] += 1,
         }
@@ -78,6 +79,7 @@ pub(super) async fn run_search_crawler_stage(
                 Some(SearchCrawlerRoomState::Idle) => "idle",
                 Some(SearchCrawlerRoomState::Queued) => "queued",
                 Some(SearchCrawlerRoomState::Running { .. }) => "running",
+                Some(SearchCrawlerRoomState::WaitingForLiveSearch { .. }) => "waiting",
                 Some(SearchCrawlerRoomState::Completed { .. }) => "completed",
                 Some(SearchCrawlerRoomState::Failed { .. }) => "failed",
                 None => "absent",

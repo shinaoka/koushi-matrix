@@ -54,6 +54,7 @@ export function SearchHistorySection({
   const activeRoomEntry = crawlerPaused
     ? roomEntries.find((entry) => entry.roomState.kind === "queued")
     : roomEntries.find((entry) => entry.roomState.kind === "running") ??
+      roomEntries.find((entry) => entry.roomState.kind === "waitingForLiveSearch") ??
       roomEntries.find((entry) => entry.roomState.kind === "queued");
   const lastActiveEntry = crawlerLastActiveEntry(crawlerState.last_active, rooms);
   const crawlerProgressLabel = crawlerPaused
@@ -312,25 +313,44 @@ function crawlerRoomRank(roomState: SearchCrawlerRoomState): number {
   switch (roomState.kind) {
     case "running":
       return 0;
-    case "queued":
+    case "waitingForLiveSearch":
       return 1;
-    case "idle":
+    case "queued":
       return 2;
-    case "failed":
+    case "idle":
       return 3;
-    case "completed":
+    case "failed":
       return 4;
+    case "completed":
+      return 5;
   }
 }
 
 function summarizeCrawlerRooms(entries: CrawlerRoomEntry[]) {
-  return entries.reduce(
-    (summary, entry) => ({
-      ...summary,
-      [entry.roomState.kind]: summary[entry.roomState.kind] + 1
-    }),
-    { running: 0, idle: 0, completed: 0, failed: 0, queued: 0 }
-  );
+  const summary = { running: 0, waiting: 0, queued: 0, idle: 0, completed: 0, failed: 0 };
+  for (const entry of entries) {
+    switch (entry.roomState.kind) {
+      case "running":
+        summary.running += 1;
+        break;
+      case "waitingForLiveSearch":
+        summary.waiting += 1;
+        break;
+      case "queued":
+        summary.queued += 1;
+        break;
+      case "idle":
+        summary.idle += 1;
+        break;
+      case "completed":
+        summary.completed += 1;
+        break;
+      case "failed":
+        summary.failed += 1;
+        break;
+    }
+  }
+  return summary;
 }
 
 function crawlerLastActiveEntry(
@@ -418,6 +438,7 @@ function CrawlerRoomRow({
 }) {
   const statusLabel = crawlerRoomStatusLabel(roomState);
   const isRunning = roomState.kind === "running";
+  const isWaiting = roomState.kind === "waitingForLiveSearch";
   // displayLabel is the Rust-projected label; fall back to a neutral placeholder
   // (never the raw room id, which is a private identifier).
   const visibleLabel = displayLabel ?? t("settings.searchHistoryRoomUnknown");
@@ -435,7 +456,7 @@ function CrawlerRoomRow({
         >
           {t("settings.searchHistoryStopRoom")}
         </button>
-      ) : showActions && roomState.kind === "completed" && onStart ? (
+      ) : showActions && isWaiting ? null : showActions && roomState.kind === "completed" && onStart ? (
         // #996: a completed room can still miss messages that arrived while
         // the app was closed, so it can be indexed again on its own.
         <button
@@ -483,6 +504,10 @@ function crawlerRoomStatusLabel(state: SearchCrawlerRoomState): string {
       return t("settings.searchHistoryRoomRunning", {
         processed: state.processed,
         indexed: state.indexed
+      });
+    case "waitingForLiveSearch":
+      return t("settings.searchHistoryRoomWaitingForLiveSearch", {
+        processed: state.processed
       });
     case "completed":
       return t("settings.searchHistoryRoomCompleted", { indexed: state.indexed });
