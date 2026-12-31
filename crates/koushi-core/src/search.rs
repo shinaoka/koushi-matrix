@@ -2048,8 +2048,6 @@ impl SearchActor {
             return;
         }
         self.remove_history_crawl_room(&room_id).await;
-        self.completed_rooms.remove(&room_id);
-        self.pending_live_completion.remove(&room_id);
         if settings.speed == SearchCrawlerSpeed::Paused {
             self.emit_history_crawl_stopped(room_id).await;
             return;
@@ -2272,15 +2270,6 @@ impl SearchActor {
             self.stop_all_history_crawls().await;
             return;
         }
-        // `set_crawler_settings` is also called by held notifications, query
-        // content policies, and attachment content policies, any of which may
-        // have switched the crawler from paused to active before this
-        // notification arrived. Re-arm the wait whenever it is still pending
-        // without a timer, not only when this notification itself unpaused.
-        if !self.pending_live_completion.is_empty() && self.live_completion_timer.is_none() {
-            self.resume_pending_live_completions().await;
-        }
-
         for room_id in room_ids {
             if self.disabled_indexing_rooms.contains(&room_id) {
                 continue;
@@ -2306,6 +2295,16 @@ impl SearchActor {
                 ),
             };
             self.enqueue_history_crawl(checkpoint, 0, cause).await;
+        }
+        // `set_crawler_settings` is also called by held notifications, query
+        // content policies, and attachment content policies, any of which may
+        // have switched the crawler from paused to active before this
+        // notification arrived. Re-arm the wait whenever it is still pending
+        // without a timer, not only when this notification itself unpaused.
+        // Run after catch-up enqueues so a superseded room never publishes a
+        // stale Complete just before Started.
+        if !self.pending_live_completion.is_empty() && self.live_completion_timer.is_none() {
+            self.resume_pending_live_completions().await;
         }
         self.start_next_history_crawl_page();
     }
