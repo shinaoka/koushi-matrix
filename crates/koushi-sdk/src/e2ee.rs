@@ -1805,20 +1805,36 @@ pub async fn bootstrap_cross_signing(
 /// state alone, so without this it would skip creation and leave the gate on
 /// SetupRequired. `enable_backup()` also writes the account-data marker that
 /// marks backups as enabled; `backups().create()` alone does not.
+///
+/// When the server instead has a backup that the local key does not fit, this
+/// refuses with [`E2eeTrustError::SecureBackupAlreadyExists`] rather than
+/// continuing with the stale local key (#2866).
 async fn recreate_server_backup_if_missing(
     encryption: &matrix_sdk::encryption::Encryption,
 ) -> Result<(), E2eeTrustError> {
     let backups = encryption.backups();
-    if !backups.are_enabled().await || backups.fetch_exists_on_server().await? {
+    if !backups.are_enabled().await {
         return Ok(());
     }
-    match encryption.recovery().enable_backup().await {
-        Ok(()) => Ok(()),
-        // Another client created a backup between the probe and the call.
-        // `enable()` handles that server state, so keep going with it rather
-        // than turning the race into an error.
-        Err(matrix_sdk::encryption::recovery::RecoveryError::BackupExistsOnServer) => Ok(()),
-        Err(error) => Err(error.into()),
+    match backups.inspect_server_trust().await? {
+        matrix_sdk::encryption::backups::ServerBackupTrust::Absent => {
+            match encryption.recovery().enable_backup().await {
+                Ok(()) => Ok(()),
+                // Another client created a backup between the probe and the
+                // call. The local key does not fit it, so refuse rather than
+                // continuing with the stale key.
+                Err(matrix_sdk::encryption::recovery::RecoveryError::BackupExistsOnServer) => {
+                    Err(E2eeTrustError::SecureBackupAlreadyExists)
+                }
+                Err(error) => Err(error.into()),
+            }
+        }
+        matrix_sdk::encryption::backups::ServerBackupTrust::Trusted
+        | matrix_sdk::encryption::backups::ServerBackupTrust::Untrusted => Ok(()),
+        matrix_sdk::encryption::backups::ServerBackupTrust::Mismatch
+        | matrix_sdk::encryption::backups::ServerBackupTrust::MissingLocalKey => {
+            Err(E2eeTrustError::SecureBackupAlreadyExists)
+        }
     }
 }
 

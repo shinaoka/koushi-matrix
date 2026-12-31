@@ -246,6 +246,9 @@ struct BackupVersionState {
     body: Option<serde_json::Value>,
     version: u64,
     uploads: Vec<(String, serde_json::Value)>,
+    /// A foreign backup installed on the next version read, after that read
+    /// itself reports no backup (see `arm_foreign_backup_race`).
+    race_backup: Option<serde_json::Value>,
 }
 
 /// Minimal server-side key-backup store: echoes back the signed `auth_data`
@@ -258,6 +261,29 @@ impl BackupVersionStore {
     /// Simulates an out-of-band deletion of the server's active backup version.
     fn delete(&self) {
         self.0.lock().expect("backup version store lock").body = None;
+    }
+
+    /// Simulates another client creating a new backup version with a different
+    /// key over the current server backup.
+    fn create_foreign_backup(&self) {
+        let mut state = self.0.lock().expect("backup version store lock");
+        let mut body = state.body.clone().expect("an existing backup body");
+        body["auth_data"]["public_key"] =
+            serde_json::json!(vodozemac::Curve25519PublicKey::from_bytes([9u8; 32]).to_base64());
+        state.version += 1;
+        state.body = Some(body);
+    }
+
+    /// Simulates another client creating a backup between this client's probe
+    /// and its `enable_backup()` call: the server starts without a backup, the
+    /// next version read reports absent, and the one after that reports a
+    /// foreign backup.
+    fn arm_foreign_backup_race(&self) {
+        let mut state = self.0.lock().expect("backup version store lock");
+        let mut body = state.body.take().expect("an existing backup body");
+        body["auth_data"]["public_key"] =
+            serde_json::json!(vodozemac::Curve25519PublicKey::from_bytes([9u8; 32]).to_base64());
+        state.race_backup = Some(body);
     }
 
     fn is_present(&self) -> bool {
@@ -311,6 +337,14 @@ impl Respond for BackupVersionStore {
             state.body = Some(body);
             return ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!({ "version": state.version.to_string() }));
+        }
+        if let Some(foreign) = state.race_backup.take() {
+            state.version += 1;
+            state.body = Some(foreign);
+            return ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                "errcode": "M_NOT_FOUND",
+                "error": "No current backup version"
+            }));
         }
         match state.body.as_ref() {
             Some(body) => ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -821,5 +855,115 @@ async fn enable_key_backup_with_passphrase_recreates_after_external_disable() {
     assert_eq!(
         inspection.recommended_gate_state(),
         koushi_state::SecureBackupGateState::Ready
+    );
+}
+
+/// #2866: another client creates a backup between this client's probe and
+/// `enable_backup()`. The local key does not fit that backup, so creating a
+/// recovery key must refuse instead of continuing with the stale key.
+#[tokio::test]
+async fn bootstrap_refuses_when_another_client_creates_a_backup_during_recreate() {
+    let (_store_dir, store_config) = persistent_store_config();
+    let (server, session, store) = session_with_persistent_account_data_store(&store_config).await;
+    let backup_versions = BackupVersionStore::default();
+    mount_backup_version_store(&server, &backup_versions).await;
+    server.mock_upload_keys().ok().mount().await;
+    server.mock_upload_cross_signing_keys().ok().mount().await;
+    server
+        .mock_upload_cross_signing_signatures()
+        .ok()
+        .mount()
+        .await;
+    session
+        .client()
+        .encryption()
+        .bootstrap_cross_signing(None)
+        .await
+        .expect("cross-signing bootstrap");
+    session
+        .setup_secure_backup(None)
+        .await
+        .expect("initial setup creates backup and recovery key");
+    session
+        .confirm_recovery_key_delivered()
+        .await
+        .expect("confirm saved recovery key");
+    assert_eq!(backup_versions.version(), "1");
+
+    backup_versions.arm_foreign_backup_race();
+    let session = restart_session(session, &store_config).await;
+    let default_key_before = store.get("m.secret_storage.default_key");
+
+    let error = super::bootstrap_secure_backup(&session, None)
+        .await
+        .expect_err("a backup the local key does not fit must not be overwritten");
+    assert_eq!(error, super::E2eeTrustError::SecureBackupAlreadyExists);
+
+    assert!(backup_versions.is_present());
+    assert_eq!(
+        backup_versions.version(),
+        "2",
+        "the other client's backup must not be replaced"
+    );
+    assert_eq!(
+        store.get("m.secret_storage.default_key"),
+        default_key_before,
+        "secret storage must not be rotated after refusing"
+    );
+}
+
+/// #2866: `enable_key_backup(Some(passphrase))` with a stale local key and a
+/// different backup on the server must refuse instead of switching secret
+/// storage and default key with the stale key.
+#[tokio::test]
+async fn enable_key_backup_with_passphrase_refuses_a_different_server_backup() {
+    let (_store_dir, store_config) = persistent_store_config();
+    let (server, session, store) = session_with_persistent_account_data_store(&store_config).await;
+    let backup_versions = BackupVersionStore::default();
+    mount_backup_version_store(&server, &backup_versions).await;
+    server.mock_upload_keys().ok().mount().await;
+    server.mock_upload_cross_signing_keys().ok().mount().await;
+    server
+        .mock_upload_cross_signing_signatures()
+        .ok()
+        .mount()
+        .await;
+    session
+        .client()
+        .encryption()
+        .bootstrap_cross_signing(None)
+        .await
+        .expect("cross-signing bootstrap");
+    session
+        .setup_secure_backup(None)
+        .await
+        .expect("initial setup creates backup and recovery key");
+    session
+        .confirm_recovery_key_delivered()
+        .await
+        .expect("confirm saved recovery key");
+    assert_eq!(backup_versions.version(), "1");
+
+    backup_versions.create_foreign_backup();
+    assert_eq!(backup_versions.version(), "2");
+    let default_key_before = store.get("m.secret_storage.default_key");
+
+    let error = super::enable_key_backup(
+        &session,
+        Some(&koushi_state::AuthSecret::new("synthetic-passphrase")),
+    )
+    .await
+    .expect_err("a backup the local key does not fit must not be overwritten");
+    assert_eq!(error, super::E2eeTrustError::SecureBackupAlreadyExists);
+
+    assert_eq!(
+        backup_versions.version(),
+        "2",
+        "the other client's backup must not be replaced"
+    );
+    assert_eq!(
+        store.get("m.secret_storage.default_key"),
+        default_key_before,
+        "secret storage must not be rotated after refusing"
     );
 }
