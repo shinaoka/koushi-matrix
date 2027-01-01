@@ -29,9 +29,9 @@ use koushi_gpui_bridge::{
     },
     state::{
         AppState, DisplayDensity, EventNavigationSource, RoomListItem, RoomListReadiness,
-        RoomListSort, SIDEBAR_HOME_SCOPE_KEY, SettingsPatch, SidebarModel, SidebarSectionBound,
-        SidebarSectionKind, SidebarSectionPatch, SpaceChildMembership, SyncState,
-        compose_sidebar_for_state,
+        RoomListSort, SIDEBAR_HOME_SCOPE_KEY, SYNC_REASON_STALLED, SettingsPatch, SidebarModel,
+        SidebarSectionBound, SidebarSectionKind, SidebarSectionPatch, SpaceChildMembership,
+        SyncState, compose_sidebar_for_state,
     },
 };
 
@@ -74,6 +74,7 @@ pub(crate) fn sync_text(plain: &str, with_reason: &str, reason: &str) -> SharedS
     let id = match reason {
         "network_offline" => "sync.reasonNetworkOffline",
         "network_error" => "sync.reasonNetworkError",
+        SYNC_REASON_STALLED => "sync.reasonStalled",
         "sync_failed_http" => "sync.reasonHttp",
         "sync_failed_auth" => "sync.reasonAuth",
         "sync_failed_store" => "sync.reasonStore",
@@ -1244,19 +1245,18 @@ impl Sidebar {
     }
 
     fn status_line(&self, state: &AppState, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let (text, retry) = match &state.sync {
+        let text = match &state.sync {
             SyncState::Running => return None,
-            SyncState::Starting => (t("sync.starting"), false),
-            SyncState::Reconnecting { reason } => (
-                sync_text("sync.reconnecting", "sync.reconnectingWithReason", reason),
-                false,
-            ),
-            SyncState::Failed { reason } => (
-                sync_text("sync.failed", "sync.failedWithReason", reason),
-                reason != "sync_failed_auth",
-            ),
-            SyncState::Stopped => (t("sync.stopped"), true),
+            SyncState::Starting => t("sync.starting"),
+            SyncState::Reconnecting { reason } => {
+                sync_text("sync.reconnecting", "sync.reconnectingWithReason", reason)
+            }
+            SyncState::Failed { reason } => {
+                sync_text("sync.failed", "sync.failedWithReason", reason)
+            }
+            SyncState::Stopped => t("sync.stopped"),
         };
+        let retry = state.sync.offers_retry() || matches!(state.sync, SyncState::Stopped);
         Some(
             h_flex()
                 .id("sync-status")
@@ -1272,7 +1272,14 @@ impl Sidebar {
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .when(!retry, |this| this.child(Spinner::new().small()))
-                .child(div().flex_1().min_w_0().truncate().child(text))
+                // Beside the button the reason needs more than one line (#2894).
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(!retry, |text| text.truncate())
+                        .child(text),
+                )
                 .when(retry, |this| {
                     this.child(
                         Button::new("sync-retry")
@@ -1665,6 +1672,7 @@ mod sync_text_tests {
     fn a_named_reason_is_shown_and_any_other_text_is_left_out() {
         for (reason, id) in [
             ("network_offline", "sync.reasonNetworkOffline"),
+            (SYNC_REASON_STALLED, "sync.reasonStalled"),
             ("sync_failed_auth", "sync.reasonAuth"),
             ("sync_failed_store", "sync.reasonStore"),
         ] {
