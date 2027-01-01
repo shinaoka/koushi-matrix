@@ -1509,15 +1509,20 @@ fn single_account_1066_macos_three_long_tabs_and_resize_boundaries(cx: &mut Test
         );
     });
 
-    // 3. Just-overflowing (1090px) -> just-fitting (1091px) -> wider -> back to just-overflowing.
+    let controls_w = cx.update(|window, _| rendered_window_controls_width(window));
+    let just_overflow = 1090. + controls_w;
+    let just_fit = 1091. + controls_w;
+    let wide = 1280. + controls_w;
+
+    // 3. Just-overflowing -> just-fitting -> wider -> back to just-overflowing.
     for (width, expect_two_rows) in [
-        (1090., true),
-        (1091., false),
-        (1280., false),
-        (1091., false),
-        (1090., true),
+        (just_overflow, true),
+        (just_fit, false),
+        (wide, false),
+        (just_fit, false),
+        (just_overflow, true),
         (1066., true),
-        (1280., false),
+        (wide, false),
     ] {
         cx.simulate_resize(size(px(width), px(520.)));
         draw(&mut cx);
@@ -1544,6 +1549,18 @@ fn single_account_1066_macos_three_long_tabs_and_resize_boundaries(cx: &mut Test
     }
 }
 
+fn rendered_window_controls_width(window: &Window) -> f32 {
+    let start = window
+        .try_find("window-controls-start")
+        .map(|s| f32::from(s.bounds().size.width))
+        .unwrap_or(0.);
+    let end = window
+        .try_find("window-controls")
+        .map(|s| f32::from(s.bounds().size.width))
+        .unwrap_or(0.);
+    start + end
+}
+
 #[gpui::test]
 fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_hidden(
     cx: &mut TestAppContext,
@@ -1557,16 +1574,45 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
 
     assert_all_title_bar_controls_fit(&mut cx, 800., MACOS_LEADING_INSET, "overflow-800-en");
 
-    // 7 visible accounts at 800px macOS (available = 690px):
-    // row 1 fits 1 tab (190px), row 2 with More menu (168px) fits 2 tabs -> 3 visible, 4 overflow.
+    let controls_w = cx.update(|window, _| rendered_window_controls_width(window));
+    // 7 visible accounts at 800px with macOS leading inset (row2_available = 690px):
+    // without native window controls (macOS/Linux SSD): row 1 fits 1 tab (190px), row 2 fits 2 + More (4 overflow);
+    // with Windows native controls (102px on row 1): compact 160px tabs fit 1 on row 1 and 3 + More on row 2 (3 overflow).
+    let (expected_visible, expected_overflow): (&[&str], &[&str]) = if controls_w > 0. {
+        (
+            &["tab-1", "tab-2", "tab-4", "tab-5"],
+            &["tab-6", "tab-7", "tab-8"],
+        )
+    } else {
+        (
+            &["tab-1", "tab-2", "tab-4"],
+            &["tab-5", "tab-6", "tab-7", "tab-8"],
+        )
+    };
+    let last_visible = *expected_visible.last().unwrap();
+    let overflow_count = expected_overflow.len().to_string();
+    let more_en = format!("More accounts ({overflow_count})");
+    let tab7_menu_idx = expected_overflow
+        .iter()
+        .position(|id| *id == "tab-7")
+        .unwrap();
+
     cx.update(|window, _| {
         assert!(window.try_find("account-tab-tab-3").is_none());
-        assert!(window.try_find("account-tab-tab-1").is_some());
-        assert!(window.try_find("account-tab-tab-2").is_some());
-        assert!(window.try_find("account-tab-tab-4").is_some());
-        assert!(window.try_find("account-tab-tab-5").is_none());
+        for id in expected_visible {
+            assert!(
+                window.try_find(format!("account-tab-{id}")).is_some(),
+                "expected {id} visible as a complete tab"
+            );
+        }
+        for id in expected_overflow {
+            assert!(
+                window.try_find(format!("account-tab-{id}")).is_none(),
+                "expected {id} in overflow menu"
+            );
+        }
         let more = window.find("more-accounts");
-        assert_eq!(more.label(), Some("More accounts (4)"));
+        assert_eq!(more.label(), Some(more_en.as_str()));
     });
 
     // Verify row 2 uses the width below search and tools (extends into the x-range of title-search/tools).
@@ -1585,10 +1631,11 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
     cx.update(|window, _| {
         let menu = window.find("popup-menu");
         assert!(menu.visible());
+        assert_eq!(menu.label(), Some(more_en.as_str()));
         assert_within_range("popup-menu", menu.bounds(), 0., 800.);
         assert!(menu.bounds().bottom() <= px(520.5));
         assert!(window.try_find("more-account-item-tab-3").is_none());
-        for expected in ["tab-5", "tab-6", "tab-7", "tab-8"] {
+        for expected in expected_overflow {
             assert!(
                 window
                     .try_find(format!("more-account-item-{expected}"))
@@ -1600,8 +1647,8 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
         assert!(window.try_find("account-tab-invite-tab-7").is_some());
     });
 
-    // Click item index 2 (tab-7: Grace) from the overflow menu.
-    cx.update(|window, cx| window.within("popup-menu").click(2_usize, cx));
+    // Click tab-7 (Grace) from the overflow menu.
+    cx.update(|window, cx| window.within("popup-menu").click(tab7_menu_idx, cx));
     draw(&mut cx);
     assert_eq!(
         case.tab_actions.lock().unwrap().last(),
@@ -1610,27 +1657,36 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
         )))
     );
 
-    // Selecting tab-7 exchanges it with the last visible tab (tab-4), keeping row count & overflow count stable.
+    // Selecting tab-7 exchanges it with the last visible tab, keeping row count & overflow count stable.
     case.set_tabs(tabs.clone(), "tab-7", &mut cx);
     assert_all_title_bar_controls_fit(&mut cx, 800., MACOS_LEADING_INSET, "overflow-800-tab-7");
     cx.update(|window, _| {
         let tab7 = window.find("account-tab-tab-7");
         assert_eq!(tab7.selected(), Some(true));
-        assert!(window.try_find("account-tab-tab-4").is_none());
-        assert!(window.try_find("account-tab-tab-1").is_some());
-        assert!(window.try_find("account-tab-tab-2").is_some());
-        assert_eq!(
-            window.find("more-accounts").label(),
-            Some("More accounts (4)")
+        assert!(
+            window
+                .try_find(format!("account-tab-{last_visible}"))
+                .is_none()
         );
+        for id in &expected_visible[..expected_visible.len() - 1] {
+            assert!(
+                window.try_find(format!("account-tab-{id}")).is_some(),
+                "expected {id} to remain visible after overflow selection"
+            );
+        }
+        assert_eq!(window.find("more-accounts").label(), Some(more_en.as_str()));
     });
 
-    // Keyboard selection: Tab to more-accounts, press Enter, Down, Enter -> selects first overflow item (tab-4,
-    // proving underlying order is preserved: tab-4 comes before tab-5, tab-6, tab-8).
+    // Keyboard selection: Tab to more-accounts, press Enter, Down, Enter -> selects first overflow item
+    // (`last_visible`, proving underlying order is preserved).
     focus_and_press(&mut cx, "more-accounts", "enter");
     cx.update(|window, _| {
         assert!(window.find("popup-menu").visible());
-        assert!(window.try_find("more-account-item-tab-4").is_some());
+        assert!(
+            window
+                .try_find(format!("more-account-item-{last_visible}"))
+                .is_some()
+        );
         assert!(window.try_find("more-account-item-tab-7").is_none());
     });
     cx.update(|window, cx| window.press("down", cx));
@@ -1640,7 +1696,7 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
     assert_eq!(
         case.tab_actions.lock().unwrap().last(),
         Some(&TestTabAction::Select(AccountTabId::from_string(
-            "tab-4".into()
+            last_visible.into()
         )))
     );
 
@@ -1649,7 +1705,7 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
     cx.update(|window, _| {
         assert_eq!(
             window.find("more-accounts").label(),
-            Some(i18n::tf("accountTabs.moreAccounts", &[("count", "4")]).as_ref())
+            Some(i18n::tf("accountTabs.moreAccounts", &[("count", &overflow_count)]).as_ref())
         );
     });
 
