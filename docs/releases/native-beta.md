@@ -64,7 +64,8 @@ server key backup deleted from outside Koushi when creating a recovery key;
 local key when another device has made a new server backup) have not yet been
 checked in a real window on the Mac; they will be checked after this release.
 Newly received messages can take up to about 15 minutes, and up to a day in
-low-priority rooms, before search finds them
+low-priority rooms, before search finds them; a room that already shows
+"Complete" in Search history can keep showing it while newer messages wait
 ([#2844](https://github.com/shinaoka/koushi-matrix/issues/2844)).
 
 Tell us what you miss, compared with the stable release, in the
@@ -74,7 +75,7 @@ Tell us what you miss, compared with the stable release, in the
 
 - Editing your own image, video, audio or file message that has no caption now opens the edit box with an empty caption, so you can add one ([#2856](https://github.com/shinaoka/koushi-matrix/pull/2856)).
 - Koushi uses less CPU and memory in the background: typing, other people's receipt and account-data updates no longer reload an unloaded room, dropped room trackers release their updates, the MCP event feed reads only changed rooms, pending key-backup and secret-request lookups use an index instead of scanning the crypto store, and macOS notification dismissal is checked by one shared watcher across accounts ([#2827](https://github.com/shinaoka/koushi-matrix/pull/2827), [#2846](https://github.com/shinaoka/koushi-matrix/pull/2846), [#2864](https://github.com/shinaoka/koushi-matrix/pull/2864), [#2826](https://github.com/shinaoka/koushi-matrix/pull/2826), [#2858](https://github.com/shinaoka/koushi-matrix/pull/2858)).
-- Search history now waits for deferred live messages to be indexed before showing "Complete", so the status is accurate ([#2861](https://github.com/shinaoka/koushi-matrix/pull/2861)).
+- When a history crawl finishes while live messages still wait to be indexed, Search history now shows that it is waiting instead of "Complete" ([#2861](https://github.com/shinaoka/koushi-matrix/pull/2861)).
 - Creating a recovery key now recreates a server key backup that was deleted from outside Koushi ([#2860](https://github.com/shinaoka/koushi-matrix/pull/2860)), and Koushi refuses to continue with a stale local key when another device has made a new server backup ([#2868](https://github.com/shinaoka/koushi-matrix/pull/2868)). These key-backup changes have not yet been checked in a real window on the Mac. The pending key-backup and secret-request lookup change ([#2826](https://github.com/shinaoka/koushi-matrix/pull/2826)) has not been checked in the running app.
 - In messages that also contain marked Matrix formulas, unmarked single-dollar TeX that starts with a braced command, such as `$\frac{1}{2}$`, is now drawn as a formula too; other `$...$` text stays as it is. Marked formulas that contain non-breaking spaces now render as well ([#2875](https://github.com/shinaoka/koushi-matrix/pull/2875)).
 - Attachment captions now come from the live composer draft, so a caption typed before choosing a file is kept when a single file is attached with nothing staged yet ([#2883](https://github.com/shinaoka/koushi-matrix/pull/2883)).
