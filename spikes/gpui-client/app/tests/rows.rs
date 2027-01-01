@@ -641,6 +641,21 @@ fn height(
     f32::from(bounds(vcx, "row").size.height)
 }
 
+/// #2891: a fresh profile's first timeline frame uses the default Compact
+/// density, not the old Default density.
+#[gpui_kit::test]
+fn a_fresh_profile_opens_the_timeline_in_compact_density(cx: &mut TestAppContext) {
+    let item = message(1, serde_json::json!({}));
+    let compact = height(cx, "default-compact", true, item.clone(), false);
+    let default = height(cx, "default-default", false, item.clone(), false);
+    let fresh = {
+        let (_room, vcx) = open_as(cx, "default-fresh", AppState::default(), vec![item]);
+        f32::from(bounds(vcx, "row").size.height)
+    };
+    assert_eq!(fresh, compact);
+    assert!(fresh < default);
+}
+
 #[gpui_kit::test]
 fn a_message_keeps_its_height_when_it_is_sent_read_or_reacted_to(cx: &mut TestAppContext) {
     let own = |id: TimelineItemId, state: &str| {

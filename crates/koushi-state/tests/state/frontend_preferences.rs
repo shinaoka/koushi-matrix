@@ -59,7 +59,7 @@ fn low_priority() -> RoomTags {
 #[test]
 fn frontend_preference_defaults_and_legacy_json_backfill_match_existing_behavior() {
     let defaults = SettingsValues::default();
-    assert_eq!(defaults.appearance.density, DisplayDensity::Comfortable);
+    assert_eq!(defaults.appearance.density, DisplayDensity::Compact);
     assert_eq!(defaults.sidebar.category, SidebarCategory::Rooms);
     assert_eq!(
         defaults.sidebar.collapsed,
@@ -74,9 +74,49 @@ fn frontend_preference_defaults_and_legacy_json_backfill_match_existing_behavior
         "keyboard": { "composer_send_shortcut": "enter" }
     }))
     .expect("legacy settings should backfill new preferences");
-    assert_eq!(legacy.appearance.density, DisplayDensity::Comfortable);
+    assert_eq!(legacy.appearance.density, DisplayDensity::Compact);
     assert_eq!(legacy.sidebar.category, SidebarCategory::Rooms);
     assert!(legacy.composer.recent_emojis.is_empty());
+}
+
+/// #2891: all three densities keep their serialized names and explicit saved
+/// values, including `comfortable` and the distinct `default` option.
+#[test]
+fn display_density_round_trips_all_explicit_values_and_preserves_them_in_settings() {
+    for (density, stored) in [
+        (DisplayDensity::Compact, "compact"),
+        (DisplayDensity::Comfortable, "comfortable"),
+        (DisplayDensity::Default, "default"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(density).expect("density serializes"),
+            serde_json::json!(stored)
+        );
+        assert_eq!(
+            serde_json::from_value::<DisplayDensity>(serde_json::json!(stored))
+                .expect("density deserializes"),
+            density
+        );
+        let settings: SettingsValues = serde_json::from_value(serde_json::json!({
+            "locale": { "language_tag": null, "text_direction": "auto" },
+            "appearance": { "theme": "system", "density": stored },
+            "typography": { "font": "system", "emoji": "system" },
+            "keyboard": { "composer_send_shortcut": "enter" }
+        }))
+        .expect("explicit density loads");
+        assert_eq!(settings.appearance.density, density);
+        let saved = serde_json::to_value(&settings).expect("settings serialize");
+        assert_eq!(saved["appearance"]["density"], serde_json::json!(stored));
+    }
+
+    let missing: SettingsValues = serde_json::from_value(serde_json::json!({
+        "locale": { "language_tag": null, "text_direction": "auto" },
+        "appearance": { "theme": "dark" },
+        "typography": { "font": "system", "emoji": "system" },
+        "keyboard": { "composer_send_shortcut": "enter" }
+    }))
+    .expect("missing density loads as the default");
+    assert_eq!(missing.appearance.density, DisplayDensity::Compact);
 }
 
 #[test]
@@ -309,12 +349,12 @@ fn appearance_patch_accepts_density_without_replacing_theme() {
     values.apply_patch(SettingsPatch {
         appearance: Some(AppearanceSettings {
             theme: theme.clone(),
-            density: DisplayDensity::Compact,
+            density: DisplayDensity::Comfortable,
         }),
         ..SettingsPatch::default()
     });
     assert_eq!(values.appearance.theme, theme);
-    assert_eq!(values.appearance.density, DisplayDensity::Compact);
+    assert_eq!(values.appearance.density, DisplayDensity::Comfortable);
 }
 
 /// Issue #960: `raw_name` is additive. A snapshot written before the field

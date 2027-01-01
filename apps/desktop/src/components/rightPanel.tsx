@@ -132,7 +132,7 @@ export function ContextualRightPanel({
   accountSettingsCategory = "account",
   sendingAccount = null,
   onSettingsScopeChange = () => undefined,
-  displayDensity = "comfortable",
+  displayDensity = "compact",
   composerReadOnly,
   isRecoveryBusy,
   mode,

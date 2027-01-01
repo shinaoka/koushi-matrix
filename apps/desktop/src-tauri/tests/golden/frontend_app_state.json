@@ -1434,7 +1434,7 @@
             "accounts": {}
           },
           "appearance": {
-            "density": "comfortable",
+            "density": "compact",
             "theme": "system"
           },
           "composer": {

@@ -62,7 +62,7 @@ async fn legacy_settings_import_persists_once_and_ignores_replay() {
             request_id,
             patch: SettingsPatch {
                 appearance: Some(AppearanceSettings {
-                    density: DisplayDensity::Compact,
+                    density: DisplayDensity::Comfortable,
                     ..AppearanceSettings::default()
                 }),
                 ..SettingsPatch::default()
@@ -73,7 +73,7 @@ async fn legacy_settings_import_persists_once_and_ignores_replay() {
 
     assert_eq!(
         connection.snapshot().settings.values.appearance.density,
-        DisplayDensity::Compact
+        DisplayDensity::Comfortable
     );
     assert!(
         connection
@@ -89,7 +89,7 @@ async fn legacy_settings_import_persists_once_and_ignores_replay() {
             request_id: replay_id,
             patch: SettingsPatch {
                 appearance: Some(AppearanceSettings {
-                    density: DisplayDensity::Comfortable,
+                    density: DisplayDensity::Default,
                     ..AppearanceSettings::default()
                 }),
                 ..SettingsPatch::default()
@@ -101,7 +101,7 @@ async fn legacy_settings_import_persists_once_and_ignores_replay() {
     let persisted = SettingsStore::new(data_dir.path())
         .load()
         .expect("load imported settings");
-    assert_eq!(persisted.appearance.density, DisplayDensity::Compact);
+    assert_eq!(persisted.appearance.density, DisplayDensity::Comfortable);
     assert!(persisted.legacy_frontend_preferences_imported);
 }
 
@@ -170,7 +170,7 @@ async fn failed_account_settings_load_does_not_commit_legacy_import_marker() {
             request_id: connection.next_request_id(),
             patch: SettingsPatch {
                 appearance: Some(AppearanceSettings {
-                    density: DisplayDensity::Compact,
+                    density: DisplayDensity::Comfortable,
                     ..AppearanceSettings::default()
                 }),
                 notifications: Some(NotificationSettings::default()),
@@ -184,7 +184,7 @@ async fn failed_account_settings_load_does_not_commit_legacy_import_marker() {
         .load()
         .expect("load shared settings");
     assert!(!persisted.legacy_frontend_preferences_imported);
-    assert_eq!(persisted.appearance.density, DisplayDensity::Comfortable);
+    assert_eq!(persisted.appearance.density, DisplayDensity::Compact);
     assert_eq!(
         std::fs::read(&account_settings_file).expect("account settings remain untouched"),
         b"corrupt account settings"

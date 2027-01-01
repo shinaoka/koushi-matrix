@@ -17,7 +17,7 @@ use koushi_gpui_bridge::{
     accounts::{Accounts, Credentials},
     protocol::{AppCommand, CoreCommand, RequestId, RuntimeConnectionId},
     state::{
-        AppState, AuthSecret, SecureBackupFailureDetail, SecureBackupFailureStage,
+        AppState, AuthSecret, DisplayDensity, SecureBackupFailureDetail, SecureBackupFailureStage,
         SecureBackupFailureTransport, SecureBackupGateFailureKind, SecureBackupGateState,
         SessionAuthenticationMethod, SessionInfo, SessionState,
     },
@@ -397,6 +397,159 @@ fn settle(cx: &mut VisualTestContext) {
             window.draw(cx).clear(cx);
         });
     }
+}
+
+fn density_selected(cx: &mut VisualTestContext) -> [Option<bool>; 3] {
+    cx.update(|window, _| {
+        [
+            window.find("density-0").selected(),
+            window.find("density-1").selected(),
+            window.find("density-2").selected(),
+        ]
+    })
+}
+
+fn wait_for_density(cx: &mut VisualTestContext, store: &Entity<Store>, expected: DisplayDensity) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let got = cx.read(|cx| store.read(cx).state().settings.values.appearance.density);
+        if got == expected {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "density stayed {got:?}, expected {expected:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn open_density_dialog<'a>(
+    cx: &'a mut TestAppContext,
+    dir: &std::path::Path,
+) -> (Entity<Store>, &'a mut VisualTestContext) {
+    let (bridge, rx) = Bridge::start(dir.to_path_buf()).unwrap();
+    let store = cx.new(|cx| Store::new(bridge, rx, cx));
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|_| Empty);
+        Root::new(view, window, cx)
+    });
+    let shared = store.clone();
+    vcx.update(|window, cx| SettingsDialog::open_page(shared, Page::Appearance, window, cx));
+    settle(vcx);
+    (store, vcx)
+}
+
+/// #2891: a fresh profile starts Compact, every explicit choice selects and
+/// survives a restart, and a saved profile without a density loads Compact.
+#[gpui::test]
+fn compact_is_selected_on_first_launch_and_choice_survives_restart(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let dir = std::env::temp_dir().join(format!("koushi-gpui-density-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    {
+        let (store, vcx) = open_density_dialog(cx, &dir);
+        assert_eq!(
+            density_selected(vcx),
+            [Some(true), Some(false), Some(false)],
+            "a fresh profile opens with Compact selected"
+        );
+        for (id, density, expected) in [
+            (
+                "density-1",
+                DisplayDensity::Default,
+                [Some(false), Some(true), Some(false)],
+            ),
+            (
+                "density-2",
+                DisplayDensity::Comfortable,
+                [Some(false), Some(false), Some(true)],
+            ),
+            (
+                "density-0",
+                DisplayDensity::Compact,
+                [Some(true), Some(false), Some(false)],
+            ),
+            (
+                "density-1",
+                DisplayDensity::Default,
+                [Some(false), Some(true), Some(false)],
+            ),
+        ] {
+            vcx.update(|window, cx| window.click(id, cx));
+            wait_for_density(vcx, &store, density);
+            settle(vcx);
+            assert_eq!(density_selected(vcx), expected, "{id}");
+        }
+        vcx.update(|_, cx| store.update(cx, |store, _| store.shutdown()));
+        vcx.update(|window, _| window.remove_window());
+    }
+
+    {
+        let (store, vcx) = open_density_dialog(cx, &dir);
+        assert_eq!(
+            vcx.read(|cx| store.read(cx).state().settings.values.appearance.density),
+            DisplayDensity::Default
+        );
+        assert_eq!(
+            density_selected(vcx),
+            [Some(false), Some(true), Some(false)],
+            "a restart restores the chosen Default density"
+        );
+        vcx.update(|window, cx| window.click("density-2", cx));
+        wait_for_density(vcx, &store, DisplayDensity::Comfortable);
+        settle(vcx);
+        assert_eq!(
+            density_selected(vcx),
+            [Some(false), Some(false), Some(true)],
+            "choosing Comfortable after restart selects it"
+        );
+        vcx.update(|_, cx| store.update(cx, |store, _| store.shutdown()));
+        vcx.update(|window, _| window.remove_window());
+    }
+
+    {
+        let (store, vcx) = open_density_dialog(cx, &dir);
+        assert_eq!(
+            vcx.read(|cx| store.read(cx).state().settings.values.appearance.density),
+            DisplayDensity::Comfortable
+        );
+        assert_eq!(
+            density_selected(vcx),
+            [Some(false), Some(false), Some(true)],
+            "a restart restores the chosen Comfortable density"
+        );
+    }
+}
+
+#[gpui::test]
+fn saved_profile_without_density_loads_compact(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let dir = std::env::temp_dir().join(format!(
+        "koushi-gpui-density-missing-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("settings")).unwrap();
+    std::fs::write(
+        dir.join("settings/settings.json"),
+        r#"{"schema_version": 6, "appearance": {"theme": "dark"}}"#,
+    )
+    .unwrap();
+
+    let (_store, vcx) = open_density_dialog(cx, &dir);
+    assert_eq!(
+        density_selected(vcx),
+        [Some(true), Some(false), Some(false)],
+        "a saved profile without a density selects Compact"
+    );
 }
 
 #[gpui::test]

@@ -675,11 +675,13 @@ impl Default for AppearanceSettings {
     }
 }
 
+/// #2891: a fresh profile starts Compact. Explicit saved values, including
+/// `comfortable` and the distinct `default` option, are preserved verbatim.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DisplayDensity {
-    Compact,
     #[default]
+    Compact,
     Comfortable,
     Default,
 }

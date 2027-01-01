@@ -91,6 +91,48 @@ fn every_row_fills_the_column(cx: &mut TestAppContext) {
     assert_eq!(kinds, 3);
 }
 
+/// #2891: the sidebar's first frame already follows the default Compact
+/// density rather than waiting for a settings update.
+#[gpui::test]
+fn a_fresh_profile_opens_the_sidebar_in_compact_density(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
+    let dir = std::env::temp_dir().join(format!(
+        "koushi-gpui-sidebar-density-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (bridge, rx) = Bridge::start(dir).unwrap();
+    drop(rx);
+    let mut state = AppState::default();
+    state.rooms = vec![room(0, "Short", false)].into();
+    let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    cx.run_until_parked();
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let sidebar = cx.new(|cx| Sidebar::new(store.clone(), window, cx));
+        let column = cx.new(|_| Column(sidebar));
+        Root::new(column, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let height = cx.update(|window, _| {
+        window
+            .find("room-rooms-!room0:example.invalid")
+            .bounds()
+            .size
+            .height
+    });
+    assert_eq!(
+        height,
+        px(32.),
+        "a fresh profile renders sidebar rows in Compact density on the first frame"
+    );
+}
+
 /// The control that folds a section back is beside its title, not below its
 /// last room; the row at the end is only for showing more.
 #[gpui::test]

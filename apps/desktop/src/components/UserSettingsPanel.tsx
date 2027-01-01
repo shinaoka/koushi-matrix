@@ -113,7 +113,7 @@ export function UserSettingsPanel({
   onOpenAccountSettings,
   currentSession,
   currentSessionStatus = { status: "idle" },
-  displayDensity = "comfortable",
+  displayDensity = "compact",
   settings,
   searchCrawlerState,
   profile,

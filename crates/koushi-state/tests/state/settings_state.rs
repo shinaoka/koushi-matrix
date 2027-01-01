@@ -1209,7 +1209,7 @@ fn sign_out_preserves_app_level_settings_for_the_next_save() {
             patch: SettingsPatch {
                 appearance: Some(AppearanceSettings {
                     theme: ThemePreference::Dark,
-                    density: koushi_state::DisplayDensity::Compact,
+                    density: koushi_state::DisplayDensity::Comfortable,
                 }),
                 ..SettingsPatch::default()
             },
@@ -1227,7 +1227,7 @@ fn sign_out_preserves_app_level_settings_for_the_next_save() {
     assert_eq!(persisted.appearance.theme, ThemePreference::Dark);
     assert_eq!(
         persisted.appearance.density,
-        koushi_state::DisplayDensity::Compact
+        koushi_state::DisplayDensity::Comfortable
     );
 }
 
