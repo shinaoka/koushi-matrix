@@ -1305,6 +1305,12 @@ impl KoushiApp {
         }
     }
 
+    /// Whether the title bar renders the full signed-in search, scope, and
+    /// settings controls (rather than only the Diagnostics button).
+    pub(crate) fn has_full_title_tools(&self, cx: &App) -> bool {
+        self.usable(cx)
+    }
+
     /// What the title bar offers for this account.
     pub(crate) fn title_tools(
         &mut self,
