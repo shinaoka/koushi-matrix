@@ -355,6 +355,7 @@ impl Sidebar {
         });
         let state = store.read(cx).state().clone();
         let model = compose_sidebar_for_state(&state);
+        let density = Density::of(state.settings.values.appearance.density);
         Self {
             store,
             collapsed_locally: HashSet::new(),
@@ -375,7 +376,7 @@ impl Sidebar {
                 model,
                 rows: Vec::new(),
                 keys: Vec::new(),
-                density: Density::of(DisplayDensity::Default),
+                density,
             }),
             search_subscription: None,
             activity_open: false,

@@ -2023,7 +2023,7 @@ function AccountContent({
     // only inputs, so the listeners are not re-registered on every render.
   }, [api, settleCommand]);
   const displayDensity: DisplayDensity =
-    snapshot?.state.domain.settings.values.appearance.density ?? "comfortable";
+    snapshot?.state.domain.settings.values.appearance.density ?? "compact";
   const viewportSyncReporter = useMemo(() => createViewportSyncReporter(api), []);
   useEffect(() => {
     runInBackground(viewportSyncReporter("density_commit", displayDensity));
