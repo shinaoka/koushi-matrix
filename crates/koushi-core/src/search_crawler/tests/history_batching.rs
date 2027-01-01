@@ -286,7 +286,7 @@ impl CrawlClock for SteppingFakeClock {
     }
 }
 
-pub(super) async fn setup_persisted_room(
+pub(crate) async fn setup_persisted_room(
     room_id: &matrix_sdk::ruma::RoomId,
     total_events: usize,
     payload_prefix: &str,
@@ -429,7 +429,7 @@ pub(super) async fn persisted_reads(
         .unwrap()
 }
 
-pub(super) async fn count_search_hits(
+pub(crate) async fn count_search_hits(
     session: &MatrixClientSession,
     room_id: &matrix_sdk::ruma::RoomId,
     query: &str,

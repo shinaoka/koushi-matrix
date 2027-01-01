@@ -1216,7 +1216,7 @@ async fn shutdown_drain_completes_within_bounded_time_when_channel_was_full() {
     );
 }
 
-mod history_batching;
+pub(crate) mod history_batching;
 mod history_counters;
 mod inactive_room_history;
 mod index_replay;

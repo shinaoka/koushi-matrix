@@ -1533,4 +1533,4 @@ fn thumbnail_source(info: &Value) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

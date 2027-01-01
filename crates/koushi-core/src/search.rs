@@ -54,6 +54,8 @@ mod crawl_retry;
 #[cfg(test)]
 mod crawl_scheduling;
 #[cfg(test)]
+mod gap_catch_up;
+#[cfg(test)]
 mod history_scale;
 #[cfg(test)]
 mod site_scenes;
