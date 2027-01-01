@@ -213,7 +213,7 @@ pub use room_projection::{
 
 pub use retention::{
     MatrixEventCacheDiagnostics, MatrixRetentionDiagnostics, MatrixSearchIndexDiagnostics,
-    MatrixSearchIndexingPolicyDiagnostics, retention_diagnostics,
+    MatrixSearchIndexingPolicyDiagnostics, retention_diagnostics, room_history_activity,
 };
 
 pub use search::{
@@ -227,8 +227,9 @@ pub use search::{
     live_search_batch_delay, live_search_pending_deadlines, merge_room_index,
     merge_room_index_for_origin, persisted_event_read_diagnostics, persisted_read_sample,
     persisted_room_event_page, persisted_room_event_page_validated, record_persisted_read_delta,
-    resolve_cached_message, search_message_candidates, search_message_candidates_blocking,
-    search_message_candidates_scoped, validate_persisted_room_cursor,
+    resolve_cached_message, resolve_persisted_gap, search_message_candidates,
+    search_message_candidates_blocking, search_message_candidates_scoped,
+    validate_persisted_room_cursor,
 };
 
 pub use sync::{

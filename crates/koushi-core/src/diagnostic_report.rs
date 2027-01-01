@@ -159,7 +159,126 @@ pub fn record_search_retention_summaries(
                     diagnostics.indexing_policy.skipped_live_events,
                 )),
         );
+        record_history_activity(*account_index, &diagnostics.history);
     }
+}
+
+/// Rooms reported per account, so one export cannot flood the record ring.
+const HISTORY_ROOM_ROWS_MAX: usize = 24;
+
+/// #2900: what the search catch-up and the visible timelines did to each room's
+/// history since the account started. Rooms the catch-up had to retry most come
+/// first; what is left out is counted.
+fn record_history_activity(
+    account_index: usize,
+    history: &crate::search::HistoryActivityDiagnostics,
+) {
+    let count = DiagnosticField::count;
+    let mut rooms = history.rooms.iter().collect::<Vec<_>>();
+    rooms.sort_by_key(|room| {
+        let crawler = room.crawler.unwrap_or_default();
+        std::cmp::Reverse((
+            crawler.retries().map(|(_, turns)| turns).sum::<u64>(),
+            crawler.turns,
+            room.room.attempts + room.threads.attempts,
+            room.room_alias,
+        ))
+    });
+    koushi_diagnostics::record(
+        DiagnosticEvent::new(DiagnosticLevel::Info, "core.history_catch_up", "summary")
+            .field(count("account_index", account_index as u64))
+            .field(count("rooms_total", rooms.len() as u64))
+            .field(count(
+                "rooms_reported",
+                rooms.len().min(HISTORY_ROOM_ROWS_MAX) as u64,
+            ))
+            .field(count("rooms_dropped", history.dropped_rooms)),
+    );
+    let row = |room: &crate::search::RoomHistoryDiagnostics, scope| {
+        DiagnosticEvent::new(DiagnosticLevel::Info, "core.history_catch_up", "room")
+            .field(count("account_index", account_index as u64))
+            .field(DiagnosticField::ordinal_alias(
+                "room_alias",
+                "room",
+                room.room_alias,
+            ))
+            .field(DiagnosticField::token("scope", scope))
+    };
+    for room in rooms.into_iter().take(HISTORY_ROOM_ROWS_MAX) {
+        if let Some(crawler) = &room.crawler {
+            let mut event = row(room, "search_crawler")
+                .field(DiagnosticField::token("gap_state", crawler.gap.token()))
+                .field(DiagnosticField::token("coverage", crawler.coverage.token()))
+                .field(DiagnosticField::token(
+                    "last_retry_reason",
+                    crawler.last_retry.map_or("none", |reason| reason.token()),
+                ))
+                .field(count("turns", crawler.turns))
+                .field(count("local_turns", crawler.local_turns))
+                .field(count("local_pages", crawler.local_pages))
+                .field(count("local_chunks", crawler.local_chunks))
+                .field(count("local_events", crawler.local_events))
+                .field(count("local_repeated_reads", crawler.local_repeated_reads))
+                .field(count("local_cursor_moves", crawler.local_cursor_moves))
+                .field(count(
+                    "local_undecryptable_events",
+                    crawler.undecryptable_events,
+                ))
+                .field(count("indexed_items", crawler.indexed_items))
+                .field(count("adjacent_gaps", crawler.adjacent_gaps))
+                .field(count("interrupted_requests", crawler.interrupted_requests));
+            for (reason, turns) in crawler.retries() {
+                event = event.field(count(reason.count_key(), turns));
+            }
+            koushi_diagnostics::record(pagination_fields(event, &crawler.server));
+        }
+        if room.room != Default::default() || room.sync_gaps > 0 {
+            let event = row(room, "room_timeline")
+                .field(count("sync_gaps", room.sync_gaps))
+                .field(count(
+                    "sync_gaps_without_events",
+                    room.sync_gaps_without_events,
+                ))
+                .field(count("sync_adjacent_gaps", room.sync_adjacent_gaps))
+                .field(count("adjacent_gaps", room.room.adjacent_gaps));
+            koushi_diagnostics::record(pagination_fields(event, &room.room));
+        }
+        if room.threads != Default::default() {
+            koushi_diagnostics::record(pagination_fields(
+                row(room, "thread_timeline"),
+                &room.threads,
+            ));
+        }
+    }
+}
+
+/// The counts every scope has. A request is one sent to the server; the chunks
+/// are those read from the store into memory. `gap_unknown` counts answers whose
+/// effect on a gap cannot be told.
+fn pagination_fields(
+    event: DiagnosticEvent,
+    counts: &matrix_sdk::event_cache::HistoryPaginationCounts,
+) -> DiagnosticEvent {
+    let count = DiagnosticField::count;
+    event
+        .field(count("paginations", counts.attempts))
+        .field(count("loaded_chunks", counts.stored_chunks))
+        .field(count("loaded_events", counts.stored_events))
+        .field(count("repeated_walks", counts.repeated_walks))
+        .field(count("server_requests", counts.server_requests))
+        .field(count("server_failures", counts.server_failures))
+        .field(count("server_events", counts.server_events))
+        .field(count("duplicate_events", counts.duplicate_events))
+        .field(count("new_events", counts.new_events))
+        .field(count("undecryptable_events", counts.undecryptable_events))
+        .field(count("server_token_moved", counts.token_moved))
+        .field(count("server_token_unmoved", counts.token_unmoved))
+        .field(count("server_token_ended", counts.token_ended))
+        .field(count("gap_unchanged", counts.gap_unchanged))
+        .field(count("gap_advanced", counts.gap_advanced))
+        .field(count("gap_closed", counts.gap_closed))
+        .field(count("gap_invalidated", counts.gap_invalidated))
+        .field(count("gap_unknown", counts.gap_unknown))
 }
 
 /// #1394: export the resident timeline set of every live account tab. Counts

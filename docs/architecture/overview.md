@@ -919,8 +919,8 @@ Each account remains an in-process actor system in `koushi-core`:
   canonical-text verification, attachment-metadata maintenance for the Files
   view, and Element-style background history crawling. A crawl reads the room's
   persisted event chunks (bounded page, stable cursor, no shared-cache
-  hydration) and falls back to SDK back-pagination only for history the local
-  store does not hold; those `/messages` requests
+  hydration) and asks the server only for history the local store does not
+  hold, at the stored gap where it is missing; those `/messages` requests
   are account-wide backpressured: `TimelineActor` pagination and
   `SearchActor` crawler pages share one gate per account, and user-visible
   timeline pagination has priority over background crawler work. One narrow
@@ -937,10 +937,15 @@ Each account remains an in-process actor system in `koushi-core`:
   hold a turn open. The durable crawl checkpoint advances only through
   committed batches, carrying the room's starting newest event id so an
   interrupted crawl resumes without re-indexing committed pages and still
-  catches up any events that arrived while closed. A gap in the persisted
-  history is repaired by back-pagination, at most one request per batch, and the
-  crawl then reads the repaired range from the store: it advances and certifies
-  only over what it read there, and keeps its durable cursor across the repair.
+  catches up any events that arrived while closed. At a gap in the persisted
+  history the crawl asks the server about that gap, at most one request per
+  batch. The SDK stores the answer in the gap's place without loading the
+  history above it, so an attempt costs the same however much is stored and a
+  retry walks nothing again (#2724). The crawl then reads the repaired range
+  from the store: it advances and certifies only over what it read there, and
+  keeps its durable cursor across the repair. An attempt made progress only if
+  the gap moved, closed or was gone, or if committed coverage moved. Otherwise
+  it fails and backs off; the gap stays stored and the room stays incomplete.
   Live room messages have a separate schedule. The SDK persists their
   pending identifiers in the same event-cache transaction as the messages.
   This queue references the existing encrypted events and survives closing the
@@ -2770,17 +2775,14 @@ is unchanged: an inactive room still has no timeline actor.
   `rooms` still counts it, `events` does not.
 - **Working set and pins.** The displayed timeline holds an SDK subscriber;
   in-flight pagination, decryption and sends hold the cache's write path or a
-  subscriber. A search crawl that reached the network holds an explicit SDK
-  history pin (`pin_room_history`) for the whole network crawl: its
-  back-pagination position lives in the resident chunk, so an unload between
-  pages (a sync update for that room, for instance) would restart it at the
-  stored tail and re-read the same page forever. The crawler keeps such a
-  room at the front of its queue, so one pinned room per account crawls to
-  completion; the pin ends with the crawl checkpoint (completion, failure or
-  abandonment) and the room unloads then. That work pins the payload in the
-  SDK, never the budget; an idle actor, a sync subscription or an inactive
-  account does not pin anything. The re-evaluation when work ends is the
-  subscriber drop, the next sync update for the room, or the unpin.
+  subscriber. A search crawl holds nothing: it reads persisted pages, and a
+  gap it asks the server about is resolved in the store by its own identity
+  (`resolve_stored_gap`, #2724), so an unload between two attempts loses no
+  position. Writing an answer makes the last chunk resident for the length of
+  that write only. A crawl therefore yields to the other queued rooms after
+  every turn. An idle actor, a sync subscription or an inactive account does
+  not pin anything. The re-evaluation when work ends is the subscriber drop,
+  the next sync update for the room, or the unpin.
 - **Background updates.** Sync for a cold room rehydrates the persisted last
   chunk transiently, appends, persists, computes unread and notification
   counts, then unloads again. Without a resident read receipt the SDK counts

@@ -413,7 +413,7 @@ fn session_for(client: &matrix_sdk::Client, server: &MatrixMockServer) -> Arc<Ma
 
 /// [`session_for`] a client whose search index is in `index_dir`, as a real
 /// session knows it (#2688).
-fn indexed_session_for(
+pub(crate) fn indexed_session_for(
     client: &matrix_sdk::Client,
     server: &MatrixMockServer,
     index_dir: &std::path::Path,

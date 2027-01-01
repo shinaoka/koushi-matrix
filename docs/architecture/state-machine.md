@@ -7903,9 +7903,9 @@ stateDiagram-v2
   shows while the index is known stale). The catch-up indexes the room's events
   newer than the recorded event, reading them from the room's persisted event
   chunks; a catch-up ignores the resident window, because that window flattens
-  the linked chunk and cannot show a gap between resident chunks. It continues
-  through SDK back-pagination when the persisted walk crosses a gap before the
-  recorded event, and it stops as soon as a *continuous* page contains it: a
+  the linked chunk and cannot show a gap between resident chunks. It asks the
+  server about the gap when the persisted walk meets one before the recorded
+  event, and it stops as soon as a *continuous* page contains it: a
   boundary reached only across a gap is not proof that the range is indexed. It does not re-walk the whole
   room, except when no boundary was recorded (the room had no latest event
   when its crawl started), where the only safe catch-up is a fresh crawl.
@@ -7929,11 +7929,9 @@ stateDiagram-v2
   completion. Editing and redacting previously searchable content
   still runs immediately.
   A page preempted by timeline pagination keeps its checkpoint, including the
-  persisted cursor, its history source and its first-page work. Cancelling the
-  caller does not cancel the SDK's shared pagination task, so a preempted
-  paginated page can still advance the cache without this acknowledgement; its
-  events reach the index through the SDK's own indexing task, which this crawler
-  otherwise does not rely on.
+  persisted cursor, its history source and its first-page work. Preemption
+  cancels a request at a gap that has no answer yet. An answer that is being
+  stored is stored completely, and the crawl reads it from there later.
   It carries the room's previous processed/indexed counts forward. Completion
   re-checks the newest known latest event id so an event that arrived during
   the catch-up is not missed.
@@ -7953,7 +7951,7 @@ stateDiagram-v2
   one room monopolizing historical backfill. Every crawler page also holds the
   account-wide crawler work permit shared with `TimelineActor` pagination, and
   timeline pagination has priority over background crawler work. Only a page
-  that continues through SDK back-pagination issues a `/messages` request; the
+  that starts at a gap issues a `/messages` request; the
   account-wide `/messages` backpressure gate allows one such fetch
   per account at a time.
 - **History source**: A crawl reads the room's persisted event chunks, newest
@@ -7962,10 +7960,38 @@ stateDiagram-v2
   resumable chunk cursor, and does not insert what it reads into the shared
   room-timeline linked chunk: search indexing must not leave a room's whole
   history resident. Pages are newest first, which the redaction handling below
-  depends on. A page reports whether it crossed a gap chunk, and a crawl whose
-  walk ends on a gap before reaching the start of the room switches to SDK
-  back-pagination for the rest — that is the only path that reaches `/messages`
-  and the only one that loads chunks into the shared cache.
+  depends on. A page reports the gap its walk stopped at, and the next turn
+  asks the server about that gap once (`koushi_sdk::resolve_persisted_gap`),
+  which is the crawler's only path to `/messages`. The SDK stores the answer in
+  the gap's place; nothing above the gap is loaded, and nothing is pinned
+  between turns (#2724).
+- **Progress at a gap (#2724)**: an answer is no coverage. What counts is the
+  gap itself and what is then read and committed:
+
+  | Result at the gap | Next |
+  | --- | --- |
+  | closed, or advanced to an older position (with or without events) | read on from the committed cursor; the next gap gets its own turn |
+  | not in the store anymore (repaired by a timeline, or the room was reset) | read on, or start over when the cursor is invalid too |
+  | unchanged: no new event and no older position | the attempt fails: `HistoryCrawlFailed`, then the catch-up back-off |
+  | no answer | the attempt fails the same way |
+
+  An answer that holds only known events closes the gap only when one of them
+  is stored below it. A retry checks the committed cursor locally, then asks
+  once. No failure drops a gap, skips the interval behind it or completes the
+  room.
+- **History diagnostics (#2900)**: the actor keeps one row per room, bounded to
+  the 64 rooms that crawled last, for as long as the account runs; a row
+  outlives the back-off and the trace records of its attempts. The SDK keeps
+  rows of the same kind for timelines and threads. The export writes at most 24
+  rooms per account as `core.history_catch_up` records (`stage=summary`, then
+  `stage=room` with `scope` `search_crawler`, `room_timeline` or
+  `thread_timeline`). `local_*` and `loaded_*` counts are reads of the store;
+  `server_*` counts are requests and answers. `local_cursor_moves` says nothing
+  about `server_token_moved`. `gap_state` is `unknown` after an attempt without
+  an answer. `coverage` is `complete` only after a continuous walk to the start
+  or to the recorded boundary; empty answers and known events never make it so.
+  Rooms appear under the per-process alias only; there are no event ids,
+  tokens, or text.
 - **Pump scheduling and pending-index ownership (#1276)**: The `SearchActor`
   starts the next checkpoint only at explicit pump points: a crawl page result,
   the startup-delay timer, the internal completed-page index queue drain, an

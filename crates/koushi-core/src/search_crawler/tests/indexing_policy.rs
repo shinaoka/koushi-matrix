@@ -412,12 +412,9 @@ async fn a_queued_page_of_a_disabled_room_reads_neither_store_nor_network() {
     let requests = server.server().received_requests().await.unwrap().len();
     for checkpoint in [checkpoint, network] {
         let result = install.run_page(checkpoint).await;
-        let HistoryCrawlPageResult::Rejected { checkpoint } = result else {
-            panic!("a queued page of a disabled room must be rejected");
-        };
         assert!(
-            checkpoint.network_pin.is_none(),
-            "a rejected gap repair must not pin the room's history"
+            matches!(result, HistoryCrawlPageResult::Rejected { .. }),
+            "a queued page of a disabled room must be rejected"
         );
     }
     assert_eq!(persisted_reads(&session).await.body_rows_decoded, reads);
