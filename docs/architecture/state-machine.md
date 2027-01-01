@@ -7990,8 +7990,16 @@ stateDiagram-v2
   about `server_token_moved`. `gap_state` is `unknown` after an attempt without
   an answer. `coverage` is `complete` only after a continuous walk to the start
   or to the recorded boundary; empty answers and known events never make it so.
-  Rooms appear under the per-process alias only; there are no event ids,
-  tokens, or text.
+  A sync can select a thread for an own receipt only, while the room's timeline
+  has a token. Such an update refreshes the thread's receipts and stores no gap
+  (#2901). The `thread_timeline` row counts `receipt_only_updates`,
+  `receipt_only_refreshed` and `receipt_only_gaps_created`, the last one where a
+  gap is stored, so it is not zero by definition. At most 24 threads per account
+  get a `stage=thread_receipts` row of their own; the SDK counts the first 32
+  threads of a room apart and all of them in the room's totals. These counts
+  begin with the process: gaps stored by earlier versions are not in them.
+  Rooms appear under the per-process alias only, threads under their order of
+  appearance; there are no event ids, tokens, or text.
 - **Pump scheduling and pending-index ownership (#1276)**: The `SearchActor`
   starts the next checkpoint only at explicit pump points: a crawl page result,
   the startup-delay timer, the internal completed-page index queue drain, an

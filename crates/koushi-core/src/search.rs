@@ -691,16 +691,30 @@ pub struct RoomHistoryDiagnostics {
     /// Visible timelines and their gap repairs, and threads.
     pub room: matrix_sdk::event_cache::HistoryPaginationCounts,
     pub threads: matrix_sdk::event_cache::HistoryPaginationCounts,
+    /// Syncs that brought a thread of this room a receipt and the room's token,
+    /// but no event: all threads, and those left out of `receipt_threads`.
+    pub thread_receipts: matrix_sdk::event_cache::ReceiptOnlyThreadCounts,
+    pub receipt_updates_without_row: u64,
     /// Gaps added by sync; of those, without an event, and next to another gap.
     pub sync_gaps: u64,
     pub sync_gaps_without_events: u64,
     pub sync_adjacent_gaps: u64,
 }
 
+/// The receipt-only updates of one thread (#2900). `thread` is the order in
+/// which the threads of the room had their first one, not an identifier.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ThreadReceiptDiagnostics {
+    pub room_alias: u64,
+    pub thread: u64,
+    pub counts: matrix_sdk::event_cache::ReceiptOnlyThreadCounts,
+}
+
 /// The bounded per-room rows of one account.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HistoryActivityDiagnostics {
     pub rooms: Vec<RoomHistoryDiagnostics>,
+    pub receipt_threads: Vec<ThreadReceiptDiagnostics>,
     /// Rows that made place for another room, in either of the two sources.
     pub dropped_rooms: u64,
 }
@@ -1586,6 +1600,7 @@ impl SearchActor {
                 (room_id, row)
             })
             .collect::<HashMap<_, _>>();
+        let mut receipt_threads = Vec::new();
         for activity in sdk.rooms {
             let room_id = activity.room_id.to_string();
             let room_alias = crawl_room_diagnostic_alias(&room_id);
@@ -1593,12 +1608,22 @@ impl SearchActor {
             row.room_alias = room_alias;
             row.room = activity.room;
             row.threads = activity.threads;
+            row.thread_receipts = activity.thread_receipts;
+            row.receipt_updates_without_row = activity.receipt_updates_without_row;
+            receipt_threads.extend(activity.receipt_threads.into_iter().map(|thread| {
+                ThreadReceiptDiagnostics {
+                    room_alias,
+                    thread: thread.ordinal,
+                    counts: thread.counts,
+                }
+            }));
             row.sync_gaps = activity.sync_gaps;
             row.sync_gaps_without_events = activity.sync_gaps_without_events;
             row.sync_adjacent_gaps = activity.sync_adjacent_gaps;
         }
         HistoryActivityDiagnostics {
             rooms: rooms.into_values().collect(),
+            receipt_threads,
             dropped_rooms: dropped_rooms.saturating_add(sdk.dropped_rooms),
         }
     }

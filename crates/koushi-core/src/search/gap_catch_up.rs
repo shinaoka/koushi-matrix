@@ -864,19 +864,7 @@ async fn rooms_are_counted_apart_across_retries_and_reported_without_content() {
 
     // The export, long after the trace records of the attempts are gone.
     let _guard = koushi_diagnostics::test_support::lock_async().await;
-    let cursor = koushi_diagnostics::test_support::detail_cursor();
-    crate::diagnostic_report::record_search_retention_summaries(&[(
-        0,
-        Some(AccountRetentionDiagnostics {
-            history: room.actor.history_activity_diagnostics(),
-            ..Default::default()
-        }),
-    )]);
-    let lines = koushi_diagnostics::test_support::detail_records_since(cursor)
-        .iter()
-        .filter(|record| record.event.source == "core.history_catch_up")
-        .map(|record| koushi_diagnostics::format_event(&record.event))
-        .collect::<Vec<_>>();
+    let lines = history_lines(room.actor.history_activity_diagnostics());
     assert_eq!(
         lines
             .iter()
@@ -909,6 +897,153 @@ async fn rooms_are_counted_apart_across_retries_and_reported_without_content() {
             assert!(!line.contains(private), "{private} in {line}");
         }
     }
+}
+
+fn history_lines(history: HistoryActivityDiagnostics) -> Vec<String> {
+    let cursor = koushi_diagnostics::test_support::detail_cursor();
+    crate::diagnostic_report::record_search_retention_summaries(&[(
+        0,
+        Some(AccountRetentionDiagnostics {
+            history,
+            ..Default::default()
+        }),
+    )]);
+    koushi_diagnostics::test_support::detail_records_since(cursor)
+        .iter()
+        .filter(|record| record.event.source == "core.history_catch_up")
+        .map(|record| koushi_diagnostics::format_event(&record.event))
+        .collect()
+}
+
+/// Own receipts that select a thread without an event for it, while the room
+/// has a token (#2900): counted per room and per thread, and no gap is stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn receipts_for_inactive_threads_are_counted_and_reported_without_content() {
+    use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
+    const ROUNDS: u64 = 3;
+    let room = GapRoom::new(room_id!("!thread-receipts:example.invalid"), 20, 1).await;
+    let event_cache = room.client.event_cache().unwrap();
+    for n in 0..2 {
+        event_cache
+            .thread(room.room_id, &event_id("inactive", n))
+            .await
+            .unwrap();
+    }
+    let own = room.client.user_id().unwrap();
+    for round in 1..=ROUNDS {
+        room.server
+            .sync_room(
+                &room.client,
+                JoinedRoomBuilder::new(room.room_id)
+                    .set_timeline_prev_batch(format!("roomtoken{round}"))
+                    .add_receipt(
+                        factory(room.room_id)
+                            .read_receipts()
+                            .add(
+                                &event_id("newer", 0),
+                                own,
+                                ReceiptType::Read,
+                                ReceiptThread::Unthreaded,
+                            )
+                            .into_event(),
+                    ),
+            )
+            .await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while room.timeline_row().thread_receipts.refreshed < 2 * round {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("every thread gets its receipt");
+    }
+
+    let history = room.actor.history_activity_diagnostics();
+    let counts = |updates| matrix_sdk::event_cache::ReceiptOnlyThreadCounts {
+        updates,
+        refreshed: updates,
+        gaps_created: 0,
+    };
+    assert_eq!(room.timeline_row().thread_receipts, counts(2 * ROUNDS));
+    assert_eq!(
+        history
+            .receipt_threads
+            .iter()
+            .map(|row| (row.thread, row.counts))
+            .collect::<Vec<_>>(),
+        [(0, counts(ROUNDS)), (1, counts(ROUNDS))]
+    );
+
+    let _guard = koushi_diagnostics::test_support::lock_async().await;
+    let lines = history_lines(history);
+    let reported = |parts: [&str; 4]| {
+        lines
+            .iter()
+            .filter(|line| parts.iter().all(|part| line.contains(part)))
+            .count()
+    };
+    assert_eq!(
+        reported([
+            "scope=thread_timeline",
+            "receipt_only_updates=6",
+            "receipt_only_refreshed=6",
+            "receipt_only_gaps_created=0",
+        ]),
+        1,
+        "{lines:#?}"
+    );
+    assert_eq!(
+        reported([
+            "thread_alias=",
+            "receipt_only_updates=3",
+            "receipt_only_refreshed=3",
+            "receipt_only_gaps_created=0",
+        ]),
+        2,
+        "{lines:#?}"
+    );
+    for line in &lines {
+        for private in ["example", "!", "$", "@", "inactive", "roomtoken", "newer"] {
+            assert!(!line.contains(private), "{private} in {line}");
+        }
+    }
+}
+
+/// The threads that gained gaps come first, and the rows end at a limit.
+#[tokio::test]
+async fn the_rows_of_threads_with_receipts_are_bounded() {
+    let _guard = koushi_diagnostics::test_support::lock_async().await;
+    let receipt_threads = (0..40)
+        .map(|thread| ThreadReceiptDiagnostics {
+            room_alias: 1,
+            thread,
+            counts: matrix_sdk::event_cache::ReceiptOnlyThreadCounts {
+                updates: 5,
+                refreshed: 5 - u64::from(thread == 39),
+                gaps_created: u64::from(thread == 39),
+            },
+        })
+        .collect();
+    let lines = history_lines(HistoryActivityDiagnostics {
+        receipt_threads,
+        ..Default::default()
+    });
+    let rows = lines
+        .iter()
+        .filter(|line| line.contains("thread_alias="))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 24, "{lines:#?}");
+    assert!(
+        rows[0].contains("receipt_only_gaps_created=1"),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.iter().any(|line| {
+            line.contains("receipt_threads_total=40")
+                && line.contains("receipt_threads_reported=24")
+        }),
+        "{lines:#?}"
+    );
 }
 
 /// The ledger keeps a fixed number of rooms, the recently active ones.

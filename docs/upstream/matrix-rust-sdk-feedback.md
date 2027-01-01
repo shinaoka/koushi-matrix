@@ -2597,7 +2597,11 @@ adds:
   second gap resident.
 - `EventCache::history_activity`: content-free counts per room of what
   paginations read from the store, asked the server and changed, for at most 64
-  rooms.
+  rooms. It also counts the sync updates that selected a thread for a receipt
+  only while the room had a token, and the gaps they stored, per room and for
+  the first 32 threads of a room.
+
+The branch contains `f34a33d29` (#2901) as a merge.
 
 Upstreaming intent: none for the counts. Resolving a gap in place could be
 proposed upstream once it has proved itself here. Nothing has been opened.

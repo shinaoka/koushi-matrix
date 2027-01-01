@@ -165,6 +165,8 @@ pub fn record_search_retention_summaries(
 
 /// Rooms reported per account, so one export cannot flood the record ring.
 const HISTORY_ROOM_ROWS_MAX: usize = 24;
+/// Threads reported per account, over all its rooms.
+const RECEIPT_THREAD_ROWS_MAX: usize = 24;
 
 /// #2900: what the search catch-up and the visible timelines did to each room's
 /// history since the account started. Rooms the catch-up had to retry most come
@@ -180,7 +182,9 @@ fn record_history_activity(
         std::cmp::Reverse((
             crawler.retries().map(|(_, turns)| turns).sum::<u64>(),
             crawler.turns,
+            room.thread_receipts.gaps_created,
             room.room.attempts + room.threads.attempts,
+            room.thread_receipts.updates,
             room.room_alias,
         ))
     });
@@ -192,7 +196,15 @@ fn record_history_activity(
                 "rooms_reported",
                 rooms.len().min(HISTORY_ROOM_ROWS_MAX) as u64,
             ))
-            .field(count("rooms_dropped", history.dropped_rooms)),
+            .field(count("rooms_dropped", history.dropped_rooms))
+            .field(count(
+                "receipt_threads_total",
+                history.receipt_threads.len() as u64,
+            ))
+            .field(count(
+                "receipt_threads_reported",
+                history.receipt_threads.len().min(RECEIPT_THREAD_ROWS_MAX) as u64,
+            )),
     );
     let row = |room: &crate::search::RoomHistoryDiagnostics, scope| {
         DiagnosticEvent::new(DiagnosticLevel::Info, "core.history_catch_up", "room")
@@ -243,13 +255,65 @@ fn record_history_activity(
                 .field(count("adjacent_gaps", room.room.adjacent_gaps));
             koushi_diagnostics::record(pagination_fields(event, &room.room));
         }
-        if room.threads != Default::default() {
-            koushi_diagnostics::record(pagination_fields(
-                row(room, "thread_timeline"),
-                &room.threads,
-            ));
+        if room.threads != Default::default() || room.thread_receipts != Default::default() {
+            let event = receipt_only_fields(row(room, "thread_timeline"), &room.thread_receipts)
+                .field(count(
+                    "receipt_only_updates_without_row",
+                    room.receipt_updates_without_row,
+                ));
+            koushi_diagnostics::record(pagination_fields(event, &room.threads));
         }
     }
+    let mut threads = history.receipt_threads.iter().collect::<Vec<_>>();
+    threads.sort_by_key(|thread| {
+        let counts = thread.counts;
+        (
+            std::cmp::Reverse((counts.gaps_created, counts.updates)),
+            thread.room_alias,
+            thread.thread,
+        )
+    });
+    for thread in threads.into_iter().take(RECEIPT_THREAD_ROWS_MAX) {
+        let event = DiagnosticEvent::new(
+            DiagnosticLevel::Info,
+            "core.history_catch_up",
+            "thread_receipts",
+        )
+        .field(count("account_index", account_index as u64))
+        .field(DiagnosticField::ordinal_alias(
+            "room_alias",
+            "room",
+            thread.room_alias,
+        ))
+        .field(DiagnosticField::ordinal_alias(
+            "thread_alias",
+            "thread",
+            thread.thread,
+        ));
+        koushi_diagnostics::record(receipt_only_fields(event, &thread.counts));
+    }
+}
+
+/// Syncs that selected a thread for an own receipt only, while the room's
+/// timeline had a token: how many, how many only refreshed the receipts, and
+/// how many stored a gap in the thread.
+fn receipt_only_fields(
+    event: DiagnosticEvent,
+    counts: &matrix_sdk::event_cache::ReceiptOnlyThreadCounts,
+) -> DiagnosticEvent {
+    event
+        .field(DiagnosticField::count(
+            "receipt_only_updates",
+            counts.updates,
+        ))
+        .field(DiagnosticField::count(
+            "receipt_only_refreshed",
+            counts.refreshed,
+        ))
+        .field(DiagnosticField::count(
+            "receipt_only_gaps_created",
+            counts.gaps_created,
+        ))
 }
 
 /// The counts every scope has. A request is one sent to the server; the chunks
