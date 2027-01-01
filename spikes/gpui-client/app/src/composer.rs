@@ -878,6 +878,10 @@ impl Composer {
         let (Some(drafts), Some(target)) = (self.drafts.clone(), self.target.clone()) else {
             return;
         };
+        // #2882: captured before the files are read, so a slow read cannot
+        // capture a newer composer state than the one the user attached from.
+        // Core owns the caption rule.
+        let caption = self.field.read(cx).document(cx);
         let staged = self.staged_items(cx);
         let mut count = staged.len();
         let mut total: u64 = staged.iter().map(|item| item.byte_count).sum();
@@ -945,7 +949,13 @@ impl Composer {
             };
             // Positions follow the ids, so they stay unique across batches.
             let first = self.staged_seq - accepted.len() as u64;
-            let done = drafts.stage_files(target, first as usize, accepted, temporary_paths, None);
+            let done = drafts.stage_files(
+                target,
+                first as usize,
+                accepted,
+                temporary_paths,
+                Some(caption),
+            );
             self.staging_pending += 1;
             cx.spawn(async move |this, cx| {
                 let result = done.await;

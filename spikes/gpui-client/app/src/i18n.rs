@@ -129,7 +129,7 @@ pub fn starts_with_sender(id: &str) -> bool {
 /// Native-client texts introduced while `apps/desktop` is frozen (#2780).
 /// Kept here in every language so the shared catalogue is not edited.
 fn native_text(id: &str, tag: &str) -> Option<&'static str> {
-    let texts: [(&str, [&str; 5]); 19] = [
+    let texts: [(&str, [&str; 5]); 20] = [
         (
             "indexing.roomSection",
             [
@@ -312,6 +312,16 @@ fn native_text(id: &str, tag: &str) -> Option<&'static str> {
                 "이미 스페이스에 초대됨",
                 "已受邀加入空间",
                 "已受邀加入空間",
+            ],
+        ),
+        (
+            "timeline.copyImage",
+            [
+                "Copy image",
+                "画像をコピー",
+                "이미지 복사",
+                "复制图片",
+                "複製圖片",
             ],
         ),
     ];

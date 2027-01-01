@@ -142,6 +142,10 @@ pub fn formulas(html: &str, size: f32, colour: u32) -> String {
     while let Some(mark) = rest.find(MARK) {
         let value = mark + MARK.len();
         let element = rest[..mark].rfind('<').and_then(|start| {
+            // The attribute name can also occur literally in text after a tag.
+            if rest[start..mark].contains('>') {
+                return None;
+            }
             let name = rest[start + 1..].split([' ', '\t', '\n']).next()?;
             let quote = value + rest[value..].find('"')?;
             let open = quote + rest[quote..].find('>')? + 1;
@@ -223,6 +227,12 @@ fn closing(html: &str, name: &str) -> Option<usize> {
 fn unescape(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
+        // RaTeX expects ASCII whitespace even between a command and its argument.
+        .replace("&nbsp;", " ")
+        .replace("&#160;", " ")
+        .replace("&#xa0;", " ")
+        .replace("&#xA0;", " ")
+        .replace('\u{a0}', " ")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&#x27;", "'")
@@ -296,6 +306,42 @@ mod tests {
         assert_eq!(formulas(&long, 14., 0), long);
         let deep = format!(r#"<span data-mx-maths="{}">x</span>"#, "{".repeat(1000));
         assert_eq!(formulas(&deep, 14., 0), deep);
+    }
+
+    #[core::prelude::v1::test]
+    fn a_math_attribute_quoted_in_code_stays_text() {
+        let html = r#"<code class="language-html"> data-mx-maths="x" <b>example</b></code>"#;
+        assert_eq!(formulas(html, 14., 0), html);
+    }
+
+    #[core::prelude::v1::test]
+    fn interior_non_breaking_spaces_are_tex_whitespace_only_in_formulas() {
+        for tex in [r"\frac {1}{2}", r"\ket {u}", "x^ 2"] {
+            let html = |space| {
+                format!(
+                    r#"A&nbsp;B <span data-mx-maths="{}">fallback</span>"#,
+                    tex.replace(' ', space)
+                )
+            };
+            let expected = formulas(&html(" "), 14., 0);
+            assert!(expected.starts_with("A&nbsp;B "));
+            assert!(expected.contains("<img "));
+            for space in ["&nbsp;", "\u{a0}", "&#160;", "&#xa0;"] {
+                assert_eq!(formulas(&html(space), 14., 0), expected, "{tex} {space:?}");
+            }
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn spaced_kets_render_alongside_other_inline_formulas() {
+        for space in [" ", "&nbsp;"] {
+            let html = format!(
+                r#"<span data-mx-maths="{space}\ket{{\alpha}}{space}">first</span> and <span data-mx-maths="x_1">second</span>"#
+            );
+            let out = formulas(&html, 14., 0);
+            assert_eq!(out.matches("<img ").count(), 2, "space {space:?}");
+            assert!(out.contains(r#"alt="\ket{\alpha}""#));
+        }
     }
 
     /// The picture is as large as the text it stands in expects.

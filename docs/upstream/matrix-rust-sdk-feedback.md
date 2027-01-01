@@ -2428,3 +2428,117 @@ keeps a retained room as control.
 
 Upstreaming intent: propose the pre-lock history decision with the regression
 tests; it adds no public API.
+
+## 2026-12-30 (#2724): indexes of the pending backups and secret requests
+
+The backup task asks the crypto store for the next sessions to back up, and each
+sync asks it for the secret requests to send. Both queries filter on a flag
+without an index, so they read every completed row even if nothing is pending.
+The patch is on the fork branch `koushi/2724-pending-work-indexes`:
+
+- One partial index for each query holds only the pending rows
+  (`migrations/crypto_store/pending_work_indexes.sql`). The queries, their
+  results and the order of a batch do not change.
+- The indexes are created whenever a store is opened, and the schema version
+  stays the same. A fork migration with its own number would make a store skip
+  the upstream migration that gets this number later.
+- Koushi 0.42.6 has the same schema version and the same bundled SQLite. It opens
+  a store with these indexes and keeps them up to date.
+
+Tests: `crypto_store::pending_work_index_tests` in `matrix-sdk-sqlite`, with a
+measurement of the costs that is ignored by default, and
+`crypto_pending_work` in the integration tests of `koushi-sdk`.
+
+Upstreaming intent: propose the indexes as a regular numbered migration. Once it
+is in the fork, remove the unnumbered file; the migration must use the same
+index names with `IF NOT EXISTS`, or drop these indexes first.
+
+## 2027-01-01 (#2879): MemoryStore takes its key request locks in one order
+
+`MemoryStore::get_secret_request_by_info` held the `key_requests_by_info` read
+guard while it waited for `outgoing_key_requests`. `MemoryStore::save_changes`
+takes the write guards of the same two locks in the opposite order. They are
+blocking `std` locks, so when the two calls overlapped, both runtime workers
+stopped for good. In `koushi-core` this hung the test
+`same_event_rerequest_aborts_held_outbound_send_and_completes_replacement`: its
+60 s timeout fired, but dropping the runtime then waited for the deadlocked
+workers. Koushi stores its crypto state in SQLite, so the app does not run this
+code.
+
+The fork branch `koushi/2879-memorystore-lock-order` (commit `58f088b97`, based on
+the pinned `a17b41d92`) makes the lookup take `outgoing_key_requests` first, as
+`save_changes` does. No other function in `memorystore.rs` holds one of its
+blocking locks while it takes another. The regression test
+`store::memorystore::tests::test_secret_request_lookup_does_not_deadlock_with_save_changes`
+makes both calls wait for `outgoing_key_requests` and then releases it. It
+fails at its 10 s deadline before the fix and passes after it.
+`cargo test -p matrix-sdk-crypto --lib` passes (579 passed, 1 ignored).
+
+Upstreaming intent: propose this as a small correctness fix with the regression
+test to `matrix-org/matrix-rust-sdk`, and remove the fork commit once an
+equivalent upstream fix is pinned. The upstream issue/PR has not been opened;
+the draft below is held for the owner.
+
+Upstream draft (not posted):
+
+Title: `MemoryStore` can deadlock between `get_secret_request_by_info` and `save_changes`
+
+Body:
+
+`MemoryStore::get_secret_request_by_info` takes `key_requests_by_info.read()`
+and, inside the `and_then` closure, `outgoing_key_requests.read()` while the
+first guard is still alive. `MemoryStore::save_changes` takes
+`outgoing_key_requests.write()` and then `key_requests_by_info.write()`. If the
+calls overlap on two threads, each waits for the lock the other holds. The locks
+are blocking, so async timeouts cannot recover the threads and dropping a
+multi-threaded tokio runtime waits forever.
+
+Reproduction: save a key request, then run `save_changes` with a new request for
+the same info concurrently with `get_secret_request_by_info`. The regression test
+`test_secret_request_lookup_does_not_deadlock_with_save_changes` holds
+`outgoing_key_requests` until both calls wait for it, which reproduces the
+deadlock on Linux.
+
+Proposed fix: take `outgoing_key_requests` before `key_requests_by_info` in
+`get_secret_request_by_info`. No public API or behavior changes.
+
+Fork branch:
+https://github.com/shinaoka/matrix-rust-sdk-work/tree/koushi/2879-memorystore-lock-order
+(commit `58f088b97`).
+
+### wiremock: destructors spin when the tokio coop budget is exhausted
+
+The other hang in #2879 is in `wiremock` 0.6.5, which only tests use.
+`MockServer::drop` and `MockGuard::drop` lock a `tokio::sync::RwLock` inside
+`futures::executor::block_on`. If the surrounding tokio task has used up its
+coop budget, the lock returns `Pending` and wakes itself at once. The task cannot
+yield from a destructor, so the budget is never refilled and the destructor
+spins forever at full CPU. `koushi-core` works around it with
+`wiremock_test_support::with_mock_servers`, which runs a test body in
+`tokio::task::unconstrained`; the test
+`mock_servers_drop_after_the_coop_budget_is_exhausted` spins without it. Only the
+two tests that hung use the helper so far.
+
+Upstream report for `LukeMathWalker/wiremock-rs` (not posted): the destructors
+should not poll tokio's budgeted locks under a foreign executor. Wrapping the
+future in `tokio::task::unconstrained` before `block_on` is enough.
+
+## 2026-12-31 (#1714): limited-sync shrink drops unread counts of unloaded events
+
+On Tuwunel every sync response arrives with `timeline.limited = true` and a
+gap, so `RoomEventCacheState::handle_sync` calls
+`shrink_to_last_reloaded_chunk` after each batch. That unloads every resident
+chunk before the last one, without marking the unread counts partial as the
+#2614 trim/unload paths do. The next sync recomputes the counts from the smaller
+resident window, so an unread message pushed out of the last chunk (for example
+by the 125 hidden `m.room.server_acl` updates in `hidden_state_acl`) silently
+turns an unread count of 1 into 0.
+
+The fork branch `koushi/1714-limited-sync-unread-partial` (commit `88d53d8a0`,
+based on the pinned `80e3489e0`) sets `unread_counts_partial = true` before the
+limited-sync shrink, so the next sync carries the previous counts over instead
+of recomputing them without the unloaded events. Local `hidden_state_acl` on
+Tuwunel then passes repeatedly where it failed intermittently before.
+
+Upstreaming intent: propose the one-line state fix upstream and drop the fork
+commit once an equivalent fix lands. The upstream report has not been opened.

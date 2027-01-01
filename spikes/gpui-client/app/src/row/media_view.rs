@@ -7,6 +7,7 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
+        menu::ContextMenuExt as _,
         popover::{Popover, PopoverState},
         spinner::Spinner,
         tooltip::Tooltip,
@@ -18,7 +19,7 @@ use koushi_gpui_bridge::protocol::{
     TimelineItem, TimelineItemId, TimelineMedia, TimelineMediaKind,
 };
 
-use super::{Env, RowEvent, RowUi, file_text};
+use super::{Env, RowEvent, RowUi, actions, file_text, toolbar};
 use crate::{
     i18n::{t, tf},
     image_viewer,
@@ -228,6 +229,19 @@ fn picture(
                 this.child(media_details_overlay(media, id, ui, cx))
             });
     }
+    let menu_item = item.clone();
+    let menu_env = env.clone();
+    let menu_event_id = event_id.clone();
+    let frame = frame.context_menu(move |menu, window, cx| {
+        let plan = actions::plan(
+            &menu_item,
+            &menu_env.room_id(),
+            menu_env.store.read(cx).state(),
+        );
+        let selected = Some(gpui_kit::base::TextSelection::selected_text(window, cx))
+            .filter(|text| !text.trim().is_empty());
+        toolbar::build_menu(menu, plan, selected, &menu_env, &menu_item, &menu_event_id)
+    });
     crate::ui::picture_frame(frame_w, frame_h, frame.size_full()).into_any_element()
 }
 

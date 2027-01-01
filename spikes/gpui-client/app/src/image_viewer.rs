@@ -1000,7 +1000,6 @@ impl Render for Viewer {
                 store: self.store.clone(),
                 media: self.media.clone(),
                 key: timeline_ref.key().clone(),
-                overlays: std::rc::Rc::default(),
             };
             let event_id = self.current.clone();
             Some(

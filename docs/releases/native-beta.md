@@ -57,13 +57,15 @@ Windows computer without problems. The Windows updater signature must name the a
 version; a version-less signature is refused on Windows. Koushi checks the
 installer's update signature before it runs it. The installer has no Windows
 code signature, so Windows may show a warning (More info, then Run anyway) at
-the first installation. If the server's key backup was deleted from outside
-Koushi, creating a new recovery key returns to the Secure Backup gate and the
-room list stays closed; signing in and reading work normally otherwise
-([#2843](https://github.com/shinaoka/koushi-matrix/issues/2843)). Newly
-received messages can take up to about 15 minutes, and up to a day in
-low-priority rooms, before search finds them; Search history can show
-"Complete" while they still wait
+the first installation. The key-backup changes in this release
+([#2860](https://github.com/shinaoka/koushi-matrix/pull/2860): recreating a
+server key backup deleted from outside Koushi when creating a recovery key;
+[#2868](https://github.com/shinaoka/koushi-matrix/pull/2868): refusing a stale
+local key when another device has made a new server backup) have not yet been
+checked in a real window on the Mac; they will be checked after this release.
+Newly received messages can take up to about 15 minutes, and up to a day in
+low-priority rooms, before search finds them; a room that already shows
+"Complete" in Search history can keep showing it while newer messages wait
 ([#2844](https://github.com/shinaoka/koushi-matrix/issues/2844)).
 
 Tell us what you miss, compared with the stable release, in the
@@ -71,15 +73,12 @@ Tell us what you miss, compared with the stable release, in the
 
 ## What's Changed
 
-- The remaining native client screens, dialogs and notices now show their translated texts in all five languages, including Secure Backup and device-verification gates, sessions and encryption settings, contact security, Room Info, room creation and Spaces, the message source dialog, timeline, media viewer, search, directory, scheduled-send, account tab, sign-out and removal, settings, composer, emoji picker and diagnostics ([#2803](https://github.com/shinaoka/koushi-matrix/pull/2803), [#2809](https://github.com/shinaoka/koushi-matrix/pull/2809), [#2812](https://github.com/shinaoka/koushi-matrix/pull/2812), [#2814](https://github.com/shinaoka/koushi-matrix/pull/2814), [#2815](https://github.com/shinaoka/koushi-matrix/pull/2815), [#2816](https://github.com/shinaoka/koushi-matrix/pull/2816), [#2818](https://github.com/shinaoka/koushi-matrix/pull/2818), [#2819](https://github.com/shinaoka/koushi-matrix/pull/2819), [#2820](https://github.com/shinaoka/koushi-matrix/pull/2820), [#2821](https://github.com/shinaoka/koushi-matrix/pull/2821)).
-- In compact density, rows keep their height when reactions or read receipts appear ([#2806](https://github.com/shinaoka/koushi-matrix/pull/2806)).
-- Formatted messages draw correctly: text before a list or a quote is shown outside it; quotes with bold text, a link, a bare URL or a second line stay together; a space at the end of bold text is kept; and tables keep empty cells and separate paragraphs or lists in a cell ([#2831](https://github.com/shinaoka/koushi-matrix/pull/2831)).
-- Koushi uses less CPU and memory in the background: it avoids repeated SQLite history reads and history replay work, computes unread counts from an index, and does timeline and account projection work only for what is shown ([#2797](https://github.com/shinaoka/koushi-matrix/pull/2797), [#2798](https://github.com/shinaoka/koushi-matrix/pull/2798), [#2802](https://github.com/shinaoka/koushi-matrix/pull/2802), [#2804](https://github.com/shinaoka/koushi-matrix/pull/2804), [#2810](https://github.com/shinaoka/koushi-matrix/pull/2810), [#2811](https://github.com/shinaoka/koushi-matrix/pull/2811), [#2813](https://github.com/shinaoka/koushi-matrix/pull/2813)).
-- Updated the Linux desktop integration libraries zbus and zvariant in the native client to fix RUSTSEC-2026-0740 and RUSTSEC-2026-0741 ([#2841](https://github.com/shinaoka/koushi-matrix/pull/2841)).
-- Pinned messages stay in step with the server: pinning and unpinning a message now writes the room's pinned list from the server's state, so a pin is not silently lost when the room's pinned list changed since it was loaded ([#2835](https://github.com/shinaoka/koushi-matrix/pull/2835)).
-- Invite search now says whether a person is already in this room or in the Space, and whether they have joined or are only invited ([#2833](https://github.com/shinaoka/koushi-matrix/pull/2833)).
-- Pasting a file into the scheduled-message edit box is refused with a notice instead of inserting the file's name or bytes; the draft text stays as it is ([#2834](https://github.com/shinaoka/koushi-matrix/pull/2834)).
-- A room-list update no longer rebuilds unrelated room data, so the room list stays responsive on large accounts ([#2832](https://github.com/shinaoka/koushi-matrix/pull/2832)).
-- If closing a signed-out tab fails, the sign-in form is shown again instead of leaving the tab stuck in "Closing" ([#2838](https://github.com/shinaoka/koushi-matrix/pull/2838)).
+- Editing your own image, video, audio or file message that has no caption now opens the edit box with an empty caption, so you can add one ([#2856](https://github.com/shinaoka/koushi-matrix/pull/2856)).
+- Koushi uses less CPU and memory in the background: typing, other people's receipt and account-data updates no longer reload an unloaded room, dropped room trackers release their updates, the MCP event feed reads only changed rooms, pending key-backup and secret-request lookups use an index instead of scanning the crypto store, and macOS notification dismissal is checked by one shared watcher across accounts ([#2827](https://github.com/shinaoka/koushi-matrix/pull/2827), [#2846](https://github.com/shinaoka/koushi-matrix/pull/2846), [#2864](https://github.com/shinaoka/koushi-matrix/pull/2864), [#2826](https://github.com/shinaoka/koushi-matrix/pull/2826), [#2858](https://github.com/shinaoka/koushi-matrix/pull/2858)).
+- Updated the Linux desktop integration libraries zbus and zgvariant in the native client to fix RUSTSEC-2026-0751 and RUSTSEC-2026-0752 ([#2885](https://github.com/shinaoka/koushi-matrix/pull/2885)).
+- When a history crawl finishes while live messages still wait to be indexed, Search history now shows that it is waiting instead of "Complete" ([#2861](https://github.com/shinaoka/koushi-matrix/pull/2861)).
+- Creating a recovery key now recreates a server key backup that was deleted from outside Koushi ([#2860](https://github.com/shinaoka/koushi-matrix/pull/2860)), and Koushi refuses to continue with a stale local key when another device has made a new server backup ([#2868](https://github.com/shinaoka/koushi-matrix/pull/2868)). These key-backup changes have not yet been checked in a real window on the Mac. The pending key-backup and secret-request lookup change ([#2826](https://github.com/shinaoka/koushi-matrix/pull/2826)) has not been checked in the running app.
+- In messages that also contain marked Matrix formulas, unmarked single-dollar TeX that starts with a braced command, such as `$\frac{1}{2}$`, is now drawn as a formula too; other `$...$` text stays as it is. Marked formulas that contain non-breaking spaces now render as well ([#2875](https://github.com/shinaoka/koushi-matrix/pull/2875)).
+- Attachment captions now come from the live composer draft, so a caption typed before choosing a file is kept when a single file is attached with nothing staged yet ([#2883](https://github.com/shinaoka/koushi-matrix/pull/2883)).
 
-**Full Changelog**: https://github.com/shinaoka/koushi-matrix/compare/v0.43.0-beta.7...v0.43.0-beta.8
+**Full Changelog**: https://github.com/shinaoka/koushi-matrix/compare/v0.43.0-beta.8...v0.43.0-beta.9

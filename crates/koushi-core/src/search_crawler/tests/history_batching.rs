@@ -1458,6 +1458,13 @@ async fn non_indexable_history_pages_skip_index_commit() {
 /// nothing again (zero extra segments/commits) even across multiple pages.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn duplicate_delivery_between_sdk_and_history_crawler_writes_once() {
+    crate::wiremock_test_support::with_mock_servers(
+        check_duplicate_delivery_between_sdk_and_history_crawler(),
+    )
+    .await;
+}
+
+async fn check_duplicate_delivery_between_sdk_and_history_crawler() {
     let server = MatrixMockServer::new().await;
     let index_dir = tempfile::tempdir().unwrap();
     let store = matrix_sdk::search_index::SearchIndexStoreKind::encrypted_directory_ngram(

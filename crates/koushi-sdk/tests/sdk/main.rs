@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 
 mod attention_surface;
+mod crypto_pending_work;
 mod event_cache;
 mod identity_reset_auth;
 mod issue_1105_password_audit;
