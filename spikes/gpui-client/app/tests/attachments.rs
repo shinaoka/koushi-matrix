@@ -1,17 +1,26 @@
 extern crate gpui_kit as gpui;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{
-    AppContext as _, ClipboardEntry, ClipboardItem, ClipboardString, Entity, ExternalPaths,
-    FileDropEvent, InputEvent as _, TestAppContext, VisualTestContext, component::Root,
+    AppContext as _, ClipboardEntry, ClipboardItem, ClipboardString, Context, Entity,
+    ExternalPaths, FileDropEvent, InputEvent as _, IntoElement, ParentElement as _, Render,
+    TestAppContext, VisualTestContext, Window,
+    component::{Root, v_flex},
     test::TestWindowExt as _,
 };
 use koushi_gpui_bridge::{
-    Bridge, BridgeMsg,
+    Bridge, BridgeMsg, IsolatedCore,
     drafts::{MAX_LOCAL_UPLOAD_FILE_BYTES, MAX_LOCAL_UPLOAD_FILES, MAX_LOCAL_UPLOAD_TOTAL_BYTES},
-    protocol::{AccountKey, TimelineKey},
-    state::{AppState, MentionCandidatesState, StagedUploadItem},
+    protocol::{AccountKey, TimelineKey, TimelineKind},
+    state::{
+        AppAction, AppState, ComposerDocument, CurrentDeviceTrustState, MentionCandidatesState,
+        RoomSummary, SecureBackupGateState, SessionInfo, SessionState, StagedUploadItem,
+        StagedUploadPreparation, ThreadOpenIntent, ThreadPaneState,
+    },
 };
 use koushi_gpui_client::{
     composer::{Composer, field},
@@ -71,6 +80,202 @@ fn open<'a>(
     });
     vcx.update(|window, cx| window.draw(cx).clear(cx));
     (composer.unwrap(), vcx)
+}
+
+const THREAD_ROOT: &str = "$root:example.invalid";
+
+fn ready_actions(room: &str, thread_root: Option<&str>) -> Vec<AppAction> {
+    let room_summary: RoomSummary = serde_json::from_value(serde_json::json!({
+        "room_id": room,
+        "display_name": "Room",
+        "display_label": "Room",
+        "is_dm": false,
+        "unread_count": 0,
+        "notification_count": 0,
+        "highlight_count": 0,
+        "parent_space_ids": [],
+    }))
+    .unwrap();
+    let mut actions = vec![
+        AppAction::RestoreSessionRequested,
+        AppAction::RestoreSessionSucceeded(SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: "@me:example.invalid".into(),
+            device_id: "DEVICE".into(),
+            authentication_method: Default::default(),
+        }),
+        AppAction::CurrentDeviceTrustChanged(CurrentDeviceTrustState::Verified),
+        AppAction::SecureBackupGateChanged(SecureBackupGateState::Ready),
+        AppAction::RoomListUpdated {
+            spaces: Vec::new(),
+            rooms: vec![room_summary],
+        },
+        AppAction::SelectRoom {
+            room_id: room.to_owned(),
+        },
+    ];
+    if let Some(root) = thread_root {
+        actions.push(AppAction::OpenThread {
+            room_id: room.to_owned(),
+            root_event_id: root.to_owned(),
+            intent: ThreadOpenIntent::NewThreadDraft,
+        });
+        actions.push(AppAction::ThreadSubscribed {
+            room_id: room.to_owned(),
+            root_event_id: root.to_owned(),
+        });
+    }
+    actions
+}
+
+/// A real Core with isolated stores and an open room (and optionally thread),
+/// so staging goes through the normal bridge path without a homeserver.
+fn live_store(
+    cx: &mut TestAppContext,
+    scratch: &Scratch,
+    room: &str,
+    thread_root: Option<&str>,
+) -> (Entity<Store>, IsolatedCore) {
+    cx.update(gpui_kit::init);
+    cx.executor().allow_parking();
+    let (bridge, rx, core) = Bridge::start_isolated(scratch.0.join("data")).unwrap();
+    core.inject_actions(ready_actions(room, thread_root));
+    let store = cx.new(|cx| Store::new(bridge, rx, cx));
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        let ready = cx.read(|cx| {
+            let state = store.read(cx).state();
+            state.timeline.room_id.as_deref() == Some(room)
+                && matches!(state.session, SessionState::Ready(_))
+                && thread_root.is_none_or(|root| {
+                    matches!(
+                        &state.thread,
+                        ThreadPaneState::Open { root_event_id, .. } if root_event_id == root
+                    )
+                })
+        });
+        if ready {
+            return (store, core);
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "timed out waiting for Core's room and session"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn open_live(
+    cx: &mut TestAppContext,
+    store: Entity<Store>,
+    key: TimelineKey,
+) -> (Entity<Composer>, &mut VisualTestContext) {
+    let mut composer = None;
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| Composer::new(store, key, "Message".into(), window, cx));
+        view.update(cx, |c, cx| c.focus(window, cx));
+        composer = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    (composer.unwrap(), vcx)
+}
+
+fn wait_state(
+    vcx: &mut VisualTestContext,
+    store: &Entity<Store>,
+    what: &str,
+    mut done: impl FnMut(&AppState) -> bool,
+) -> AppState {
+    let start = Instant::now();
+    loop {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        let state = vcx.read(|cx| (**store.read(cx).state()).clone());
+        if done(&state) {
+            return state;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_room_ready(vcx: &mut VisualTestContext, store: &Entity<Store>, count: usize) -> AppState {
+    wait_state(vcx, store, "the staged files to be ready", |state| {
+        state.timeline.staged_uploads.len() == count
+            && state
+                .timeline
+                .staged_uploads
+                .iter()
+                .all(|item| matches!(item.preparation, StagedUploadPreparation::Ready { .. }))
+    })
+}
+
+fn wait_caption(
+    composer: &Entity<Composer>,
+    vcx: &mut VisualTestContext,
+) -> Entity<field::MessageField> {
+    let composer_field = vcx.update(|_, cx| composer.read(cx).field().clone());
+    let start = Instant::now();
+    loop {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        if let Some(focused) = vcx.update(|window, cx| field::focused(window, cx))
+            && focused != composer_field
+        {
+            return focused;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "timed out waiting for a focused caption"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn caption_text(caption: &Entity<field::MessageField>, vcx: &mut VisualTestContext) -> String {
+    caption.read_with(vcx, |c, cx| c.document(cx).plain_body())
+}
+
+fn pick(vcx: &mut VisualTestContext, composer: &Entity<Composer>, paths: Vec<PathBuf>) {
+    vcx.update(|window, cx| composer.update(cx, |c, cx| c.attach(window, cx)));
+    assert!(vcx.did_prompt_for_paths(), "the file picker was not opened");
+    vcx.simulate_path_prompt_response(|_| Some(paths));
+    vcx.run_until_parked();
+}
+
+fn cancel_staging(vcx: &mut VisualTestContext, store: &Entity<Store>, room: &str) {
+    vcx.update(|window, cx| window.press("escape", cx));
+    wait_state(vcx, store, "the staging to be cleared", |state| {
+        state.timeline.room_id.as_deref() == Some(room) && state.timeline.staged_uploads.is_empty()
+    });
+    settle(vcx);
+}
+
+struct TwoComposers {
+    room: Entity<Composer>,
+    thread: Entity<Composer>,
+}
+
+impl Render for TwoComposers {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        v_flex().child(self.room.clone()).child(self.thread.clone())
+    }
+}
+
+fn replace_text(composer: &Entity<Composer>, text: &str, vcx: &mut VisualTestContext) {
+    use gpui_kit::component::input::InputContent;
+    vcx.update(|window, cx| {
+        composer.update(cx, |composer, cx| {
+            composer.field().update(cx, |field, cx| {
+                field.set_content(InputContent::new(text.to_owned()), window, cx)
+            });
+        });
+    });
 }
 
 /// Drops `paths` on the composer the way the platform reports a file drop.
@@ -519,4 +724,316 @@ fn staged_files_open_a_dialog_that_fills_the_window(cx: &mut TestAppContext) {
     settle(vcx);
     assert!(!open(vcx));
     assert_eq!(draft(vcx), "a draft");
+}
+
+/// #2882: the picker stages a single attachment with the live room draft
+/// already in the Preparing caption, keeps it to Ready, and leaves the draft
+/// in the composer when staging is canceled.
+#[gpui_kit::test]
+fn a_picked_file_takes_the_live_room_draft_before_persistence(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("attach-live-picker");
+    let picked = scratch.file("picked.txt", b"picked");
+    let (store, core) = live_store(cx, &scratch, ROOM, None);
+    let (composer, vcx) = open_live(
+        cx,
+        store.clone(),
+        TimelineKey::room(AccountKey("@me:example.invalid".into()), ROOM),
+    );
+    let text = "Notes for the attachment";
+    let seeded = ComposerDocument::from_plain_text(text);
+    vcx.update(|window, cx| composer.update(cx, |c, cx| c.type_text(text, window, cx)));
+
+    let barrier = core.install_preparation_barrier();
+    pick(vcx, &composer, vec![picked]);
+    let preparing = wait_state(vcx, &store, "the attachment preparing", |state| {
+        state.timeline.staged_uploads.len() == 1
+            && matches!(
+                state.timeline.staged_uploads[0].preparation,
+                StagedUploadPreparation::Preparing
+            )
+    });
+    assert_eq!(
+        preparing.timeline.staged_uploads[0].caption,
+        Some(seeded.clone())
+    );
+    assert!(
+        preparing
+            .composer_drafts
+            .rooms
+            .get(ROOM)
+            .is_none_or(|stored| stored != &seeded),
+        "the caption must come from the live composer before draft persistence"
+    );
+    let caption = wait_caption(&composer, vcx);
+    assert_eq!(caption_text(&caption, vcx), text);
+    assert_eq!(draft(&composer, vcx), text);
+
+    barrier.release();
+    let ready = wait_room_ready(vcx, &store, 1);
+    assert_eq!(ready.timeline.staged_uploads[0].caption, Some(seeded));
+    assert_eq!(caption_text(&caption, vcx), text);
+    assert_eq!(draft(&composer, vcx), text);
+    cancel_staging(vcx, &store, ROOM);
+    assert_eq!(draft(&composer, vcx), text);
+}
+
+/// #2882: the drop path uses the live room draft for a single attachment.
+#[gpui_kit::test]
+fn a_dropped_file_takes_the_live_room_draft(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("attach-live-drop");
+    let dropped = scratch.file("dropped.txt", b"dropped");
+    let (store, _core) = live_store(cx, &scratch, ROOM, None);
+    let (composer, vcx) = open_live(
+        cx,
+        store.clone(),
+        TimelineKey::room(AccountKey("@me:example.invalid".into()), ROOM),
+    );
+    let text = "Draft for the dropped file";
+    let seeded = ComposerDocument::from_plain_text(text);
+    vcx.update(|window, cx| composer.update(cx, |c, cx| c.type_text(text, window, cx)));
+
+    drop_files(vcx, &[&dropped]);
+    let ready = wait_room_ready(vcx, &store, 1);
+    assert_eq!(ready.timeline.staged_uploads[0].caption, Some(seeded));
+    let caption = wait_caption(&composer, vcx);
+    assert_eq!(caption_text(&caption, vcx), text);
+    assert_eq!(draft(&composer, vcx), text);
+    cancel_staging(vcx, &store, ROOM);
+    assert_eq!(draft(&composer, vcx), text);
+}
+
+/// #2882: the paste path uses the live room draft for a single attachment.
+#[gpui_kit::test]
+fn a_pasted_file_takes_the_live_room_draft(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("attach-live-paste");
+    let pasted = scratch.file("pasted.txt", b"pasted");
+    let (store, _core) = live_store(cx, &scratch, ROOM, None);
+    let (composer, vcx) = open_live(
+        cx,
+        store.clone(),
+        TimelineKey::room(AccountKey("@me:example.invalid".into()), ROOM),
+    );
+    let text = "Draft for the pasted file";
+    let seeded = ComposerDocument::from_plain_text(text);
+    vcx.update(|window, cx| {
+        composer.update(cx, |c, cx| {
+            c.focus(window, cx);
+            c.type_text(text, window, cx);
+        });
+    });
+
+    paste(
+        vcx,
+        ClipboardItem {
+            entries: vec![external_path(&pasted)],
+        },
+    );
+    let ready = wait_room_ready(vcx, &store, 1);
+    assert_eq!(ready.timeline.staged_uploads[0].caption, Some(seeded));
+    let caption = wait_caption(&composer, vcx);
+    assert_eq!(caption_text(&caption, vcx), text);
+    assert_eq!(draft(&composer, vcx), text);
+    cancel_staging(vcx, &store, ROOM);
+    assert_eq!(draft(&composer, vcx), text);
+}
+
+/// #2882: a room attachment and a thread attachment each take their own live
+/// composer draft, and neither draft leaks into the other target.
+#[gpui_kit::test]
+fn room_and_thread_composers_seed_their_own_drafts(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("attach-live-isolation");
+    let room_file = scratch.file("room.txt", b"room");
+    let thread_file = scratch.file("thread.txt", b"thread");
+    let (store, _core) = live_store(cx, &scratch, ROOM, Some(THREAD_ROOT));
+    let account = AccountKey("@me:example.invalid".into());
+    let room_key = TimelineKey::room(account.clone(), ROOM);
+    let thread_key = TimelineKey {
+        account_key: account,
+        kind: TimelineKind::Thread {
+            room_id: ROOM.into(),
+            root_event_id: THREAD_ROOT.into(),
+        },
+    };
+    let mut room = None;
+    let mut thread = None;
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        let room_view =
+            cx.new(|cx| Composer::new(store.clone(), room_key, "Message".into(), window, cx));
+        let thread_view =
+            cx.new(|cx| Composer::new(store.clone(), thread_key, "Reply".into(), window, cx));
+        room = Some(room_view.clone());
+        thread = Some(thread_view.clone());
+        let view = cx.new(|_| TwoComposers {
+            room: room_view,
+            thread: thread_view,
+        });
+        Root::new(view, window, cx)
+    });
+    let room = room.unwrap();
+    let thread = thread.unwrap();
+    vcx.update(|window, cx| {
+        room.update(cx, |c, cx| c.type_text("room draft", window, cx));
+        thread.update(cx, |c, cx| c.focus(window, cx));
+        thread.update(cx, |c, cx| c.type_text("thread draft", window, cx));
+    });
+    assert_eq!(draft(&room, vcx), "room draft");
+    assert_eq!(draft(&thread, vcx), "thread draft");
+
+    pick(vcx, &room, vec![room_file]);
+    let staged = wait_room_ready(vcx, &store, 1);
+    assert_eq!(
+        staged.timeline.staged_uploads[0].caption,
+        Some(ComposerDocument::from_plain_text("room draft"))
+    );
+    assert!(matches!(
+        &staged.thread,
+        ThreadPaneState::Open { staged_uploads, .. } if staged_uploads.is_empty()
+    ));
+    assert_eq!(draft(&room, vcx), "room draft");
+    assert_eq!(draft(&thread, vcx), "thread draft");
+    let caption = wait_caption(&room, vcx);
+    assert_eq!(caption_text(&caption, vcx), "room draft");
+
+    pick(vcx, &thread, vec![thread_file]);
+    let staged = wait_state(vcx, &store, "the thread attachment ready", |state| {
+        matches!(
+            &state.thread,
+            ThreadPaneState::Open { staged_uploads, .. }
+                if staged_uploads.len() == 1
+                    && matches!(
+                        staged_uploads[0].preparation,
+                        StagedUploadPreparation::Ready { .. }
+                    )
+        )
+    });
+    let ThreadPaneState::Open { staged_uploads, .. } = &staged.thread else {
+        unreachable!();
+    };
+    assert_eq!(
+        staged_uploads[0].caption,
+        Some(ComposerDocument::from_plain_text("thread draft"))
+    );
+    assert_eq!(staged.timeline.staged_uploads.len(), 1);
+    assert_eq!(
+        staged.timeline.staged_uploads[0].caption,
+        Some(ComposerDocument::from_plain_text("room draft"))
+    );
+    assert_eq!(draft(&room, vcx), "room draft");
+    assert_eq!(draft(&thread, vcx), "thread draft");
+}
+
+/// #2882: Core's existing caption guards stay in force: empty or whitespace
+/// drafts, multi-file batches, and files added to an already-populated list
+/// are not seeded, and the draft stays in the composer.
+#[gpui_kit::test]
+fn staging_keeps_core_rules_for_empty_whitespace_batches_and_later_files(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("attach-live-guards");
+    let one = scratch.file("one.txt", b"one");
+    let two = scratch.file("two.txt", b"two");
+    let (store, _core) = live_store(cx, &scratch, ROOM, None);
+    let (composer, vcx) = open_live(
+        cx,
+        store.clone(),
+        TimelineKey::room(AccountKey("@me:example.invalid".into()), ROOM),
+    );
+
+    // Empty draft.
+    pick(vcx, &composer, vec![one.clone()]);
+    let ready = wait_room_ready(vcx, &store, 1);
+    assert_eq!(ready.timeline.staged_uploads[0].caption, None);
+    let caption = wait_caption(&composer, vcx);
+    assert_eq!(caption_text(&caption, vcx), "");
+    cancel_staging(vcx, &store, ROOM);
+
+    // Whitespace-only draft.
+    vcx.update(|window, cx| composer.update(cx, |c, cx| c.type_text("   ", window, cx)));
+    pick(vcx, &composer, vec![one.clone()]);
+    let ready = wait_room_ready(vcx, &store, 1);
+    assert_eq!(ready.timeline.staged_uploads[0].caption, None);
+    cancel_staging(vcx, &store, ROOM);
+    assert_eq!(draft(&composer, vcx), "   ");
+    replace_text(&composer, "", vcx);
+
+    // Several files in one batch.
+    vcx.update(|window, cx| composer.update(cx, |c, cx| c.type_text("batch draft", window, cx)));
+    pick(vcx, &composer, vec![one.clone(), two.clone()]);
+    let ready = wait_room_ready(vcx, &store, 2);
+    assert!(
+        ready
+            .timeline
+            .staged_uploads
+            .iter()
+            .all(|item| item.caption.is_none())
+    );
+    assert_eq!(draft(&composer, vcx), "batch draft");
+    cancel_staging(vcx, &store, ROOM);
+    assert_eq!(draft(&composer, vcx), "batch draft");
+
+    // Files added to an already-populated staging list are not seeded.
+    pick(vcx, &composer, vec![one]);
+    let ready = wait_room_ready(vcx, &store, 1);
+    assert_eq!(
+        ready.timeline.staged_uploads[0].caption,
+        Some(ComposerDocument::from_plain_text("batch draft"))
+    );
+    pick(vcx, &composer, vec![two]);
+    let ready = wait_room_ready(vcx, &store, 2);
+    assert_eq!(
+        ready.timeline.staged_uploads[0].caption,
+        Some(ComposerDocument::from_plain_text("batch draft"))
+    );
+    assert_eq!(ready.timeline.staged_uploads[1].caption, None);
+    assert_eq!(draft(&composer, vcx), "batch draft");
+    cancel_staging(vcx, &store, ROOM);
+    assert_eq!(draft(&composer, vcx), "batch draft");
+}
+
+/// #2882: a caption edited while the attachment is still preparing is not
+/// overwritten when preparation settles.
+#[gpui_kit::test]
+fn a_caption_edited_while_preparing_is_preserved(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("attach-live-caption-edit");
+    let file = scratch.file("fixture.txt", b"fixture");
+    let (store, core) = live_store(cx, &scratch, ROOM, None);
+    let (composer, vcx) = open_live(
+        cx,
+        store.clone(),
+        TimelineKey::room(AccountKey("@me:example.invalid".into()), ROOM),
+    );
+    let text = "Notes for the attachment";
+    let seeded = ComposerDocument::from_plain_text(text);
+    vcx.update(|window, cx| composer.update(cx, |c, cx| c.type_text(text, window, cx)));
+    let barrier = core.install_preparation_barrier();
+    pick(vcx, &composer, vec![file]);
+    let preparing = wait_state(vcx, &store, "the attachment preparing", |state| {
+        state.timeline.staged_uploads.len() == 1
+            && matches!(
+                state.timeline.staged_uploads[0].preparation,
+                StagedUploadPreparation::Preparing
+            )
+            && state.timeline.staged_uploads[0].caption.is_some()
+    });
+    assert_eq!(
+        preparing.timeline.staged_uploads[0].caption,
+        Some(seeded.clone())
+    );
+    let caption = wait_caption(&composer, vcx);
+    assert_eq!(caption_text(&caption, vcx), text);
+
+    vcx.simulate_input(" edited");
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        caption_text(&caption, vcx),
+        "Notes for the attachment edited"
+    );
+
+    barrier.release();
+    let ready = wait_room_ready(vcx, &store, 1);
+    assert_eq!(ready.timeline.staged_uploads[0].caption, Some(seeded));
+    assert_eq!(
+        caption_text(&caption, vcx),
+        "Notes for the attachment edited"
+    );
+    assert_eq!(draft(&composer, vcx), text);
 }
