@@ -7,7 +7,7 @@ use futures::StreamExt as _;
 use gpui_kit::*;
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
-    protocol::{CoreEvent, CoreFailure, RequestId, TimelineEvent},
+    protocol::{CoreCommand, CoreEvent, CoreFailure, RequestId, TimelineEvent},
     state::AppState,
 };
 
@@ -119,6 +119,30 @@ impl Store {
     /// Reports a failure of `request` to the user as "Could not {action}".
     pub fn watch(&mut self, request: RequestId, action: impl Into<SharedString>) {
         self.watched.insert(request, action.into());
+    }
+
+    /// Sends the user's command and reports its failure as "Could not {action}".
+    pub fn send_watched(
+        &mut self,
+        action: impl Into<SharedString>,
+        build: impl FnOnce(RequestId) -> CoreCommand,
+    ) -> RequestId {
+        #[cfg(feature = "local-qa")]
+        let mut recorded = None;
+        let request = self.bridge.send(|request_id| {
+            let command = build(request_id);
+            #[cfg(feature = "local-qa")]
+            {
+                recorded = Some(DispatchedCommand::from_core(&command));
+            }
+            command
+        });
+        #[cfg(feature = "local-qa")]
+        if let Some(command) = recorded {
+            self.record_command(command);
+        }
+        self.watch(request, action);
+        request
     }
 
     pub fn take_watched(&mut self, request: &RequestId) -> Option<SharedString> {

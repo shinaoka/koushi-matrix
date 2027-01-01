@@ -137,13 +137,19 @@ fn sign_out_hint_id(has_manage_url: bool, can_sign_out: bool) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AlertRetry {
+    SecureBackup,
+    Sync,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct RuntimeAlert {
     id: &'static str,
     title: SharedString,
     detail: SharedString,
     warning: bool,
-    retry_secure_backup: bool,
+    retry: Option<AlertRetry>,
 }
 
 fn runtime_alerts(state: &AppState) -> Vec<RuntimeAlert> {
@@ -179,7 +185,7 @@ fn runtime_alerts(state: &AppState) -> Vec<RuntimeAlert> {
             title: t("sessionStatus.runtimeAlertSecureBackup"),
             detail,
             warning: true,
-            retry_secure_backup: true,
+            retry: Some(AlertRetry::SecureBackup),
         });
     }
     match &state.sync {
@@ -192,14 +198,14 @@ fn runtime_alerts(state: &AppState) -> Vec<RuntimeAlert> {
                 reason,
             ),
             warning: true,
-            retry_secure_backup: false,
+            retry: state.sync.offers_retry().then_some(AlertRetry::Sync),
         }),
         SyncState::Failed { reason } => alerts.push(RuntimeAlert {
             id: "runtime-alert-sync",
             title: t("sessionStatus.sync"),
             detail: crate::sidebar::sync_text("sync.failed", "sync.failedWithReason", reason),
             warning: false,
-            retry_secure_backup: false,
+            retry: state.sync.offers_retry().then_some(AlertRetry::Sync),
         }),
         SyncState::Starting | SyncState::Running | SyncState::Stopped => {}
     }
@@ -219,7 +225,7 @@ fn runtime_alerts(state: &AppState) -> Vec<RuntimeAlert> {
             }),
             detail: current_session_failure_text(*kind),
             warning: connectivity,
-            retry_secure_backup: false,
+            retry: None,
         });
     }
     alerts
@@ -296,6 +302,12 @@ impl SessionsPage {
     /// Called when the page is left: a shown access token is hidden.
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         self.token.update(cx, |token, cx| token.hide(cx));
+    }
+
+    fn restart_sync(&mut self, cx: &mut Context<Self>) {
+        ui::send(&self.store, cx, t("action.restartSync"), |request_id| {
+            CoreCommand::Sync(SyncCommand::Restart { request_id })
+        });
     }
 
     fn retry_secure_backup(&mut self, cx: &mut Context<Self>) {
@@ -562,7 +574,9 @@ impl Render for SessionsPage {
             _ => String::new(),
         };
         let can_restart = match &state.sync {
-            SyncState::Stopped | SyncState::Failed { .. } => true,
+            SyncState::Stopped => true,
+            // An authentication failure needs a sign-in, not a restart.
+            SyncState::Failed { .. } => state.sync.offers_retry(),
             SyncState::Reconnecting { reason } => reason != "sync_failed_auth",
             SyncState::Starting | SyncState::Running => false,
         };
@@ -618,22 +632,26 @@ impl Render for SessionsPage {
                                             crate::ui::muted(alert.detail.clone(), cx)
                                                 .test_text(alert.detail),
                                         )
-                                        .when(alert.retry_secure_backup, |col| {
-                                            col.child(
-                                                h_flex().child(
-                                                    Button::new(
-                                                        "runtime-alert-retry-secure-backup",
-                                                    )
-                                                    .outline()
-                                                    .small()
-                                                    .label(t("gate.secureBackupRetry"))
-                                                    .loading(retrying_secure_backup)
-                                                    .disabled(retrying_secure_backup)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.retry_secure_backup(cx);
-                                                    })),
-                                                ),
-                                            )
+                                        .when_some(alert.retry, |col, retry| {
+                                            let button = match retry {
+                                                AlertRetry::SecureBackup => {
+                                                    Button::new("runtime-alert-retry-secure-backup")
+                                                        .label(t("gate.secureBackupRetry"))
+                                                        .loading(retrying_secure_backup)
+                                                        .disabled(retrying_secure_backup)
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.retry_secure_backup(cx);
+                                                        }))
+                                                }
+                                                AlertRetry::Sync => {
+                                                    Button::new("runtime-alert-retry-sync")
+                                                        .label(t("sessionStatus.retry"))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.restart_sync(cx);
+                                                        }))
+                                                }
+                                            };
+                                            col.child(h_flex().child(button.outline().small()))
                                         })
                                 })),
                         )
@@ -686,16 +704,7 @@ impl Render for SessionsPage {
                                         .small()
                                         .label(t("action.restartSync"))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            ui::send(
-                                                &this.store,
-                                                cx,
-                                                t("action.restartSync"),
-                                                |request_id| {
-                                                    CoreCommand::Sync(SyncCommand::Restart {
-                                                        request_id,
-                                                    })
-                                                },
-                                            );
+                                            this.restart_sync(cx);
                                         })),
                                 )
                             })
@@ -1200,8 +1209,9 @@ mod tests {
         let alerts = runtime_alerts(&state);
         assert_eq!(alerts.len(), 3);
         assert_eq!(alerts[0].title, t("sessionStatus.runtimeAlertSecureBackup"));
-        assert!(alerts[0].retry_secure_backup);
+        assert_eq!(alerts[0].retry, Some(AlertRetry::SecureBackup));
         assert_eq!(alerts[1].title, t("sessionStatus.sync"));
+        assert_eq!(alerts[1].retry, None, "heals by itself");
         assert_eq!(alerts[2].title, t("sessionStatus.connectionUnavailable"));
         assert_eq!(alerts[2].detail, t("sessionStatus.failureTimedOut"));
 
