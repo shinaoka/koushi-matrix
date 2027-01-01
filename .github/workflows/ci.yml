@@ -323,7 +323,7 @@ jobs:
       - name: Submodule sync guard
         run: node scripts/check-sdk-submodule.mjs
       - name: SDK upstream and advisory checker tests
-        run: node --test scripts/sdk-upstream-main-check.test.mjs scripts/sdk-security-advisory-check.test.mjs
+        run: node --test scripts/sdk-upstream-main-check.test.mjs scripts/sdk-security-advisory-check.test.mjs scripts/sdk-fork-delta.test.mjs
       - name: Native client release rules
         run: node --test scripts/native-release.test.mjs
       - name: Native Windows installer scheme and updater arguments
