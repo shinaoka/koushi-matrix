@@ -61,6 +61,46 @@ pub enum BridgeMsg {
 
 pub use sign_in::{LoginRefusal, is_loopback};
 
+/// Test-only Core owned by a [`Bridge::start_isolated`] bridge.
+#[cfg(feature = "local-qa")]
+pub struct IsolatedCore {
+    runtime: Option<tokio::runtime::Runtime>,
+    core: Option<Arc<koushi_core::CoreRuntime>>,
+    /// Keeps the temporary data and credential directories alive.
+    _stores: Option<koushi_core::runtime::IsolatedStores>,
+}
+
+#[cfg(feature = "local-qa")]
+impl IsolatedCore {
+    /// Injects reducer actions into Core, as an actor side effect would.
+    pub fn inject_actions(&self, actions: Vec<koushi_state::AppAction>) {
+        if let (Some(runtime), Some(core)) = (&self.runtime, &self.core) {
+            runtime.block_on(core.inject_actions(actions));
+        }
+    }
+
+    /// Pauses media preparation after the Preparing publication, for checks
+    /// that need to observe it.
+    pub fn install_preparation_barrier(
+        &self,
+    ) -> koushi_core::media_staging::PreparationBarrierForTesting {
+        self.core
+            .as_ref()
+            .expect("isolated Core is running")
+            .media_staging()
+            .install_preparation_barrier_for_testing()
+    }
+}
+
+#[cfg(feature = "local-qa")]
+impl Drop for IsolatedCore {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_timeout(Duration::from_secs(2));
+        }
+    }
+}
+
 type Attach = Arc<dyn Fn() -> Option<CoreConnection> + Send + Sync>;
 type OpenElsewhere = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 
@@ -93,6 +133,54 @@ impl Bridge {
         let (mut bridge, rx) = accounts.open();
         bridge.owner = Some(accounts);
         Ok((bridge, rx))
+    }
+
+    /// A single isolated Core with fresh temporary stores, for headless checks
+    /// that stage files without a homeserver. The returned [`IsolatedCore`]
+    /// keeps the runtime alive and injects reducer actions into it.
+    #[cfg(feature = "local-qa")]
+    pub fn start_isolated(
+        paste_dir: PathBuf,
+    ) -> std::io::Result<(Self, mpsc::UnboundedReceiver<BridgeMsg>, IsolatedCore)> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("koushi-core-test")
+            .thread_stack_size(8 * 1024 * 1024)
+            .build()?;
+        let (bridge, rx, core, stores) = {
+            let _guard = runtime.enter();
+            let (core, stores) = koushi_core::CoreRuntime::start_isolated_with_event_capacity(64);
+            let core = Arc::new(core);
+            let commands = core.attach_without_events();
+            let events = core.attach();
+            let attach_core = Arc::clone(&core);
+            let attach: Attach = Arc::new(move || Some(attach_core.attach()));
+            let open_elsewhere: OpenElsewhere = Arc::new(|_, _| false);
+            let tab = koushi_core::account_runtime_manager::AccountTabId::from_string(
+                "account:@me:example.invalid".to_owned(),
+            );
+            let (bridge, rx) = Bridge::over(
+                runtime.handle().clone(),
+                commands,
+                events,
+                attach,
+                open_elsewhere,
+                true,
+                tab,
+                std::sync::Weak::new(),
+                paste_dir,
+            );
+            (bridge, rx, core, stores)
+        };
+        Ok((
+            bridge,
+            rx,
+            IsolatedCore {
+                runtime: Some(runtime),
+                core: Some(core),
+                _stores: Some(stores),
+            },
+        ))
     }
 
     /// `conn` and `events` are connections of the account, `events` the one
