@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  bodyClosesIssue,
   effectiveRunStartMs,
   extractCloseInfo,
   isGitAncestor,
@@ -24,7 +25,6 @@ const REPO = "shinaoka/koushi-matrix";
 const PRE_FIX_SHA = "102ee397f36c65b672c8c3995b186322572e43f9";
 const CLOSE_COMMIT_SHA = "09371482e27a460331c09a1f78a7c3e8a2512325";
 const POST_FIX_SHA = "decfed3d7a5113faebcf606aaf67fa892ce09672";
-const UNRELATED_SHA = "729ba9d63e0ace43f751b07dd64fc36399c0d5a3";
 
 function initTempGitRepo() {
   const dir = mkdtempSync(join(tmpdir(), "nightly-qa-reopen-guard-"));
@@ -98,10 +98,54 @@ function workflowJobSource(workflow, jobName) {
   return workflow.slice(start, end);
 }
 
+function crossReferencedPr({
+  number,
+  mergedAt,
+  body,
+  repo = REPO,
+  defaultBranch = "main"
+}) {
+  return {
+    event: "cross-referenced",
+    source: {
+      type: "issue",
+      issue: {
+        number,
+        body,
+        repository: {
+          full_name: repo,
+          default_branch: defaultBranch
+        },
+        pull_request: {
+          merged_at: mergedAt
+        }
+      }
+    }
+  };
+}
+
+test("bodyClosesIssue matches GitHub closing keywords and ignores references or code spans", () => {
+  assert.equal(bodyClosesIssue("Closes #2779", 2779, REPO), true);
+  assert.equal(bodyClosesIssue("fixes: shinaoka/koushi-matrix#2779\n", 2779, REPO), true);
+  assert.equal(
+    bodyClosesIssue("Resolves https://github.com/shinaoka/koushi-matrix/issues/2779.", 2779, REPO),
+    true
+  );
+  assert.equal(bodyClosesIssue("Refs #2779", 2779, REPO), false);
+  assert.equal(bodyClosesIssue("Closes #27790", 2779, REPO), false);
+  assert.equal(bodyClosesIssue("Closes other/repo#2779", 2779, REPO), false);
+  assert.equal(bodyClosesIssue("Explains `Closes #2779` in docs", 2779, REPO), false);
+  assert.equal(bodyClosesIssue("```\nCloses #2779\n```", 2779, REPO), false);
+  assert.equal(bodyClosesIssue("Unfixed #2779", 2779, REPO), false);
+});
+
 test("pre-fix run head (ancestor of close commit) does not reopen the closed issue (#2779 shape)", () => {
-  // Mirrors issue #2779 / PR #2852: GitHub emitted `referenced` with the merge
-  // commit 1 s before `closed` (whose own `commit_id` is null).
   const events = [
+    crossReferencedPr({
+      number: 2852,
+      mergedAt: "2026-12-31T00:15:34Z",
+      body: `Closes ${REPO}#2779\n\nFix timeline_stress predicate.`
+    }),
     {
       event: "referenced",
       commit_id: CLOSE_COMMIT_SHA,
@@ -115,15 +159,22 @@ test("pre-fix run head (ancestor of close commit) does not reopen the closed iss
     }
   ];
 
+  const info = extractCloseInfo(events, { repo: REPO, issueNumber: 2779 });
+  assert.equal(info.closeCommit, null);
+  assert.equal(info.closingPrNumber, 2852);
+  assert.equal(info.closingPrDefaultBranch, "main");
+
   const decision = shouldReopenClosedIssue({
     runHeadSha: PRE_FIX_SHA,
     runCreatedAt: "2026-12-30T23:24:00Z",
     runStartedAt: "2026-12-30T23:24:00Z",
     issueClosedAt: "2026-12-31T00:15:36Z",
     events,
+    closingCommitSha: CLOSE_COMMIT_SHA,
     isAncestor: (ancestor, descendant) =>
       ancestor === CLOSE_COMMIT_SHA && descendant === POST_FIX_SHA,
-    repo: REPO
+    repo: REPO,
+    issueNumber: 2779
   });
 
   assert.deepEqual(decision, {
@@ -136,12 +187,11 @@ test("pre-fix run head (ancestor of close commit) does not reopen the closed iss
 
 test("post-fix run head containing the close commit reopens a still-failing issue", () => {
   const events = [
-    {
-      event: "referenced",
-      commit_id: CLOSE_COMMIT_SHA,
-      commit_url: `https://api.github.com/repos/${REPO}/commits/${CLOSE_COMMIT_SHA}`,
-      created_at: "2026-12-31T00:15:35Z"
-    },
+    crossReferencedPr({
+      number: 2852,
+      mergedAt: "2026-12-31T00:15:34Z",
+      body: `Closes ${REPO}#2779`
+    }),
     {
       event: "closed",
       commit_id: null,
@@ -155,9 +205,11 @@ test("post-fix run head containing the close commit reopens a still-failing issu
     runStartedAt: "2026-12-31T18:00:00Z",
     issueClosedAt: "2026-12-31T00:15:36Z",
     events,
+    closingCommitSha: CLOSE_COMMIT_SHA,
     isAncestor: (ancestor, descendant) =>
       ancestor === CLOSE_COMMIT_SHA && descendant === POST_FIX_SHA,
-    repo: REPO
+    repo: REPO,
+    issueNumber: 2779
   });
 
   assert.deepEqual(decision, {
@@ -183,7 +235,8 @@ test("direct commit_id on the closed event takes precedence and gates reopen", (
     runStartedAt: "2026-12-31T02:00:00Z",
     events,
     isAncestor: () => false,
-    repo: REPO
+    repo: REPO,
+    issueNumber: 2779
   });
   assert.equal(stale.reopen, false);
   assert.equal(stale.reason, "head_missing_close_commit");
@@ -195,78 +248,112 @@ test("direct commit_id on the closed event takes precedence and gates reopen", (
     runStartedAt: "2026-12-31T00:15:35Z",
     events,
     isAncestor: (ancestor, descendant) => ancestor === descendant,
-    repo: REPO
+    repo: REPO,
+    issueNumber: 2779
   });
   assert.equal(regressed.reopen, true);
   assert.equal(regressed.reason, "head_contains_close_commit");
 });
 
-test("referenced event emitted in the same second after closed is still matched (#2879 shape)", () => {
-  const info = extractCloseInfo(
-    [
-      {
-        event: "referenced",
-        commit_id: UNRELATED_SHA,
-        commit_url: `https://api.github.com/repos/${REPO}/commits/${UNRELATED_SHA}`,
-        created_at: "2026-12-31T10:00:00Z"
-      },
-      {
-        event: "closed",
-        commit_id: null,
-        created_at: "2026-12-31T18:10:53Z"
-      },
-      {
-        event: "referenced",
-        commit_id: CLOSE_COMMIT_SHA,
-        commit_url: `https://api.github.com/repos/${REPO}/commits/${CLOSE_COMMIT_SHA}`,
-        created_at: "2026-12-31T18:10:53Z"
-      }
-    ],
-    { repo: REPO }
-  );
-  assert.equal(info.closeCommit, CLOSE_COMMIT_SHA);
-  assert.equal(info.closeCommitSource, "referenced_event");
+test("bare referenced commit within 60 s of a manual close does not override the timestamp check", () => {
+  // Commit merely mentions #2779, run starts on that commit, then someone
+  // manually closes #2779 within 60 s -> must NOT reopen.
+  const events = [
+    {
+      event: "referenced",
+      commit_id: PRE_FIX_SHA,
+      commit_url: `https://api.github.com/repos/${REPO}/commits/${PRE_FIX_SHA}`,
+      created_at: "2026-12-31T10:00:00Z"
+    },
+    {
+      event: "closed",
+      commit_id: null,
+      created_at: "2026-12-31T10:00:30Z"
+    }
+  ];
+
+  const info = extractCloseInfo(events, { repo: REPO, issueNumber: 2779 });
+  assert.equal(info.closeCommit, null);
+  assert.equal(info.closingPrNumber, null);
+
+  const decision = shouldReopenClosedIssue({
+    runHeadSha: PRE_FIX_SHA,
+    runCreatedAt: "2026-12-31T10:00:05Z",
+    runStartedAt: "2026-12-31T10:00:05Z",
+    events,
+    isAncestor: () => true,
+    repo: REPO,
+    issueNumber: 2779
+  });
+  assert.deepEqual(decision, {
+    reopen: false,
+    reason: "closed_after_run_started",
+    closeCommit: null,
+    closedAt: "2026-12-31T10:00:30Z"
+  });
 });
 
-test("old unrelated referenced commits outside the close window are ignored", () => {
-  const info = extractCloseInfo(
+test("cross-referenced PRs that merely mention the issue, come from forks, or predate a reopen are ignored", () => {
+  // Merged PR whose body only references the issue (`Refs #2779`), not closes it.
+  const refOnlyInfo = extractCloseInfo(
     [
-      {
-        event: "referenced",
-        commit_id: UNRELATED_SHA,
-        commit_url: `https://api.github.com/repos/${REPO}/commits/${UNRELATED_SHA}`,
-        created_at: "2026-12-30T10:00:00Z"
-      },
-      {
-        event: "closed",
-        commit_id: null,
-        created_at: "2026-12-31T14:20:32Z"
-      }
+      crossReferencedPr({
+        number: 2850,
+        mergedAt: "2026-12-31T10:00:00Z",
+        body: "Refs #2779"
+      }),
+      { event: "closed", commit_id: null, created_at: "2026-12-31T10:00:20Z" }
     ],
-    { repo: REPO }
+    { repo: REPO, issueNumber: 2779 }
   );
-  assert.equal(info.closeCommit, null);
-  assert.equal(info.closedAt, "2026-12-31T14:20:32Z");
-});
+  assert.equal(refOnlyInfo.closingPrNumber, null);
 
-test("referenced commits from a fork repository are ignored", () => {
-  const info = extractCloseInfo(
+  // Fork repository PR is ignored.
+  const forkInfo = extractCloseInfo(
     [
-      {
-        event: "referenced",
-        commit_id: UNRELATED_SHA,
-        commit_url: `https://api.github.com/repos/someone-else/koushi-matrix/commits/${UNRELATED_SHA}`,
-        created_at: "2026-12-31T00:15:35Z"
-      },
-      {
-        event: "closed",
-        commit_id: null,
-        created_at: "2026-12-31T00:15:36Z"
-      }
+      crossReferencedPr({
+        number: 2851,
+        mergedAt: "2026-12-31T10:00:00Z",
+        body: `Closes ${REPO}#2779`,
+        repo: "someone-else/koushi-matrix"
+      }),
+      { event: "closed", commit_id: null, created_at: "2026-12-31T10:00:02Z" }
     ],
-    { repo: REPO }
+    { repo: REPO, issueNumber: 2779 }
   );
-  assert.equal(info.closeCommit, null);
+  assert.equal(forkInfo.closingPrNumber, null);
+
+  // Closing PR merged before an intermediate `reopened` event cannot be
+  // attributed to a later manual close, even within 60 s.
+  const reopenedThenManualInfo = extractCloseInfo(
+    [
+      crossReferencedPr({
+        number: 2852,
+        mergedAt: "2026-12-31T10:00:00Z",
+        body: `Closes ${REPO}#2779`
+      }),
+      { event: "closed", commit_id: null, created_at: "2026-12-31T10:00:02Z" },
+      { event: "reopened", commit_id: null, created_at: "2026-12-31T10:00:20Z" },
+      { event: "closed", commit_id: null, created_at: "2026-12-31T10:00:40Z" }
+    ],
+    { repo: REPO, issueNumber: 2779 }
+  );
+  assert.equal(reopenedThenManualInfo.closingPrNumber, null);
+  assert.equal(reopenedThenManualInfo.closedAt, "2026-12-31T10:00:40Z");
+
+  // Old closing PR outside the close window is ignored.
+  const stalePrInfo = extractCloseInfo(
+    [
+      crossReferencedPr({
+        number: 2852,
+        mergedAt: "2026-12-31T00:15:34Z",
+        body: `Closes ${REPO}#2779`
+      }),
+      { event: "closed", commit_id: null, created_at: "2026-12-31T14:20:32Z" }
+    ],
+    { repo: REPO, issueNumber: 2779 }
+  );
+  assert.equal(stalePrInfo.closingPrNumber, null);
 });
 
 test("without a closing commit, close timestamp vs run start time gates reopen", () => {
@@ -279,7 +366,8 @@ test("without a closing commit, close timestamp vs run start time gates reopen",
     runStartedAt: "2026-12-31T02:00:00Z",
     events,
     isAncestor: () => true,
-    repo: REPO
+    repo: REPO,
+    issueNumber: 2779
   });
   assert.deepEqual(stale, {
     reopen: false,
@@ -302,7 +390,8 @@ test("without a closing commit, close timestamp vs run start time gates reopen",
     runStartedAt: "2026-12-31T18:00:00Z",
     events,
     isAncestor: () => true,
-    repo: REPO
+    repo: REPO,
+    issueNumber: 2779
   });
   assert.deepEqual(fresh, {
     reopen: true,
@@ -331,7 +420,7 @@ test("isGitAncestor verifies ancestry against a real git history and handles unf
   }
 });
 
-test("CLI exits 1 for pre-fix head, 0 for post-fix head, and resolves PR merge commit from timeline", () => {
+test("CLI resolves closing PR before timestamp fallback, guards stale heads, and rejects bare references", () => {
   const { dir, preFixSha, closeCommitSha, postFixSha } = initTempGitRepo();
   const binDir = mkdtempSync(join(tmpdir(), "nightly-qa-reopen-gh-"));
   try {
@@ -347,20 +436,19 @@ test("CLI exits 1 for pre-fix head, 0 for post-fix head, and resolves PR merge c
       });
     };
 
-    const baseResponses = {
+    const prClosedResponses = {
       [`repos/${REPO}/issues/2779`]: { closed_at: "2026-12-31T00:15:36Z" },
-      [`repos/${REPO}/issues/2779/events?per_page=100`]: [
-        {
-          event: "referenced",
-          commit_id: closeCommitSha,
-          commit_url: `https://api.github.com/repos/${REPO}/commits/${closeCommitSha}`,
-          created_at: "2026-12-31T00:15:35Z"
-        },
+      [`repos/${REPO}/issues/2779/timeline?per_page=100`]: [
+        crossReferencedPr({
+          number: 2852,
+          mergedAt: "2026-12-31T00:15:34Z",
+          body: `Closes ${REPO}#2779`
+        }),
         { event: "closed", commit_id: null, created_at: "2026-12-31T00:15:36Z" }
       ],
-      [`repos/${REPO}/actions/runs/52861493016`]: {
-        created_at: "2026-12-30T23:24:00Z",
-        run_started_at: "2026-12-30T23:24:00Z"
+      [`repos/${REPO}/pulls/2852`]: {
+        merge_commit_sha: closeCommitSha,
+        base: { ref: "main" }
       }
     };
 
@@ -372,7 +460,7 @@ test("CLI exits 1 for pre-fix head, 0 for post-fix head, and resolves PR merge c
         `--head-sha=${preFixSha}`,
         "--run-id=52861493016"
       ],
-      baseResponses
+      prClosedResponses
     );
     assert.equal(preFixResult.status, 1, preFixResult.stderr);
     assert.match(preFixResult.stdout, /reopen=false reason=head_missing_close_commit/);
@@ -385,45 +473,87 @@ test("CLI exits 1 for pre-fix head, 0 for post-fix head, and resolves PR merge c
         `--head-sha=${postFixSha}`,
         "--run-id=52861493016"
       ],
-      baseResponses
+      prClosedResponses
     );
     assert.equal(postFixResult.status, 0, postFixResult.stderr);
     assert.match(postFixResult.stdout, /reopen=true reason=head_contains_close_commit/);
 
-    // PR closed issue via PR body only (no `referenced` event), re-run of pre-fix SHA ->
-    // timeline lookup finds the merged PR's merge_commit_sha and blocks reopen.
-    const timelineResult = runCli(
+    // Run starts on the squash-merge commit BEFORE GitHub records `closed`
+    // (closing PR is only in `/timeline`, `closed.commit_id` is null):
+    // must resolve the closing commit before applying the timestamp fallback
+    // and allow reopening (exit 0).
+    const raceResult = runCli(
+      [
+        `--repo=${REPO}`,
+        "--issue=2779",
+        `--head-sha=${closeCommitSha}`,
+        "--run-created-at=2026-12-31T00:15:35Z",
+        "--run-started-at=2026-12-31T00:15:35Z"
+      ],
+      prClosedResponses
+    );
+    assert.equal(raceResult.status, 0, raceResult.stderr);
+    assert.match(raceResult.stdout, /reopen=true reason=head_contains_close_commit/);
+
+    // Run starts on a commit that merely mentions the issue (`referenced` event),
+    // then someone manually closes the issue within 60 s -> must NOT reopen
+    // (bare `referenced` event must not override the manual-close timestamp check).
+    const manualCloseAfterRefResult = runCli(
       [
         `--repo=${REPO}`,
         "--issue=2779",
         `--head-sha=${preFixSha}`,
-        "--run-created-at=2026-12-31T02:00:00Z",
-        "--run-started-at=2026-12-31T02:00:00Z"
+        "--run-id=52861493099"
       ],
       {
-        [`repos/${REPO}/issues/2779`]: { closed_at: "2026-12-31T00:15:36Z" },
-        [`repos/${REPO}/issues/2779/events?per_page=100`]: [
-          { event: "closed", commit_id: null, created_at: "2026-12-31T00:15:36Z" }
-        ],
+        [`repos/${REPO}/issues/2779`]: { closed_at: "2026-12-31T10:00:30Z" },
         [`repos/${REPO}/issues/2779/timeline?per_page=100`]: [
           {
-            event: "cross-referenced",
-            source: {
-              type: "issue",
-              issue: {
-                number: 2852,
-                repository: { full_name: REPO },
-                pull_request: { merged_at: "2026-12-31T00:15:34Z" }
-              }
-            }
+            event: "referenced",
+            commit_id: preFixSha,
+            commit_url: `https://api.github.com/repos/${REPO}/commits/${preFixSha}`,
+            created_at: "2026-12-31T10:00:00Z"
           },
-          { event: "closed", commit_id: null, created_at: "2026-12-31T00:15:36Z" }
+          { event: "closed", commit_id: null, created_at: "2026-12-31T10:00:30Z" }
         ],
-        [`repos/${REPO}/pulls/2852`]: { merge_commit_sha: closeCommitSha }
+        [`repos/${REPO}/actions/runs/52861493099`]: {
+          created_at: "2026-12-31T10:00:05Z",
+          run_started_at: "2026-12-31T10:00:05Z"
+        }
       }
     );
-    assert.equal(timelineResult.status, 1, timelineResult.stderr);
-    assert.match(timelineResult.stdout, /reopen=false reason=head_missing_close_commit/);
+    assert.equal(manualCloseAfterRefResult.status, 1, manualCloseAfterRefResult.stderr);
+    assert.match(manualCloseAfterRefResult.stdout, /reopen=false reason=closed_after_run_started/);
+
+    // PR with `Closes #2779` merged into a non-default branch does not auto-close
+    // the issue, so a subsequent manual close falls back to the timestamp check.
+    const nonDefaultBranchResult = runCli(
+      [
+        `--repo=${REPO}`,
+        "--issue=2779",
+        `--head-sha=${closeCommitSha}`,
+        "--run-created-at=2026-12-31T10:00:05Z",
+        "--run-started-at=2026-12-31T10:00:05Z"
+      ],
+      {
+        [`repos/${REPO}/issues/2779`]: { closed_at: "2026-12-31T10:00:30Z" },
+        [`repos/${REPO}/issues/2779/timeline?per_page=100`]: [
+          crossReferencedPr({
+            number: 2853,
+            mergedAt: "2026-12-31T10:00:00Z",
+            body: `Closes ${REPO}#2779`,
+            defaultBranch: "main"
+          }),
+          { event: "closed", commit_id: null, created_at: "2026-12-31T10:00:30Z" }
+        ],
+        [`repos/${REPO}/pulls/2853`]: {
+          merge_commit_sha: closeCommitSha,
+          base: { ref: "experimental" }
+        }
+      }
+    );
+    assert.equal(nonDefaultBranchResult.status, 1, nonDefaultBranchResult.stderr);
+    assert.match(nonDefaultBranchResult.stdout, /reopen=false reason=closed_after_run_started/);
 
     // Invalid CLI invocation -> exit 2.
     const badArgs = runCli(["--repo=invalid"], {});
