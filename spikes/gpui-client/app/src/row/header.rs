@@ -12,7 +12,7 @@ use koushi_gpui_bridge::{
     state::PresenceKind,
 };
 
-use super::{Env, actions, sender_name};
+use super::{Env, actions, sender_name, status};
 use crate::i18n::{t, tf};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -202,6 +202,8 @@ pub(crate) fn render(
     id: &str,
     size: f32,
     show_name: bool,
+    compact: bool,
+    pinned: bool,
     env: &Env,
     cx: &App,
 ) -> AnyElement {
@@ -264,6 +266,9 @@ pub(crate) fn render(
                     .text_color(theme.success)
                     .child(actions::icon("check").size(px(12.))),
             )
+        })
+        .when(compact && pinned, |this| {
+            this.child(status::compact_pin_badge(id, cx))
         })
         .into_any_element()
 }

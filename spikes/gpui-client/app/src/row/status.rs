@@ -4,6 +4,11 @@
 
 use std::{rc::Rc, sync::Arc, time::Duration};
 
+mod compact;
+pub(crate) use compact::{
+    COMPACT_RIGHT_RESERVE, CompactGeometry, compact_corners, compact_pin_badge,
+};
+
 use gpui_kit::{
     base::TestTextExt as _,
     component::{ActiveTheme as _, h_flex, hover_card::HoverCard, tooltip::Tooltip, v_flex},
@@ -22,7 +27,7 @@ use crate::{
 };
 
 /// A reaction key as text: a custom emoji has no glyph to name.
-fn display_key(key: &str) -> String {
+pub(super) fn display_key(key: &str) -> String {
     if key.starts_with("mxc://") {
         String::from("emoji")
     } else {
@@ -31,7 +36,7 @@ fn display_key(key: &str) -> String {
 }
 
 /// Who reacted with `group`'s emoji, as far as Core lists them.
-fn reactors(env: &Env, group: &ReactionGroup, cx: &App) -> Vec<Person> {
+pub(super) fn reactors(env: &Env, group: &ReactionGroup, cx: &App) -> Vec<Person> {
     let me = actions::own_user_id(env.store.read(cx).state());
     group
         .sender_preview
@@ -45,6 +50,27 @@ fn reactors(env: &Env, group: &ReactionGroup, cx: &App) -> Vec<Person> {
         .collect()
 }
 
+/// One reaction key's visible glyph: the emoji text or its custom image.
+pub(super) fn reaction_glyph(key: &str, size: f32, env: &Env, cx: &mut App) -> AnyElement {
+    let theme = cx.theme().clone();
+    // A custom emoji reacts with its content URI.
+    if key.starts_with("mxc://") {
+        match avatar::emoji_image(&env.store, key, cx) {
+            Some(picture) => img(ImageSource::Render(picture))
+                .size(px(size))
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => div()
+                .size(px(size))
+                .rounded_sm()
+                .bg(theme.muted)
+                .into_any_element(),
+        }
+    } else {
+        div().child(key.to_owned()).into_any_element()
+    }
+}
+
 fn reaction_pill(
     group: &ReactionGroup,
     item: &TimelineItem,
@@ -55,22 +81,7 @@ fn reaction_pill(
     let theme = cx.theme().clone();
     let tokens = crate::theme::tokens(cx);
     let (env, item, emoji) = (env.clone(), item.clone(), group.key.clone());
-    // A custom emoji reacts with its content URI.
-    let glyph = if group.key.starts_with("mxc://") {
-        match avatar::emoji_image(&env.store, &group.key, cx) {
-            Some(picture) => img(ImageSource::Render(picture))
-                .size(px(16.))
-                .object_fit(ObjectFit::Contain)
-                .into_any_element(),
-            None => div()
-                .size(px(16.))
-                .rounded_sm()
-                .bg(theme.muted)
-                .into_any_element(),
-        }
-    } else {
-        div().child(group.key.clone()).into_any_element()
-    };
+    let glyph = reaction_glyph(&group.key, 16., &env, cx);
     let own = group.reacted_by_me;
     h_flex()
         .id(SharedString::from(format!("{id}:chip:{}", group.key)))
@@ -85,6 +96,7 @@ fn reaction_pill(
         .test_support()
         .role(Role::Button)
         .aria_label(SharedString::from(format!("{} {}", group.key, group.count)))
+        .tab_index(0)
         .h(px(STRIP))
         .px(px(8.))
         .gap(px(5.))
@@ -234,9 +246,11 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
         .collect();
     let stack = h_flex()
         .id(SharedString::from(format!("{id}:receipts")))
+        .debug_selector(|| "row-receipts".to_owned())
         .test_support()
         .role(Role::Button)
         .aria_label(tip)
+        .tab_index(0)
         .flex_none()
         .h(px(22.))
         .items_center()
@@ -308,7 +322,7 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
     )
 }
 
-fn pinned(item: &TimelineItem, env: &Env, cx: &App) -> bool {
+pub(crate) fn pinned(item: &TimelineItem, env: &Env, cx: &App) -> bool {
     let TimelineItemId::Event { event_id } = &item.id else {
         return false;
     };

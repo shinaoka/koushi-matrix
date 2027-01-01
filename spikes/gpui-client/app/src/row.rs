@@ -226,6 +226,7 @@ mod reaction_tests {
 #[derive(Default)]
 pub(crate) struct RowUi {
     pub hovered: bool,
+    pub toolbar_hovered: bool,
     pub menu_open: bool,
     pub more_open: bool,
     pub media_hovered: bool,
@@ -237,6 +238,10 @@ pub(crate) struct RowUi {
 }
 
 impl RowUi {
+    pub fn hovered(&self) -> bool {
+        self.hovered || self.toolbar_hovered
+    }
+
     pub fn popup_open(&self) -> bool {
         self.menu_open || self.more_open
     }
@@ -470,10 +475,20 @@ fn notice_row(
     });
     let (hovered, popup_open) = {
         let ui = ui.read(cx);
-        (ui.hovered, ui.popup_open())
+        (ui.hovered(), ui.popup_open())
     };
     let controls = ((hovered || popup_open) && matches!(item.id, TimelineItemId::Event { .. }))
-        .then(|| toolbar::render(item, id, false, true, &ui, env, cx));
+        .then(|| {
+            toolbar::render(
+                item,
+                id,
+                false,
+                toolbar::Placement::InlineNotice,
+                &ui,
+                env,
+                cx,
+            )
+        });
     let hover_ui = ui.clone();
     let (name, rest) = notice_parts(item).unwrap_or_else(|| {
         // A bot's notice keeps what it wrote.
@@ -980,11 +995,12 @@ fn message_row(
     });
     let (hovered, popup_open) = {
         let ui = ui.read(cx);
-        (ui.hovered, ui.popup_open())
+        (ui.hovered(), ui.popup_open())
     };
     let theme = cx.theme().clone();
     let tokens = crate::theme::tokens(cx);
     let name = sender_name(item);
+    let geometry = m.compact.then(status::CompactGeometry::default);
     // A reply to a thread, shown in the room's own timeline.
     let thread_reply = !props.in_thread
         && item.thread_root.is_some()
@@ -1010,56 +1026,106 @@ fn message_row(
             m.avatar,
             cx,
         );
-        div()
-            .w(px(m.column()))
-            .flex_none()
-            .child(header::profile_button(
-                item,
-                &format!("{id}:avatar"),
-                face,
-                env,
-            ))
+        let avatar_el = header::profile_button(item, &format!("{id}:avatar"), face, env);
+        let avatar_el = if let Some(geometry) = &geometry {
+            let geometry = geometry.clone();
+            div()
+                .relative()
+                .child(avatar_el)
+                .child(
+                    canvas(
+                        move |bounds, _, _| geometry.avatar.set(Some(bounds)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .into_any_element()
+        } else {
+            avatar_el
+        };
+        div().w(px(m.column())).flex_none().child(avatar_el)
+    };
+
+    let pinned = m.compact && status::pinned(item, env, cx);
+    let header_el = header::render(item, id, 16., !grouped, m.compact, pinned, env, cx);
+    let quote_el = quote::view(
+        item,
+        id,
+        props.quoted_file.as_ref(),
+        props.on_screen,
+        env,
+        cx,
+    );
+    let body_el = (!remote_gif::replaces(item, props.on_screen, env, cx))
+        .then(|| body_view(item, id, props.upload, &ui, &m, env, window, cx))
+        .flatten()
+        .map(|body| {
+            div()
+                .debug_selector(|| "row-body".to_owned())
+                .mt(px(3.))
+                .text_size(px(m.body))
+                .line_height(px(m.line_height()))
+                .child(body)
+        });
+    let gif_el = remote_gif::cards(item, id, props.on_screen, env, cx);
+    let thread_open_el = thread_reply.then(|| thread_open(props, id, env, cx));
+    let link_el = link_preview::render(item, id, env, cx);
+    let send_el = send_actions(item, id, env, cx);
+    let summary_el = if props.in_thread {
+        None
+    } else {
+        status::thread_summary(item, id, env, cx)
     };
 
     let mut column = v_flex().flex_1().min_w_0();
     if thread_reply {
         column = column.child(thread_origin(props, cx));
     }
-    column = column
-        .child(header::render(item, id, 16., !grouped, env, cx))
-        .children(quote::view(
-            item,
-            id,
-            props.quoted_file.as_ref(),
-            props.on_screen,
-            env,
-            cx,
-        ))
-        .children(
-            (!remote_gif::replaces(item, props.on_screen, env, cx))
-                .then(|| body_view(item, id, props.upload, &ui, &m, env, window, cx))
-                .flatten()
-                .map(|body| {
-                    div()
-                        .debug_selector(|| "row-body".to_owned())
-                        .mt(px(3.))
-                        .text_size(px(m.body))
-                        .line_height(px(m.line_height()))
-                        .child(body)
-                }),
-        )
-        .children(remote_gif::cards(item, id, props.on_screen, env, cx))
-        .children(thread_reply.then(|| thread_open(props, id, env, cx)))
-        .children(link_preview::render(item, id, env, cx))
-        .children(send_actions(item, id, env, cx))
-        .children(if props.in_thread {
-            None
-        } else {
-            status::thread_summary(item, id, env, cx)
-        })
-        .children(status::row(item, id, m.strip, env, cx));
+    column = column.child(header_el);
+    if m.compact {
+        let geometry = geometry.clone().expect("compact geometry");
+        let body_column = v_flex()
+            .min_w_0()
+            .pr(px(status::COMPACT_RIGHT_RESERVE))
+            .children(quote_el)
+            .children(body_el)
+            .children(gif_el)
+            .children(thread_open_el)
+            .children(link_el)
+            .children(send_el);
+        column = column
+            .child(
+                div().relative().child(body_column).child(
+                    canvas(
+                        move |bounds, _, _| geometry.body.set(Some(bounds)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                ),
+            )
+            .children(summary_el);
+    } else {
+        column = column
+            .children(quote_el)
+            .children(body_el)
+            .children(gif_el)
+            .children(thread_open_el)
+            .children(link_el)
+            .children(send_el)
+            .children(summary_el)
+            .children(status::row(item, id, m.strip, env, cx));
+    }
 
+    let corners =
+        geometry.and_then(|geometry| status::compact_corners(item, id, env, geometry, cx));
     let show_toolbar = (hovered || popup_open) && matches!(item.id, TimelineItemId::Event { .. });
+    let toolbar_placement = if m.compact {
+        toolbar::Placement::CompactTopRight
+    } else {
+        toolbar::Placement::RowTopRight
+    };
     let hover_ui = ui.clone();
     let selector = if thread_reply { "row-thread" } else { "row" };
     div()
@@ -1103,12 +1169,13 @@ fn message_row(
                 item,
                 id,
                 props.in_thread,
-                false,
+                toolbar_placement,
                 &ui,
                 env,
                 cx,
             ))
         })
+        .children(corners)
         .into_any_element()
 }
 
