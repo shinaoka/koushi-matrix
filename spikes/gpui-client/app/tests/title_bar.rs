@@ -32,7 +32,7 @@ use koushi_gpui_bridge::{
 use koushi_gpui_client::{
     accounts::AccountTabs,
     i18n, settings,
-    shell::{MACOS_LEADING_INSET, Shell, TestTabAction},
+    shell::{MACOS_LEADING_INSET, MORE_ACCOUNTS_BASE_WIDTH, Shell, TestTabAction},
     shortcuts,
     store::Store,
 };
@@ -564,7 +564,7 @@ fn assert_tab_rows_layout(
     let strip = window.try_find("account-tabs").map(|s| s.bounds());
     let mut row1_tabs: Vec<(String, Bounds<Pixels>)> = Vec::new();
     let mut row2_tabs: Vec<(String, Bounds<Pixels>)> = Vec::new();
-    for idx in 1..=12 {
+    for idx in 1..=20 {
         let id = format!("account-tab-tab-{idx}");
         let Some(snap) = window.try_find(id.clone()) else {
             continue;
@@ -1730,14 +1730,68 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
         )))
     );
 
-    // Verify localized label in Japanese.
+    // Verify localized label in Japanese and that the rendered button width matches the
+    // reserved `more_menu_width` budget (including larger two-digit counts at 1.0x and 1.5x zoom).
     case.set_state(true, "ja", "アーキテクチャ会議", &mut cx);
     cx.update(|window, _| {
+        let more = window.find("more-accounts");
         assert_eq!(
-            window.find("more-accounts").label(),
+            more.label(),
             Some(i18n::tf("accountTabs.moreAccounts", &[("count", overflow_count)]).as_ref())
         );
+        assert!(
+            (more.bounds().size.width - px(MORE_ACCOUNTS_BASE_WIDTH)).abs() <= px(0.5),
+            "expected more-accounts width to match reserved budget {}, got {:?}",
+            MORE_ACCOUNTS_BASE_WIDTH,
+            more.bounds().size.width
+        );
     });
+
+    // Two-digit overflow count in Japanese (`他のアカウント（12）`) at 1.0x and 1.5x zoom
+    // matches the exact reserved budget without overflowing row 2.
+    let sixteen_tabs: Vec<AccountTabSummary> = (1..=16)
+        .map(|i| {
+            synthetic_tab(
+                &format!("tab-{i}"),
+                &format!("山田太郎アカウント{i}"),
+                &format!("matrix-{i}.example.invalid"),
+                i as u64 % 3,
+            )
+        })
+        .collect();
+    case.set_tabs(sixteen_tabs, "tab-1", &mut cx);
+    assert_all_title_bar_controls_fit(&mut cx, 800., MACOS_LEADING_INSET, "overflow-16-ja-1x");
+    cx.update(|window, _| {
+        let more = window.find("more-accounts");
+        assert_eq!(
+            more.label(),
+            Some(i18n::tf("accountTabs.moreAccounts", &[("count", "12")]).as_ref())
+        );
+        assert!(
+            (more.bounds().size.width - px(MORE_ACCOUNTS_BASE_WIDTH)).abs() <= px(0.5),
+            "1.0x ja(12) more-accounts width mismatch: {:?}",
+            more.bounds().size.width
+        );
+    });
+    cx.update(|_, cx| {
+        for _ in 0..3 {
+            settings::zoom_in(cx);
+        }
+    });
+    draw(&mut cx);
+    assert_all_title_bar_controls_fit(&mut cx, 800., MACOS_LEADING_INSET, "overflow-16-ja-1.5x");
+    cx.update(|window, _| {
+        let more = window.find("more-accounts");
+        let expected_w = px(MORE_ACCOUNTS_BASE_WIDTH * 1.5);
+        assert!(
+            (more.bounds().size.width - expected_w).abs() <= px(0.5),
+            "1.5x ja more-accounts width mismatch: expected {expected_w:?}, got {:?}",
+            more.bounds().size.width
+        );
+    });
+    cx.update(|_, cx| settings::zoom_reset(cx));
+    draw(&mut cx);
+    case.set_tabs(tabs.clone(), "tab-7", &mut cx);
 
     // Resizing wider reduces overflow count; removing accounts until everything fits collapses to 1 row.
     cx.simulate_resize(size(px(1280.), px(520.)));
@@ -1863,13 +1917,13 @@ fn two_row_preserves_invite_badges_tab_context_menu_and_close_action(cx: &mut Te
 }
 
 #[gpui::test]
-#[should_panic(expected = "not implemented")]
-fn two_row_empty_row1_space_still_starts_window_drag(cx: &mut TestAppContext) {
+fn two_row_reserves_draggable_row1_space_and_keeps_controls_non_dragging(cx: &mut TestAppContext) {
     let (case, mut cx) = TitleBarCase::open(cx, 960., 520., Some(MACOS_LEADING_INSET));
     case.set_tabs(three_ja_tabs(), "tab-1", &mut cx);
     case.set_state(true, "ja", "定例会議ルーム", &mut cx);
 
-    let empty_spot = cx.update(|window, _| {
+    let (empty_spot, tab1_center, tab3_center, search_center) = cx.update(|window, _| {
+        let title_bar = window.find("title-bar").bounds();
         assert!(window.try_find("account-tabs-overflow-row").is_some());
         let add = window.find("add-account").bounds();
         let search = window.find("title-search").bounds();
@@ -1877,13 +1931,55 @@ fn two_row_empty_row1_space_still_starts_window_drag(cx: &mut TestAppContext) {
             search.left() - add.right() >= px(12.),
             "expected draggable space on row 1 between add-account and title-search"
         );
-        point((add.right() + search.left()) / 2., add.center().y)
+        let gap_spot = point((add.right() + search.left()) / 2., add.center().y);
+        assert!(
+            gap_spot.y >= title_bar.top() && gap_spot.y <= title_bar.bottom(),
+            "row-1 drag gap ({gap_spot:?}) must lie inside title-bar ({title_bar:?})"
+        );
+        (
+            gap_spot,
+            window.find("account-tab-tab-1").bounds().center(),
+            window.find("account-tab-tab-3").bounds().center(),
+            search.center(),
+        )
     });
 
-    let moved = point(empty_spot.x + px(4.), empty_spot.y);
+    // Hovering and clicking empty row-1 space without dragging must neither panic nor trigger actions.
+    cx.simulate_mouse_move(empty_spot, None, Modifiers::default());
     cx.simulate_mouse_down(empty_spot, MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(moved, Some(MouseButton::Left), Modifiers::default());
-    unreachable!("dragging empty row-1 space should reach window.start_window_move()");
+    cx.simulate_mouse_up(empty_spot, MouseButton::Left, Modifiers::default());
+    draw(&mut cx);
+    assert!(case.tab_actions.lock().unwrap().is_empty());
+
+    // Clicking row-1 and row-2 tabs with pointer drift selects them rather than starting a window move.
+    for (target_center, expected_id) in [(tab1_center, "tab-1"), (tab3_center, "tab-3")] {
+        let drift = point(target_center.x + px(1.), target_center.y);
+        cx.simulate_mouse_down(target_center, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(drift, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(drift, MouseButton::Left, Modifiers::default());
+        draw(&mut cx);
+        assert_eq!(
+            case.tab_actions.lock().unwrap().last(),
+            Some(&TestTabAction::Select(AccountTabId::from_string(
+                expected_id.into()
+            )))
+        );
+    }
+
+    // Clicking title-search on row 1 with pointer drift opens Search rather than starting a window move.
+    let drift = point(search_center.x + px(1.), search_center.y);
+    cx.simulate_mouse_down(search_center, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(drift, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(drift, MouseButton::Left, Modifiers::default());
+    draw(&mut cx);
+    cx.update(|window, cx| {
+        assert!(
+            window.try_find("scope-all").is_some(),
+            "clicking title-search with drift in two-row mode did not open Search dialog"
+        );
+        window.close_all_dialogs(cx);
+    });
+    draw(&mut cx);
 }
 
 #[gpui::test]

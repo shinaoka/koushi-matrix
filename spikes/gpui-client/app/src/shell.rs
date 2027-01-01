@@ -46,7 +46,7 @@ const WIDE_TAB_MAX_WIDTH: f32 = 190.;
 const COMPACT_TAB_MAX_WIDTH: f32 = 160.;
 const WIDE_MIN_DRAG_SPACE: f32 = 24.;
 const NARROW_MIN_DRAG_SPACE: f32 = 12.;
-const MORE_ACCOUNTS_BASE_WIDTH: f32 = 168.;
+pub const MORE_ACCOUNTS_BASE_WIDTH: f32 = 188.;
 const DIAGNOSTICS_ONLY_BASE_WIDTH: f32 = 24.;
 const DIAGNOSTICS_ONLY_PADDING: f32 = 16.;
 const MAX_TOOLS_FULL: f32 = 740.;
@@ -1059,7 +1059,7 @@ impl Shell {
             .small()
             .flex_none()
             .h(px(32.))
-            .max_w(px(more_menu_width))
+            .w(px(more_menu_width))
             .label(more_label.clone())
             .dropdown_caret(true)
             .accessibility_label(more_label.clone())
