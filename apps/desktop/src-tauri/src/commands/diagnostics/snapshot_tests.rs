@@ -57,6 +57,7 @@ fn diagnostic_snapshot_maps_structured_snapshot_to_camel_case_frontend_contract(
                 "lastFailureOrigin": "none",
                 "lastFailureKind": "none",
                 "lastFailureStage": "none",
+                "lastFailureVariant": "none",
                 "lastHttpErrorSource": "none",
                 "lastHttpStatus": "none",
                 "lastMatrixErrorKind": "none",

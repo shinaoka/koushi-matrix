@@ -51,6 +51,79 @@ enum WhoamiFault {
     Hold,
 }
 
+/// #2894: a script of incremental room-list answers. Answer `n` is given to a
+/// request that resumes from answer `n - 1`, so an answer the client could not
+/// commit is requested, and given, again with the same content.
+#[derive(Clone, Copy, Debug, Default)]
+struct RoomListAnswers {
+    total: usize,
+    /// Name a room the client does not know in the receipts extension.
+    unknown_receipt: bool,
+    /// Name a room the client does not know in the typing extension.
+    unknown_typing: bool,
+    /// The last answer brings the room the earlier ones only named, without
+    /// repeating its receipt or typing notice.
+    unknown_arrives: bool,
+}
+
+/// Sorts before [`KNOWN_ROOM`]: the SDK handles rooms in order, so a failure
+/// on this one would also skip the other.
+const UNKNOWN_ROOM: &str = "!a-unknown:example.invalid";
+const KNOWN_ROOM: &str = "!b-known:example.invalid";
+const PEER: &str = "@fixture-peer:example.invalid";
+
+/// Answer `n` (1-based): one new message, a receipt on it and a typing notice
+/// in the known room, next to the scripted entries for the unknown one.
+fn room_list_answer(script: RoomListAnswers, epoch: u64, n: usize) -> serde_json::Value {
+    let arrives = script.unknown_arrives && n == script.total;
+    let receipt = |event: String| {
+        serde_json::json!({
+            "type": "m.receipt",
+            "content": {event: {"m.read": {PEER: {"ts": n}}}}
+        })
+    };
+    let typing = serde_json::json!({"type": "m.typing", "content": {"user_ids": [PEER]}});
+    let mut receipts = serde_json::json!({KNOWN_ROOM: receipt(format!("$known-{n}"))});
+    let mut typings = serde_json::json!({KNOWN_ROOM: typing.clone()});
+    if script.unknown_receipt && !arrives {
+        receipts[UNKNOWN_ROOM] = receipt(format!("$unknown-{n}"));
+    }
+    if script.unknown_typing && !arrives {
+        typings[UNKNOWN_ROOM] = typing;
+    }
+    let room = |initial: bool, event: String| {
+        serde_json::json!({
+            "initial": initial,
+            "required_state": [{
+                "type": "m.room.member",
+                "state_key": "@fixture-user:example.invalid",
+                "sender": "@fixture-user:example.invalid",
+                "event_id": "$own-member",
+                "origin_server_ts": 1,
+                "content": {"membership": "join"}
+            }],
+            "timeline": [{
+                "type": "m.room.message",
+                "sender": PEER,
+                "event_id": event,
+                "origin_server_ts": n + 1,
+                "content": {"msgtype": "m.text", "body": "synthetic"}
+            }]
+        })
+    };
+    let mut rooms = serde_json::json!({KNOWN_ROOM: room(n == 1, format!("$known-{n}"))});
+    if arrives {
+        // The message the last receipt for this room pointed at.
+        rooms[UNKNOWN_ROOM] = room(true, format!("$unknown-{}", n - 1));
+    }
+    serde_json::json!({
+        "pos": format!("r{epoch}x{n}"),
+        "lists": {"all_rooms": {"count": if arrives { 2 } else { 1 }}},
+        "rooms": rooms,
+        "extensions": {"receipts": {"rooms": receipts}, "typing": {"rooms": typings}}
+    })
+}
+
 struct FixtureState {
     sync_fault: SyncFault,
     whoami: WhoamiFault,
@@ -59,7 +132,13 @@ struct FixtureState {
     /// Hold every healthy encryption-connection response until cleared.
     hold_encryption: bool,
     epoch: u64,
+    /// #2894: room-list answers to give after the epoch's first one, before
+    /// holding the long poll. See [`RoomListAnswers`].
+    room_list_answers: RoomListAnswers,
     served: HashMap<&'static str, u64>,
+    /// How often a room-list request resumed from each scripted answer
+    /// (index 0: the epoch's first answer).
+    resumed_from: Vec<usize>,
     whoami_calls: u32,
     unauthorized_sync_responses: u32,
     closed: bool,
@@ -81,7 +160,9 @@ impl Fixture {
                 heal_on_whoami: false,
                 hold_encryption: false,
                 epoch: 1,
+                room_list_answers: RoomListAnswers::default(),
                 served: HashMap::new(),
+                resumed_from: Vec::new(),
                 whoami_calls: 0,
                 unauthorized_sync_responses: 0,
                 closed: false,
@@ -110,6 +191,20 @@ impl Fixture {
 
     fn read<T>(&self, read: impl FnOnce(&FixtureState) -> T) -> T {
         read(&self.shared.0.lock().unwrap())
+    }
+
+    /// Wait for a fixture state without sleeping; `false` at the deadline.
+    async fn wait(&self, until: impl Fn(&FixtureState) -> bool + Send + 'static) -> bool {
+        let shared = self.shared.clone();
+        tokio::task::spawn_blocking(move || {
+            let (lock, condvar) = &*shared;
+            let (_state, timeout) = condvar
+                .wait_timeout_while(lock.lock().unwrap(), STATUS_DEADLINE, |state| !until(state))
+                .unwrap();
+            !timeout.timed_out()
+        })
+        .await
+        .expect("fixture wait")
     }
 }
 
@@ -248,6 +343,7 @@ fn serve(mut stream: TcpStream, shared: &Arc<(Mutex<FixtureState>, Condvar)>) {
             .and_then(|(_, body)| serde_json::from_str::<serde_json::Value>(body).ok())
             .and_then(|request| request.get("txn_id").cloned());
         let mut state = lock.lock().unwrap();
+        let mut resume_counted = false;
         loop {
             if state.closed {
                 return;
@@ -269,6 +365,35 @@ fn serve(mut stream: TcpStream, shared: &Arc<(Mutex<FixtureState>, Condvar)>) {
                 }
                 SyncFault::None => {
                     let epoch = state.epoch;
+                    let script = state.room_list_answers;
+                    if conn == "room-list"
+                        && script.total > 0
+                        && let Some(answered) = (0..=script.total).find(|n| {
+                            let position = match n {
+                                0 => format!("r{epoch}"),
+                                n => format!("r{epoch}x{n}"),
+                            };
+                            pos.as_deref() == Some(position.as_str())
+                        })
+                    {
+                        if !resume_counted {
+                            resume_counted = true;
+                            state.resumed_from.resize(script.total + 1, 0);
+                            state.resumed_from[answered] += 1;
+                            condvar.notify_all();
+                        }
+                        if answered < script.total {
+                            drop(state);
+                            let mut body = room_list_answer(script, epoch, answered + 1);
+                            if let Some(txn_id) = txn_id {
+                                body["txn_id"] = txn_id;
+                            }
+                            respond(&mut stream, "200 OK", &body.to_string());
+                            return;
+                        }
+                        state = condvar.wait(state).unwrap();
+                        continue;
+                    }
                     if pos.as_deref() != Some(format!("{prefix}{epoch}").as_str()) {
                         state.served.insert(conn, epoch);
                         drop(state);
@@ -597,6 +722,41 @@ impl Harness {
                     field(record, "session_probe"),
                     field(record, "decision"),
                 )
+            })
+            .collect()
+    }
+
+    /// The `failure_variant` of every `Offline` this actor's SDK service
+    /// entered.
+    fn offline_variants(
+        &self,
+        since: koushi_diagnostics::test_support::DetailCursor,
+    ) -> Vec<&'static str> {
+        use koushi_diagnostics::DiagnosticValue;
+
+        koushi_diagnostics::test_support::detail_records_since(since)
+            .iter()
+            .filter(|record| {
+                record.event.source == "core.sync" && record.event.stage == "sync_service_state"
+            })
+            .filter_map(|record| {
+                let value = |key: &str| {
+                    record
+                        .event
+                        .fields
+                        .iter()
+                        .find(|field| field.key == key)
+                        .map(|field| field.value.clone())
+                };
+                if value("state") != Some(DiagnosticValue::Token("offline"))
+                    || value("sync_owner") != Some(DiagnosticValue::Count(self.owner.get()))
+                {
+                    return None;
+                }
+                match value("failure_variant") {
+                    Some(DiagnosticValue::Token(variant)) => Some(variant),
+                    other => panic!("offline without a failure variant: {other:?}"),
+                }
             })
             .collect()
     }
@@ -961,6 +1121,196 @@ async fn ordinary_offline_recovery_stays_under_sdk_supervision() {
     assert!(harness.recovery_records(since).is_empty());
     harness.no_account_message();
     harness.shutdown().await;
+}
+
+/// Same-position requests that prove the SDK is looping rather than resuming a
+/// request it cancelled itself.
+const LOOPING_RESUMES: usize = 5;
+
+/// Run `script` through the real SDK supervisor, on top of a run that already
+/// committed its first response, and check that every answer was committed once
+/// without leaving `Running` and that the known room received all of it.
+async fn assert_answers_commit_without_offline(script: RoomListAnswers) {
+    use matrix_sdk::ruma::{
+        OwnedEventId,
+        events::{
+            receipt::{ReceiptThread, ReceiptType},
+            typing::SyncTypingEvent,
+        },
+        owned_room_id, owned_user_id, room_id,
+    };
+
+    let mut harness = harness().await;
+    let since = koushi_diagnostics::test_support::detail_cursor();
+    let client = harness.session.client();
+    let known_typing = Arc::new(AtomicU64::new(0));
+    let seen_typing = known_typing.clone();
+    client.add_room_event_handler(
+        &owned_room_id!("!b-known:example.invalid"),
+        move |_event: SyncTypingEvent| {
+            let seen_typing = seen_typing.clone();
+            async move {
+                seen_typing.fetch_add(1, Ordering::SeqCst);
+            }
+        },
+    );
+    harness
+        .fixture
+        .update(|state| state.room_list_answers = script);
+    harness.start_running().await;
+
+    // The request that resumes from the last answer is sent only after that
+    // answer was handled and its position committed.
+    let settled = harness
+        .fixture
+        .wait(move |state| {
+            state.resumed_from.get(script.total).is_some_and(|n| *n > 0)
+                || state.resumed_from.iter().any(|n| *n >= LOOPING_RESUMES)
+        })
+        .await;
+    let resumed_from = harness.fixture.read(|state| state.resumed_from.clone());
+    let offline = harness.offline_variants(since);
+    assert!(
+        settled && resumed_from.last().is_some_and(|n| *n > 0),
+        "sync never got past an answer naming an unknown room: \
+         requests per position {resumed_from:?}, SDK offline transitions {offline:?}"
+    );
+    assert!(
+        offline.is_empty(),
+        "a healthy connection never goes offline: {offline:?}"
+    );
+    let statuses = harness.drain_statuses();
+    assert!(
+        !statuses
+            .iter()
+            .any(|status| matches!(status, SyncLifecycleStatus::Reconnecting { .. })),
+        "the run stays connected: {statuses:?}"
+    );
+
+    // Nothing of the known room was lost or skipped.
+    let known = client
+        .get_room(room_id!("!b-known:example.invalid"))
+        .expect("the known room was stored");
+    let (cache, _drop_handles) = client
+        .event_cache()
+        .expect("event cache")
+        .room(known.room_id())
+        .await
+        .expect("known room cache");
+    for n in 1..=script.total {
+        let event_id: OwnedEventId = format!("$known-{n}").try_into().expect("event id");
+        assert!(
+            cache.find_event(&event_id).await.expect("cache").is_some(),
+            "message {n} of the known room reached the event cache"
+        );
+    }
+    let (receipt_event, _) = known
+        .load_user_receipt(
+            ReceiptType::Read,
+            &ReceiptThread::Unthreaded,
+            &owned_user_id!("@fixture-peer:example.invalid"),
+        )
+        .await
+        .expect("receipt store")
+        .expect("the known room's receipt was stored");
+    assert_eq!(receipt_event.as_str(), format!("$known-{}", script.total));
+    assert_eq!(
+        known_typing.load(Ordering::SeqCst),
+        script.total as u64,
+        "every typing notice of the known room was delivered once"
+    );
+    assert!(
+        client
+            .get_room(room_id!("!a-unknown:example.invalid"))
+            .is_some()
+            == script.unknown_arrives,
+        "only the room's own data creates it, not an extension entry"
+    );
+    if script.unknown_arrives {
+        // Skipping the cache update lost nothing durable: the receipt that
+        // came before the room applies to it now.
+        let arrived = client
+            .get_room(room_id!("!a-unknown:example.invalid"))
+            .expect("the room arrived");
+        let event_id: OwnedEventId = format!("$unknown-{}", script.total - 1)
+            .try_into()
+            .expect("event id");
+        let (cache, _drop_handles) = client
+            .event_cache()
+            .expect("event cache")
+            .room(arrived.room_id())
+            .await
+            .expect("arrived room cache");
+        assert!(
+            cache.find_event(&event_id).await.expect("cache").is_some(),
+            "the arrived room's message reached the event cache"
+        );
+        let (receipt_event, _) = arrived
+            .load_user_receipt(
+                ReceiptType::Read,
+                &ReceiptThread::Unthreaded,
+                &owned_user_id!("@fixture-peer:example.invalid"),
+            )
+            .await
+            .expect("receipt store")
+            .expect("the receipt that preceded the room was kept");
+        assert_eq!(receipt_event, event_id);
+    }
+    harness.no_account_message();
+    harness.shutdown().await;
+}
+
+/// RED for #2894: one receipts-extension entry for a room this client does not
+/// know made the SDK fail the whole response.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn receipt_for_an_unknown_room_does_not_stop_sync() {
+    assert_answers_commit_without_offline(RoomListAnswers {
+        total: 1,
+        unknown_receipt: true,
+        unknown_typing: false,
+        unknown_arrives: false,
+    })
+    .await;
+}
+
+/// RED for #2894: the same through the typing extension.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typing_notice_for_an_unknown_room_does_not_stop_sync() {
+    assert_answers_commit_without_offline(RoomListAnswers {
+        total: 1,
+        unknown_receipt: false,
+        unknown_typing: true,
+        unknown_arrives: false,
+    })
+    .await;
+}
+
+/// RED for #2894, the reported loop: `/versions` stays healthy and every
+/// answer after the first committed one names an unknown room. The position was
+/// never committed, so the server repeated the answer and the SDK cycled
+/// Offline → Running without progress.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_unknown_room_answers_make_progress_instead_of_looping_offline() {
+    assert_answers_commit_without_offline(RoomListAnswers {
+        total: 4,
+        unknown_receipt: true,
+        unknown_typing: true,
+        unknown_arrives: false,
+    })
+    .await;
+}
+
+/// #2894: a receipt can precede its room. Going on without the room must not
+/// lose the receipt: it is there once the room arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn receipt_that_precedes_its_room_is_kept_until_the_room_arrives() {
+    assert_answers_commit_without_offline(RoomListAnswers {
+        total: 3,
+        unknown_receipt: true,
+        unknown_typing: true,
+        unknown_arrives: true,
+    })
+    .await;
 }
 
 mod decision {

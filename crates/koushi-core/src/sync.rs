@@ -34,8 +34,8 @@ use crate::room::{RoomListReconcileAck, RoomMessage};
 use crate::{
     SlidingSyncDiagnostics, SlidingSyncFailureDiagnostic, SlidingSyncFailureKind,
     SlidingSyncFailureOrigin, SlidingSyncFailureRetryability, SlidingSyncFailureStage,
-    SlidingSyncHttpErrorSource, SlidingSyncHttpStatus, SlidingSyncMatrixErrorKind,
-    SlidingSyncSdkVersion, SyncDiagnosticsOwner,
+    SlidingSyncFailureVariant, SlidingSyncHttpErrorSource, SlidingSyncHttpStatus,
+    SlidingSyncMatrixErrorKind, SlidingSyncSdkVersion, SyncDiagnosticsOwner,
 };
 use koushi_protocol::command::SyncCommand;
 use koushi_protocol::event::{CoreEvent, SyncEvent};
@@ -1416,6 +1416,9 @@ fn first_response_diagnostic_event(
         .field(DiagnosticField::count("generation", run_generation))
 }
 
+mod failure_variant;
+use failure_variant::{event_cache_error_variant, sdk_error_variant};
+
 mod error_recovery;
 use error_recovery::{
     RecoveryDecision, SessionProbe, classify_session_probe, classify_sync_error,
@@ -1971,6 +1974,15 @@ async fn observe_sync_service(
                     );
                 }
                 let state_label = sync_service_state_trace_label(&state);
+                // #2894: every failure is tagged, not only the first of a
+                // reconnect: a later one can be a different error.
+                let failure_variant = match &state {
+                    matrix_sdk_ui::sync_service::State::Offline(error)
+                    | matrix_sdk_ui::sync_service::State::Error(error) => {
+                        classify_sync_service_error(error).variant
+                    }
+                    _ => SlidingSyncFailureVariant::None,
+                };
                 trace_sync!(
                     diagnostics.owner(),
                     "sync_service_state",
@@ -1978,6 +1990,7 @@ async fn observe_sync_service(
                         DiagnosticField::token("state", state_label),
                         DiagnosticField::boolean("connected", connected),
                         DiagnosticField::boolean("reconnecting", reconnecting),
+                        DiagnosticField::token("failure_variant", failure_variant.as_str()),
                     ],
                     "state={} connected={} reconnecting={}",
                     state_label,
@@ -2276,6 +2289,7 @@ fn classify_matrix_sync_error(
     let mut diagnostic = SlidingSyncFailureDiagnostic {
         origin,
         stage,
+        variant: sdk_error_variant(error),
         ..SlidingSyncFailureDiagnostic::default()
     };
     match error {
@@ -2344,21 +2358,28 @@ fn classify_sync_service_error(
                 SlidingSyncFailureStage::RoomListSlidingSync,
             )
         }
-        sync_service::Error::RoomList(room_list_service::Error::EventCache(_)) => {
+        sync_service::Error::RoomList(room_list_service::Error::EventCache(error)) => {
             SlidingSyncFailureDiagnostic {
                 origin: SlidingSyncFailureOrigin::RoomList,
                 kind: SlidingSyncFailureKind::Store,
                 stage: SlidingSyncFailureStage::RoomListEventCache,
+                variant: event_cache_error_variant(error),
                 retryability: SlidingSyncFailureRetryability::Unknown,
                 ..SlidingSyncFailureDiagnostic::default()
             }
         }
         sync_service::Error::RoomList(
-            room_list_service::Error::UnknownList(_) | room_list_service::Error::RoomNotFound(_),
+            error @ (room_list_service::Error::UnknownList(_)
+            | room_list_service::Error::RoomNotFound(_)),
         ) => SlidingSyncFailureDiagnostic {
             origin: SlidingSyncFailureOrigin::RoomList,
             kind: SlidingSyncFailureKind::Internal,
             stage: SlidingSyncFailureStage::RoomListProjection,
+            variant: if matches!(error, room_list_service::Error::UnknownList(_)) {
+                SlidingSyncFailureVariant::RoomListUnknownList
+            } else {
+                SlidingSyncFailureVariant::RoomListRoomNotFound
+            },
             retryability: SlidingSyncFailureRetryability::Permanent,
             ..SlidingSyncFailureDiagnostic::default()
         },
@@ -2387,6 +2408,7 @@ fn classify_sync_service_error(
             origin: SlidingSyncFailureOrigin::Supervisor,
             kind: SlidingSyncFailureKind::Internal,
             stage: SlidingSyncFailureStage::Supervisor,
+            variant: SlidingSyncFailureVariant::Supervisor,
             retryability: SlidingSyncFailureRetryability::Permanent,
             ..SlidingSyncFailureDiagnostic::default()
         },
