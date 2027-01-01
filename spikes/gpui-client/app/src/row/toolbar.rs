@@ -239,6 +239,7 @@ pub fn render(
             (ui.clone(), env.clone(), item.clone(), event_id.clone());
         bar = bar.child(
             button("menu")
+                .debug_selector(|| "toolbar-menu".to_owned())
                 .icon(IconName::Ellipsis)
                 .tooltip(t("timeline.messageActions"))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
@@ -451,7 +452,7 @@ impl Element for CompactFloatingToolbar {
     }
 }
 
-fn build_menu(
+pub(crate) fn build_menu(
     mut menu: PopupMenu,
     plan: actions::MenuPlan,
     selected: Option<String>,
@@ -485,6 +486,21 @@ fn build_menu(
                 .icon(icon("pen-line"))
                 .on_click(move |_, window, cx| {
                     actions::open_alias(store.clone(), target.clone(), window, cx)
+                }),
+        );
+    }
+    if plan.copy_image {
+        let (env, event_id) = (env.clone(), event_id.to_owned());
+        let mimetype = item.media.as_ref().and_then(|media| media.mimetype.clone());
+        menu = menu.item(
+            PopupMenuItem::new(t("timeline.copyImage"))
+                .icon(icon("image"))
+                .on_click(move |_, _, cx| {
+                    let (room_id, event_id) = (env.room_id(), event_id.clone());
+                    let mimetype = mimetype.clone();
+                    env.media.update(cx, |media, cx| {
+                        media.copy_image(&room_id, &event_id, mimetype.as_deref(), cx)
+                    });
                 }),
         );
     }
@@ -648,6 +664,11 @@ mod tests {
     fn delete_confirmation_text_is_in_every_catalogue() {
         crate::i18n::assert_in_every_catalogue("timeline.redactMessage");
         crate::i18n::assert_in_every_catalogue("timeline.redactMessageConfirm");
+    }
+
+    #[test]
+    fn copy_image_text_is_in_every_catalogue() {
+        crate::i18n::assert_in_every_catalogue("timeline.copyImage");
     }
 
     #[test]

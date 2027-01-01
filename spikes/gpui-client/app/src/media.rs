@@ -859,6 +859,68 @@ impl MediaCache {
         })
         .detach();
     }
+
+    /// Copies the original picture of `event_id` to the clipboard as an image.
+    /// Only the click that asks for it calls this; the file is read as bytes and
+    /// goes straight to the clipboard, with no temporary copy.
+    pub fn copy_image(
+        &mut self,
+        room_id: &str,
+        event_id: &str,
+        mimetype: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.too_large.contains(event_id) {
+            return;
+        }
+        let declared = mimetype.map(str::to_owned);
+        let ready = self
+            .entries
+            .iter()
+            .find(|e| e.key.0 == event_id && e.key.1 == Variant::Original)
+            .and_then(|e| match &e.state {
+                MediaState::Ready(path) => Some((path.clone(), e._file.clone())),
+                _ => None,
+            });
+        let bytes = if let Some((path, file)) = ready {
+            cx.background_spawn(async move {
+                let bytes = std::fs::read(&path).ok();
+                drop(file);
+                bytes
+            })
+        } else {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            self.fetch_attachment(
+                room_id.to_owned(),
+                event_id.to_owned(),
+                false,
+                cx,
+                move |result| {
+                    let _ = tx.send(result);
+                },
+            );
+            cx.background_spawn(async move {
+                match rx.await {
+                    Ok(Ok(file)) => {
+                        let bytes = std::fs::read(&file.path).ok();
+                        drop(file);
+                        bytes
+                    }
+                    _ => None,
+                }
+            })
+        };
+        cx.spawn(async move |this, cx| {
+            let Some(bytes) = bytes.await else {
+                return;
+            };
+            let format = crate::format::image(declared.as_deref(), &bytes);
+            let _ = this.update(cx, |_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(format, bytes)));
+            });
+        })
+        .detach();
+    }
 }
 
 #[cfg(test)]

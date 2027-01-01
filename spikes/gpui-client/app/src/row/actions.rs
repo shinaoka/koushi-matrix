@@ -75,6 +75,7 @@ impl SenderAliasTarget {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct MenuPlan {
     pub sender_alias: Option<SenderAliasTarget>,
+    pub copy_image: bool,
     pub copy_text: Option<String>,
     pub copy_link: Option<String>,
     pub forward: bool,
@@ -203,6 +204,15 @@ pub fn plan(item: &TimelineItem, room_id: &str, state: &AppState) -> MenuPlan {
         sender_alias: (!notice)
             .then(|| sender_alias_target(item, room_id, state))
             .flatten(),
+        copy_image: !item.is_redacted
+            && item.unable_to_decrypt.is_none()
+            && item.media.as_ref().is_some_and(|media| {
+                matches!(
+                    media.kind,
+                    koushi_gpui_bridge::protocol::TimelineMediaKind::Image
+                        | koushi_gpui_bridge::protocol::TimelineMediaKind::Sticker
+                )
+            }),
         copy_text: (item.actions.can_copy && item.body.is_some()).then(|| {
             item.formatted
                 .as_ref()
@@ -945,6 +955,43 @@ mod tests {
         // Saved messages are not loaded: neither Save nor Unsave is known.
         assert_eq!(plan.save, None);
         assert!(!plan.edit && !plan.delete);
+        assert!(!plan.copy_image);
+    }
+
+    #[core::prelude::v1::test]
+    fn a_sent_image_offers_copy_image_even_without_a_caption() {
+        let state = AppState::default();
+        let image = item(serde_json::json!({
+            "body": null,
+            "actions": { "can_copy": false, "can_forward": false, "can_pin": false,
+                "can_permalink": true, "can_view_source": true,
+                "permalink": "https://matrix.to/#/!r:x/$e" },
+            "media": {
+                "kind": "Image",
+                "filename": "photo.png",
+                "source": { "mxc_uri": "mxc://example.invalid/p", "encrypted": false,
+                            "encryption_version": null },
+                "mimetype": "image/png", "size": 4, "width": 2, "height": 2,
+                "thumbnail": null,
+            },
+        }));
+        let image_plan = plan(&image, "!r:x", &state);
+        assert!(image_plan.copy_image);
+        assert_eq!(image_plan.copy_text, None);
+        assert!(image_plan.copy_link.is_some());
+
+        let file = item(serde_json::json!({
+            "body": "notes.txt",
+            "media": {
+                "kind": "File",
+                "filename": "notes.txt",
+                "source": { "mxc_uri": "mxc://example.invalid/f", "encrypted": false,
+                            "encryption_version": null },
+                "mimetype": "text/plain", "size": 4, "width": null, "height": null,
+                "thumbnail": null,
+            },
+        }));
+        assert!(!plan(&file, "!r:x", &state).copy_image);
     }
 
     #[core::prelude::v1::test]
