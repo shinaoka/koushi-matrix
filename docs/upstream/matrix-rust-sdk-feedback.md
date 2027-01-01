@@ -2542,3 +2542,25 @@ Tuwunel then passes repeatedly where it failed intermittently before.
 
 Upstreaming intent: propose the one-line state fix upstream and drop the fork
 commit once an equivalent fix lands. The upstream report has not been opened.
+
+## 2027-01-01 (#2894): a receipt or typing notice for an unknown room stops sync
+
+The receipts and typing extensions of sliding sync are independent of the rooms
+of a response, so a server can name a room there that the client has never been
+told about. The base client turns such an entry into a joined-room update, and
+`EventCache::handle_room_updates` then fails with `RoomNotFound` because the
+room does not exist locally. That error fails the whole response: the updates of
+the rooms after it are skipped, event handlers do not run, and `pos` is not
+updated. The next request resumes from the same position and gets the same
+answer. With offline mode enabled, `SyncService` enters `Offline`, its
+`/versions` check succeeds at once, and it returns to `Running`, without end.
+
+The fork branch `koushi/2894-unknown-room-extension` (based on the pinned
+`88d53d8a0`) skips the update of a room the client does not know and logs a
+warning. Every other error still fails the response, including a missing cache
+for a room the client does know, so no update of a known room is dropped while
+the position advances. Koushi cannot do this from outside: the response is
+processed entirely inside the SDK before any public hook sees it.
+
+Upstreaming intent: propose the same change upstream and drop the fork commit
+once an equivalent fix lands. The upstream report has not been opened.
