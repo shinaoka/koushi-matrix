@@ -2162,13 +2162,13 @@ async fn observe_sync_service(
                         // handling (#2569). `Terminated` would only restart,
                         // so it does not prolong a run that gives up.
                         let stopped = state_sub.next_now();
-                        let keeps_own_handling = match &stopped {
-                            matrix_sdk_ui::sync_service::State::Error(_) => true,
-                            matrix_sdk_ui::sync_service::State::Terminated => {
-                                decision != StalledRestart::GiveUp
-                            }
-                            _ => false,
-                        };
+                        let keeps_own_handling =
+                            matches!(stopped, matrix_sdk_ui::sync_service::State::Error(_))
+                                || (decision != StalledRestart::GiveUp
+                                    && matches!(
+                                        stopped,
+                                        matrix_sdk_ui::sync_service::State::Terminated
+                                    ));
                         if keeps_own_handling {
                             pending_state = Some(stopped);
                             continue;
