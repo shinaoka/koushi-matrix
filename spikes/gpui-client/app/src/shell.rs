@@ -44,23 +44,36 @@ const ADD_ACCOUNT_WIDTH: f32 = 32.;
 const TAB_GAP: f32 = 5.;
 const WIDE_TAB_MAX_WIDTH: f32 = 190.;
 const COMPACT_TAB_MAX_WIDTH: f32 = 160.;
-const MIN_TAB_WIDTH: f32 = 96.;
 const WIDE_MIN_DRAG_SPACE: f32 = 24.;
 const NARROW_MIN_DRAG_SPACE: f32 = 12.;
 const MORE_ACCOUNTS_BASE_WIDTH: f32 = 168.;
+const DIAGNOSTICS_ONLY_BASE_WIDTH: f32 = 24.;
+const DIAGNOSTICS_ONLY_PADDING: f32 = 16.;
 const MAX_TOOLS_FULL: f32 = 740.;
 const FULL_SCOPE_MIN_TOOLS: f32 = 340.;
 const SCOPE_MAX_WIDTH: f32 = 160.;
 const FIELD_SEARCH_MIN_TOOLS: f32 = 200.;
 const ICON_TOOLS_MIN: f32 = 120.;
 
+/// Which trailing tool controls are actually rendered on row 1 of the title bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TitleToolsMode {
+    /// No account view is mounted yet.
+    None,
+    /// Signed-out / unusable account view: only the Diagnostics button is shown.
+    DiagnosticsOnly,
+    /// Signed-in account view: search, scope, Settings, and Diagnostics are shown.
+    Full,
+}
+
 /// Responsive width budget for the title bar header, derived from the window's
-/// current viewport width, text zoom scale, platform insets, and visible
-/// account tabs.
+/// current viewport width, text zoom scale, platform insets, rendered tool
+/// controls, and visible account tabs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TitleBarLayout {
     pub tab_width: f32,
     pub row_gap: f32,
+    pub row2_gap: f32,
     pub tools_width: f32,
     pub tools_gap: f32,
     pub scope_max_width: f32,
@@ -73,10 +86,10 @@ pub(crate) struct TitleBarLayout {
 }
 
 fn fit_count(budget: f32, tab_width: f32, gap: f32) -> usize {
-    if budget < tab_width || tab_width <= 0. {
+    if tab_width <= 0. || budget + 1e-3 < tab_width {
         return 0;
     }
-    ((budget + gap) / (tab_width + gap)).floor() as usize
+    ((budget + gap + 1e-3) / (tab_width + gap)).floor() as usize
 }
 
 fn strip_width_for_tabs(count: usize, tab_width: f32) -> f32 {
@@ -87,110 +100,196 @@ fn strip_width_for_tabs(count: usize, tab_width: f32) -> f32 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn compute_candidate(
+    available: f32,
+    row2_available: f32,
+    scale: f32,
+    visible_tabs: usize,
+    tools_mode: TitleToolsMode,
+    row_gap: f32,
+    extra_drag: f32,
+    preferred_tab_width: f32,
+) -> TitleBarLayout {
+    let usable = (available - row_gap).max(0.);
+    let (tools_width, tools_gap, compact_scope, compact_search) = match tools_mode {
+        TitleToolsMode::None => (0., 8., false, false),
+        TitleToolsMode::DiagnosticsOnly => (
+            (DIAGNOSTICS_ONLY_BASE_WIDTH * scale + DIAGNOSTICS_ONLY_PADDING).min(usable),
+            8.,
+            false,
+            false,
+        ),
+        TitleToolsMode::Full => {
+            let strip_desired = (strip_width_for_tabs(visible_tabs.max(1), preferred_tab_width)
+                + extra_drag)
+                .min(usable);
+            let strip_min = if visible_tabs <= 1 {
+                (strip_width_for_tabs(1, preferred_tab_width) + extra_drag).min(usable * 0.48)
+            } else {
+                (260. * scale).min(usable * 0.50)
+            };
+            let max_tools_for_strip = (usable - strip_min).max(0.);
+            let icon_floor = (ICON_TOOLS_MIN * scale).min(usable);
+            let max_tools = MAX_TOOLS_FULL * scale;
+            let leftover = (usable - strip_desired).max(0.);
+            let tools_target = if leftover >= FULL_SCOPE_MIN_TOOLS * scale {
+                leftover
+            } else {
+                (usable * 0.46).max(leftover)
+            };
+            let tools_width = tools_target
+                .min(max_tools_for_strip)
+                .min(max_tools)
+                .max(icon_floor);
+            let effective_tools = tools_width / scale;
+            let compact_scope = effective_tools < FULL_SCOPE_MIN_TOOLS;
+            let compact_search = effective_tools < FIELD_SEARCH_MIN_TOOLS;
+            let tools_gap = if compact_scope { 6. } else { 8. };
+            (tools_width, tools_gap, compact_scope, compact_search)
+        }
+    };
+
+    let row1_strip_budget = (usable - tools_width).max(0.);
+    let row1_tabs_budget = (row1_strip_budget - ADD_ACCOUNT_WIDTH - TAB_GAP - extra_drag).max(0.);
+
+    let mut tab_width = if visible_tabs <= 1 && row1_tabs_budget > 0. {
+        preferred_tab_width.min(row1_tabs_budget)
+    } else {
+        preferred_tab_width.min(row2_available).max(0.)
+    };
+    let mut more_menu_width = (MORE_ACCOUNTS_BASE_WIDTH * scale).min(row2_available);
+    let mut row2_gap = TAB_GAP;
+
+    let row1_cap = fit_count(row1_tabs_budget, tab_width, TAB_GAP);
+    let row2_cap_full = fit_count(row2_available, tab_width, TAB_GAP);
+
+    let (row1_count, row2_count, overflow_count) = if visible_tabs <= row1_cap {
+        (visible_tabs, 0, 0)
+    } else if visible_tabs <= row1_cap + row2_cap_full {
+        (row1_cap, visible_tabs - row1_cap, 0)
+    } else {
+        let mut row2_cap_more = fit_count(
+            (row2_available - more_menu_width - TAB_GAP).max(0.),
+            tab_width,
+            TAB_GAP,
+        );
+        if row1_cap == 0 && row2_cap_more == 0 && visible_tabs > 0 && row2_available > 0. {
+            // Keep the selected account visible with a positive width even in
+            // degenerate ultra-narrow viewports (`row2_available <= TAB_GAP`).
+            if row2_available > TAB_GAP {
+                let half = (row2_available - TAB_GAP) * 0.5;
+                tab_width = half;
+                more_menu_width = half;
+            } else {
+                row2_gap = 0.;
+                let half = row2_available * 0.5;
+                tab_width = half;
+                more_menu_width = row2_available - half;
+            }
+            row2_cap_more = 1;
+        }
+        let shown = (row1_cap + row2_cap_more).min(visible_tabs);
+        let r1 = row1_cap.min(shown);
+        let r2 = shown - r1;
+        (r1, r2, visible_tabs - shown)
+    };
+
+    TitleBarLayout {
+        tab_width,
+        row_gap,
+        row2_gap,
+        tools_width,
+        tools_gap,
+        scope_max_width: SCOPE_MAX_WIDTH * scale,
+        compact_scope,
+        compact_search,
+        row1_count,
+        row2_count,
+        overflow_count,
+        more_menu_width,
+    }
+}
+
 impl TitleBarLayout {
-    /// Computes the title bar allocation for `row1_available_width` (first row
-    /// width minus platform leading inset, window controls, and right padding)
-    /// and `row2_available_width` (second row width below search, tools, and
-    /// window controls).
+    /// Computes the signed-in title bar allocation for `row1_available_width`
+    /// and `row2_available_width`.
+    #[cfg(test)]
     pub(crate) fn compute(
         row1_available_width: f32,
         row2_available_width: f32,
         scale: f32,
         visible_tabs: usize,
     ) -> Self {
+        Self::compute_for_tools(
+            row1_available_width,
+            row2_available_width,
+            scale,
+            visible_tabs,
+            TitleToolsMode::Full,
+        )
+    }
+
+    /// Computes the title bar allocation for `row1_available_width` (first row
+    /// width minus platform leading inset, window controls, and right padding),
+    /// `row2_available_width` (second row width below search, tools, and window
+    /// controls), and the actually rendered `tools_mode`.
+    ///
+    /// Widening the window is monotonic in `(has_second_row, overflow_count)`:
+    /// gaps and drag space ramp smoothly, and tabs stay at `COMPACT_TAB_MAX_WIDTH`
+    /// (`160px`) whenever widening to `WIDE_TAB_MAX_WIDTH` (`190px`) would add
+    /// a second row or push accounts into the overflow menu.
+    pub(crate) fn compute_for_tools(
+        row1_available_width: f32,
+        row2_available_width: f32,
+        scale: f32,
+        visible_tabs: usize,
+        tools_mode: TitleToolsMode,
+    ) -> Self {
         let scale = scale.max(0.5);
         let available = row1_available_width.max(0.);
         let row2_available = row2_available_width.max(0.);
         let effective = available / scale;
-        let row_gap = if effective < 600. { 8. } else { 12. };
-        let min_drag_space = if effective < 650. {
-            NARROW_MIN_DRAG_SPACE
+        let row_gap = if tools_mode == TitleToolsMode::None {
+            0.
         } else {
-            WIDE_MIN_DRAG_SPACE
+            let t_gap = ((effective - 580.) / 40.).clamp(0., 1.);
+            (8. + 4. * t_gap).min(available)
         };
+        let t_drag = ((effective - 620.) / 60.).clamp(0., 1.);
+        let min_drag_space =
+            NARROW_MIN_DRAG_SPACE + (WIDE_MIN_DRAG_SPACE - NARROW_MIN_DRAG_SPACE) * t_drag;
         let extra_drag = (min_drag_space - row_gap).max(0.);
-        let preferred_tab_width = if effective < 650. {
-            COMPACT_TAB_MAX_WIDTH
-        } else {
-            WIDE_TAB_MAX_WIDTH
-        };
-        let usable = (available - row_gap).max(0.);
-        let strip_desired = (strip_width_for_tabs(visible_tabs.max(1), preferred_tab_width)
-            + extra_drag)
-            .min(usable);
-        let strip_min = if visible_tabs <= 1 {
-            (strip_width_for_tabs(1, preferred_tab_width) + extra_drag).min(usable * 0.48)
-        } else {
-            (260. * scale).min(usable * 0.50)
-        };
-        let max_tools_for_strip = (usable - strip_min).max(0.);
-        let icon_floor = (ICON_TOOLS_MIN * scale).min(usable);
-        let max_tools = MAX_TOOLS_FULL * scale;
-        let leftover = (usable - strip_desired).max(0.);
-        let tools_target = if leftover >= FULL_SCOPE_MIN_TOOLS * scale {
-            leftover
-        } else {
-            (usable * 0.46).max(leftover)
-        };
-        let tools_width = tools_target
-            .min(max_tools_for_strip)
-            .min(max_tools)
-            .max(icon_floor);
-        let effective_tools = tools_width / scale;
-        let compact_scope = effective_tools < FULL_SCOPE_MIN_TOOLS;
-        let compact_search = effective_tools < FIELD_SEARCH_MIN_TOOLS;
-        let tools_gap = if compact_scope { 6. } else { 8. };
 
-        let row1_strip_budget = (usable - tools_width).max(0.);
-        let row1_tabs_budget =
-            (row1_strip_budget - ADD_ACCOUNT_WIDTH - TAB_GAP - extra_drag).max(0.);
-
-        let mut tab_width = if row1_tabs_budget >= MIN_TAB_WIDTH {
-            preferred_tab_width.min(row1_tabs_budget)
-        } else if visible_tabs == 1 && row1_tabs_budget > 0. {
-            row1_tabs_budget
-        } else {
-            preferred_tab_width.min(row2_available).max(0.)
-        };
-        let mut more_menu_width = (MORE_ACCOUNTS_BASE_WIDTH * scale).min(row2_available);
-
-        let row1_cap = fit_count(row1_tabs_budget, tab_width, TAB_GAP);
-        let row2_cap_full = fit_count(row2_available, tab_width, TAB_GAP);
-
-        let (row1_count, row2_count, overflow_count) = if visible_tabs <= row1_cap {
-            (visible_tabs, 0, 0)
-        } else if visible_tabs <= row1_cap + row2_cap_full {
-            (row1_cap, visible_tabs - row1_cap, 0)
-        } else {
-            let mut row2_cap_more = fit_count(
-                (row2_available - more_menu_width - TAB_GAP).max(0.),
-                tab_width,
-                TAB_GAP,
-            );
-            if row1_cap == 0 && row2_cap_more == 0 && visible_tabs > 0 {
-                let half = ((row2_available - TAB_GAP) * 0.5).max(0.);
-                tab_width = half;
-                more_menu_width = half;
-                row2_cap_more = usize::from(half > 0.);
-            }
-            let shown = (row1_cap + row2_cap_more).min(visible_tabs);
-            let r1 = row1_cap.min(shown);
-            let r2 = shown - r1;
-            (r1, r2, visible_tabs - shown)
-        };
-
-        Self {
-            tab_width,
+        let compact = compute_candidate(
+            available,
+            row2_available,
+            scale,
+            visible_tabs,
+            tools_mode,
             row_gap,
-            tools_width,
-            tools_gap,
-            scope_max_width: SCOPE_MAX_WIDTH * scale,
-            compact_scope,
-            compact_search,
-            row1_count,
-            row2_count,
-            overflow_count,
-            more_menu_width,
+            extra_drag,
+            COMPACT_TAB_MAX_WIDTH,
+        );
+        if effective < 650. {
+            return compact;
+        }
+        let wide = compute_candidate(
+            available,
+            row2_available,
+            scale,
+            visible_tabs,
+            tools_mode,
+            row_gap,
+            extra_drag,
+            WIDE_TAB_MAX_WIDTH,
+        );
+        let wide_rank = (wide.has_second_row(), wide.overflow_count);
+        let compact_rank = (compact.has_second_row(), compact.overflow_count);
+        if wide_rank <= compact_rank {
+            wide
+        } else {
+            compact
         }
     }
 
@@ -242,6 +341,15 @@ pub(crate) fn partition_tabs(
     }
 }
 
+/// Filters `tabs` using the existing hidden-account rule (`!tab.hidden || tab.id == selected_id`)
+/// and returns the selected account's index in the visible slice.
+///
+/// Switching among non-hidden accounts at a fixed width keeps `visible.len()`
+/// invariant, so `TitleBarLayout` preserves tab widths and row count.
+/// Exception: selecting a hidden account temporarily adds it to the visible set
+/// (which can wrap from one row to two if the extra tab overflows row 1), and
+/// switching away from a hidden account removes it again and collapses back to
+/// one row as soon as the remaining visible tabs fit.
 fn visible_tabs_and_selected<'a>(
     tabs: &'a [AccountTabSummary],
     selected_id: &str,
@@ -836,17 +944,19 @@ impl Shell {
             .min_w_0()
             .items_center()
             .gap(px(TAB_GAP))
-            .child(
-                h_flex()
-                    .id("account-tabs")
-                    .test_support()
-                    .role(Role::TabList)
-                    .aria_label(t("settings.accountSettings"))
-                    .flex_none()
-                    .items_center()
-                    .gap(px(TAB_GAP))
-                    .children(tabs),
-            )
+            .when(!tabs.is_empty(), |this| {
+                this.child(
+                    h_flex()
+                        .id("account-tabs")
+                        .test_support()
+                        .role(Role::TabList)
+                        .aria_label(t("settings.accountSettings"))
+                        .flex_none()
+                        .items_center()
+                        .gap(px(TAB_GAP))
+                        .children(tabs),
+                )
+            })
             .child(
                 Button::new("add-account")
                     .ghost()
@@ -909,7 +1019,7 @@ impl Shell {
                 .pl(px(leading_inset))
                 .pr(px(RIGHT_PADDING))
                 .items_center()
-                .gap(px(TAB_GAP))
+                .gap(px(layout.row2_gap))
                 .bg(cx.theme().title_bar)
                 .border_b_1()
                 .border_color(cx.theme().title_bar_border)
@@ -1139,12 +1249,29 @@ fn tab_status_label(status: Status) -> SharedString {
     })
 }
 
+fn account_identity(tab: &AccountTabSummary, label: &str) -> Option<String> {
+    tab.account_key
+        .as_deref()
+        .filter(|key| *key != label)
+        .map(str::to_owned)
+        .or_else(|| {
+            tab.homeserver
+                .as_deref()
+                .map(|hs| server_name(hs).to_owned())
+                .filter(|hs| hs != label)
+        })
+}
+
 fn tab_accessible_label(tab: &AccountTabSummary) -> SharedString {
     let label = tab_label(tab);
+    let account: SharedString = match account_identity(tab, label.as_ref()) {
+        Some(identity) => format!("{label} ({identity})").into(),
+        None => label,
+    };
     let status = tab_status_label(tab.status);
     let mut text = tf(
         "accountTabs.select",
-        &[("account", &label), ("status", &status)],
+        &[("account", &account), ("status", &status)],
     )
     .to_string();
     if tab.shows_counts && tab.unread_count > 0 {
@@ -1162,16 +1289,7 @@ fn tab_accessible_label(tab: &AccountTabSummary) -> SharedString {
 
 fn overflow_account_item(tab: &AccountTabSummary, cx: &mut App) -> AnyElement {
     let label = tab_label(tab);
-    let identity = tab
-        .account_key
-        .as_deref()
-        .filter(|key| *key != label.as_ref())
-        .map(str::to_owned)
-        .or_else(|| {
-            tab.homeserver
-                .as_deref()
-                .map(|hs| server_name(hs).to_owned())
-        });
+    let identity = account_identity(tab, label.as_ref());
     let picture = avatar::known(
         tab.avatar_source_ref.as_deref(),
         &label,
@@ -1384,8 +1502,18 @@ impl Render for Shell {
         let closable = snapshot.tabs.len() > 1;
         let (visible, selected_idx) =
             visible_tabs_and_selected(&snapshot.tabs, &snapshot.selected_tab_id);
-        let layout =
-            TitleBarLayout::compute(available_width, row2_available_width, scale, visible.len());
+        let tools_mode = match &self.shown {
+            None => TitleToolsMode::None,
+            Some(shown) if shown.app.read(cx).has_full_title_tools(cx) => TitleToolsMode::Full,
+            Some(_) => TitleToolsMode::DiagnosticsOnly,
+        };
+        let layout = TitleBarLayout::compute_for_tools(
+            available_width,
+            row2_available_width,
+            scale,
+            visible.len(),
+            tools_mode,
+        );
         let partition = partition_tabs(
             visible.len(),
             selected_idx,
@@ -1479,8 +1607,9 @@ mod title_bar_layout_tests {
     use koushi_gpui_bridge::accounts::{AccountTabStatus, AccountTabSummary};
 
     use super::{
-        ADD_ACCOUNT_WIDTH, DEFAULT_LEADING_INSET, MACOS_LEADING_INSET, RIGHT_PADDING, TAB_GAP,
-        TitleBarLayout, partition_tabs, strip_width_for_tabs, visible_tabs_and_selected,
+        ADD_ACCOUNT_WIDTH, COMPACT_TAB_MAX_WIDTH, DEFAULT_LEADING_INSET, MACOS_LEADING_INSET,
+        RIGHT_PADDING, TAB_GAP, TitleBarLayout, TitleToolsMode, partition_tabs,
+        strip_width_for_tabs, tab_accessible_label, visible_tabs_and_selected,
     };
 
     fn synthetic_summary(id: &str, hidden: bool) -> AccountTabSummary {
@@ -1518,13 +1647,15 @@ mod title_bar_layout_tests {
             layout.tools_width + layout.row_gap <= row1_available + 0.5,
             "{label}: tools exceed row 1: {layout:?}"
         );
-        let row1_strip = strip_width_for_tabs(layout.row1_count, layout.tab_width);
-        assert!(
-            row1_strip + layout.row_gap + layout.tools_width <= row1_available + 0.5,
-            "{label}: row 1 overflows ({row1_strip} + {} + {} > {row1_available}): {layout:?}",
-            layout.row_gap,
-            layout.tools_width
-        );
+        if layout.row1_count > 0 || row1_available >= ADD_ACCOUNT_WIDTH + layout.row_gap {
+            let row1_strip = strip_width_for_tabs(layout.row1_count, layout.tab_width);
+            assert!(
+                row1_strip + layout.row_gap + layout.tools_width <= row1_available + 0.5,
+                "{label}: row 1 overflows ({row1_strip} + {} + {} > {row1_available}): {layout:?}",
+                layout.row_gap,
+                layout.tools_width
+            );
+        }
         if layout.has_second_row() {
             let mut row2_used = if layout.row2_count > 0 {
                 layout.row2_count as f32 * layout.tab_width
@@ -1534,7 +1665,7 @@ mod title_bar_layout_tests {
             };
             if layout.overflow_count > 0 {
                 if layout.row2_count > 0 {
-                    row2_used += TAB_GAP;
+                    row2_used += layout.row2_gap;
                 }
                 row2_used += layout.more_menu_width;
             }
@@ -1547,6 +1678,10 @@ mod title_bar_layout_tests {
             assert!(
                 layout.row1_count + layout.row2_count >= 1,
                 "{label}: selected tab must always be visible: {layout:?}"
+            );
+            assert!(
+                layout.tab_width > 0.,
+                "{label}: visible tab must have positive width: {layout:?}"
             );
         }
         assert!(
@@ -1610,6 +1745,17 @@ mod title_bar_layout_tests {
             }
         }
 
+        // Degenerate ultra-narrow viewport (`row2_available <= TAB_GAP`) still keeps
+        // the selected tab visible with positive width and never overflows row 2.
+        for row2_avail in [2.0_f32, 4.0, TAB_GAP, TAB_GAP + 1.0] {
+            let layout = TitleBarLayout::compute(0., row2_avail, 1.5, 4);
+            assert_layout_fits("degenerate-narrow", 0., row2_avail, 1.5, 4, layout);
+            assert_eq!(layout.row1_count, 0);
+            assert_eq!(layout.row2_count, 1);
+            assert_eq!(layout.overflow_count, 3);
+            assert!(layout.tab_width > 0.);
+        }
+
         let narrow_1x = TitleBarLayout::compute(640. - 110., 640. - 110., 1.0, 3);
         assert!(narrow_1x.compact_scope);
         assert!(!narrow_1x.compact_search);
@@ -1634,7 +1780,103 @@ mod title_bar_layout_tests {
     }
 
     #[core::prelude::v1::test]
-    fn single_account_stays_on_one_row_and_three_long_tabs_wrap_at_1066_macos() {
+    fn widening_is_monotonic_and_signed_out_budgets_only_rendered_controls() {
+        let macos_chrome = MACOS_LEADING_INSET + RIGHT_PADDING;
+
+        // Exhaustive monotonicity check: widening by 1px must never increase row count
+        // or overflow count across scales, tab counts, tool modes, and platform insets.
+        for (label, row1_chrome, row2_chrome) in [
+            ("macos", macos_chrome, macos_chrome),
+            (
+                "linux-csd",
+                DEFAULT_LEADING_INSET + 102. + RIGHT_PADDING,
+                DEFAULT_LEADING_INSET + RIGHT_PADDING,
+            ),
+            (
+                "linux-ssd",
+                DEFAULT_LEADING_INSET + RIGHT_PADDING,
+                DEFAULT_LEADING_INSET + RIGHT_PADDING,
+            ),
+        ] {
+            for mode in [TitleToolsMode::Full, TitleToolsMode::DiagnosticsOnly] {
+                for scale in [1.0_f32, 1.15, 1.3, 1.5] {
+                    for tabs in [1_usize, 2, 3, 4, 5, 7, 10] {
+                        let mut prev: Option<TitleBarLayout> = None;
+                        for width in 360..=1500 {
+                            let row1 = (width as f32 - row1_chrome).max(0.);
+                            let row2 = (width as f32 - row2_chrome).max(0.);
+                            let cur =
+                                TitleBarLayout::compute_for_tools(row1, row2, scale, tabs, mode);
+                            assert_layout_fits(
+                                &format!("{label} {mode:?} scale={scale} tabs={tabs} w={width}"),
+                                row1,
+                                row2,
+                                scale,
+                                tabs,
+                                cur,
+                            );
+                            if let Some(p) = prev {
+                                assert!(
+                                    cur.row_count() <= p.row_count(),
+                                    "{label} {mode:?} scale={scale} tabs={tabs} w={width}: row count regressed {} -> {} ({p:?} -> {cur:?})",
+                                    p.row_count(),
+                                    cur.row_count()
+                                );
+                                assert!(
+                                    cur.overflow_count <= p.overflow_count,
+                                    "{label} {mode:?} scale={scale} tabs={tabs} w={width}: overflow regressed {} -> {} ({p:?} -> {cur:?})",
+                                    p.overflow_count,
+                                    cur.overflow_count
+                                );
+                            }
+                            prev = Some(cur);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Regression 1: 2 accounts, macOS inset, 1.15x zoom across 857 -> 858px keeps tabs
+        // compact (160px) on a single row instead of wrapping to 2 rows.
+        let at_857 = TitleBarLayout::compute(857. - macos_chrome, 857. - macos_chrome, 1.15, 2);
+        let at_858 = TitleBarLayout::compute(858. - macos_chrome, 858. - macos_chrome, 1.15, 2);
+        assert_eq!(at_857.row_count(), 1);
+        assert_eq!(at_858.row_count(), 1);
+        assert_eq!(at_858.tab_width, COMPACT_TAB_MAX_WIDTH);
+
+        // Regression C: 7 accounts, macOS inset, 1.3x zoom across 954 -> 955px keeps all 7
+        // accounts visible on 2 rows with 0 overflow instead of hiding 2 in More accounts.
+        let at_954 = TitleBarLayout::compute(954. - macos_chrome, 954. - macos_chrome, 1.3, 7);
+        let at_955 = TitleBarLayout::compute(955. - macos_chrome, 955. - macos_chrome, 1.3, 7);
+        assert_eq!(at_954.overflow_count, 0);
+        assert_eq!(at_955.overflow_count, 0);
+        assert_eq!(at_955.row1_count + at_955.row2_count, 7);
+
+        // Regression 2 & A: signed-out (DiagnosticsOnly) budgets only Diagnostics, so
+        // 2 tabs at 640px and 3 tabs at 1066px with macOS insets fit on a single row.
+        let signed_out_640 = TitleBarLayout::compute_for_tools(
+            640. - macos_chrome,
+            640. - macos_chrome,
+            1.0,
+            2,
+            TitleToolsMode::DiagnosticsOnly,
+        );
+        assert_eq!(signed_out_640.row_count(), 1);
+        assert_eq!(signed_out_640.row1_count, 2);
+
+        let signed_out_1066 = TitleBarLayout::compute_for_tools(
+            1066. - macos_chrome,
+            1066. - macos_chrome,
+            1.0,
+            3,
+            TitleToolsMode::DiagnosticsOnly,
+        );
+        assert_eq!(signed_out_1066.row_count(), 1);
+        assert_eq!(signed_out_1066.row1_count, 3);
+    }
+
+    #[core::prelude::v1::test]
+    fn single_account_stays_on_one_row_and_three_long_tabs_hit_exact_wrap_boundary() {
         let macos_chrome = MACOS_LEADING_INSET + RIGHT_PADDING;
         // Single account stays on one row across narrow and wide widths.
         for width in [480.0_f32, 640., 800., 1066., 1280.] {
@@ -1652,19 +1894,27 @@ mod title_bar_layout_tests {
             }
         }
 
-        // Three tabs around 1066 logical px with macOS insets: two on row 1, one complete tab on row 2.
-        let at_1066 = TitleBarLayout::compute(1066. - macos_chrome, 1066. - macos_chrome, 1.0, 3);
-        assert_eq!(at_1066.row_count(), 2);
-        assert_eq!(at_1066.row1_count, 2);
-        assert_eq!(at_1066.row2_count, 1);
-        assert_eq!(at_1066.overflow_count, 0);
-        assert!(!at_1066.compact_scope);
-        assert!(!at_1066.compact_search);
+        // Three tabs at 1066 logical px with macOS insets fit cleanly on one row at compact 160px
+        // width without clipping or losing full search/scope; four tabs wrap cleanly to two rows.
+        let three_at_1066 =
+            TitleBarLayout::compute(1066. - macos_chrome, 1066. - macos_chrome, 1.0, 3);
+        assert_eq!(three_at_1066.row_count(), 1);
+        assert_eq!(three_at_1066.row1_count, 3);
+        assert_eq!(three_at_1066.tab_width, COMPACT_TAB_MAX_WIDTH);
+        assert!(!three_at_1066.compact_scope);
+        assert!(!three_at_1066.compact_search);
+
+        let four_at_1066 =
+            TitleBarLayout::compute(1066. - macos_chrome, 1066. - macos_chrome, 1.0, 4);
+        assert_eq!(four_at_1066.row_count(), 2);
+        assert_eq!(four_at_1066.row1_count, 2);
+        assert_eq!(four_at_1066.row2_count, 2);
+        assert_eq!(four_at_1066.overflow_count, 0);
 
         // Find the exact just-overflowing / just-fitting boundary for 3 tabs with macOS insets.
         let mut last_two_row = None;
         let mut first_one_row = None;
-        for w in 1066..=1280 {
+        for w in 800..=1280 {
             let avail = w as f32 - macos_chrome;
             let layout = TitleBarLayout::compute(avail, avail, 1.0, 3);
             if layout.row_count() == 2 {
@@ -1676,6 +1926,8 @@ mod title_bar_layout_tests {
         let (just_overflow_w, just_overflow) = last_two_row.expect("must have 2-row width");
         let (just_fit_w, just_fit) = first_one_row.expect("must collapse to 1 row");
         assert_eq!(just_fit_w, just_overflow_w + 1);
+        assert_eq!(just_overflow_w, 1000);
+        assert_eq!(just_fit_w, 1001);
         assert_eq!(just_overflow.row1_count, 2);
         assert_eq!(just_overflow.row2_count, 1);
         assert_eq!(just_overflow.overflow_count, 0);
@@ -1738,7 +1990,38 @@ mod title_bar_layout_tests {
         assert_eq!(part_c.row2, vec![2]);
         assert_eq!(part_c.overflow, vec![1, 3, 4, 5, 6]);
 
-        // Switching between any visible/overflow accounts at fixed width keeps row count constant.
+        // Filter + layout together at fixed width (1100px macOS 1x) with 3 unhidden + 1 hidden:
+        // switching among the 3 unhidden accounts keeps row count = 1 invariant;
+        // selecting the hidden account temporarily adds it (wrapping to 2 rows), and switching
+        // away removes it and collapses back to 1 row.
+        let four_with_hidden = vec![
+            synthetic_summary("a", false),
+            synthetic_summary("b", false),
+            synthetic_summary("c", false),
+            synthetic_summary("h", true),
+        ];
+        let avail_1100 = 1100. - (MACOS_LEADING_INSET + RIGHT_PADDING);
+        for unhidden_id in ["a", "b", "c"] {
+            let (vis, sel_ix) = visible_tabs_and_selected(&four_with_hidden, unhidden_id);
+            let layout = TitleBarLayout::compute(avail_1100, avail_1100, 1.0, vis.len());
+            let p = partition_tabs(vis.len(), sel_ix, layout.row1_count, layout.row2_count);
+            assert_eq!(vis.len(), 3);
+            assert_eq!(layout.row_count(), 1);
+            assert_eq!(p.row1.len(), 3);
+            assert!(p.row2.is_empty());
+        }
+        let (vis_h, sel_h) = visible_tabs_and_selected(&four_with_hidden, "h");
+        let layout_h = TitleBarLayout::compute(avail_1100, avail_1100, 1.0, vis_h.len());
+        let p_h = partition_tabs(vis_h.len(), sel_h, layout_h.row1_count, layout_h.row2_count);
+        assert_eq!(vis_h.len(), 4);
+        assert_eq!(layout_h.row_count(), 2);
+        assert!(p_h.row1.contains(&sel_h.unwrap()) || p_h.row2.contains(&sel_h.unwrap()));
+        // Switching back to an unhidden account collapses immediately to 1 row.
+        let (vis_back, _) = visible_tabs_and_selected(&four_with_hidden, "b");
+        let layout_back = TitleBarLayout::compute(avail_1100, avail_1100, 1.0, vis_back.len());
+        assert_eq!(layout_back.row_count(), 1);
+
+        // Switching between any non-hidden visible/overflow accounts at fixed width keeps row count constant.
         let layout = TitleBarLayout::compute(640. - 110., 640. - 110., 1.0, 6);
         assert_eq!(layout.row_count(), 2);
         assert!(layout.overflow_count > 0);
@@ -1751,6 +2034,22 @@ mod title_bar_layout_tests {
             assert!(!p.overflow.contains(&sel_ix));
             assert_eq!(p.overflow.len(), layout.overflow_count);
         }
+
+        // Accessible labels include account identity so same-name accounts on different
+        // homeservers are distinguishable to assistive technology.
+        let mut same_a = synthetic_summary("a1", false);
+        same_a.display_name = Some("Alice".into());
+        same_a.account_key = Some("@alice:alpha.example".into());
+        same_a.homeserver = Some("https://alpha.example".into());
+        let mut same_b = synthetic_summary("a2", false);
+        same_b.display_name = Some("Alice".into());
+        same_b.account_key = Some("@alice:beta.example".into());
+        same_b.homeserver = Some("https://beta.example".into());
+        let label_a = tab_accessible_label(&same_a);
+        let label_b = tab_accessible_label(&same_b);
+        assert_ne!(label_a, label_b);
+        assert!(label_a.contains("@alice:alpha.example"));
+        assert!(label_b.contains("@alice:beta.example"));
 
         // More accounts text exists in every shipped language catalogue.
         crate::i18n::assert_in_every_catalogue("accountTabs.moreAccounts");

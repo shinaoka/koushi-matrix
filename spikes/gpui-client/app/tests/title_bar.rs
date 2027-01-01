@@ -481,15 +481,17 @@ fn assert_all_title_bar_controls_fit(
 ) {
     cx.update(|window, _| {
         let envelope = title_bar_envelope(window, width, leading_inset, label);
-        let strip = window.find("account-tabs");
+        let strip = window.try_find("account-tabs");
         let add = window.find("add-account");
         let search = window.find("title-search");
         let scope = window.find("title-scope");
         let settings = window.find("title-settings");
         let diagnostics = window.find("title-diagnostics");
 
+        if let Some(strip) = &strip {
+            assert_control_fits_in_envelope("account-tabs", strip, &envelope, width, label);
+        }
         for (id, snap) in [
-            ("account-tabs", &strip),
             ("add-account", &add),
             ("title-search", &search),
             ("title-scope", &scope),
@@ -525,7 +527,9 @@ fn assert_all_title_bar_controls_fit(
             "{label}: add-account accessible name at {width}"
         );
 
-        assert_disjoint_x("account-tabs", strip.bounds(), "add-account", add.bounds());
+        if let Some(strip) = &strip {
+            assert_disjoint_x("account-tabs", strip.bounds(), "add-account", add.bounds());
+        }
         assert_disjoint_x("add-account", add.bounds(), "title-search", search.bounds());
         assert_disjoint_x(
             "title-search",
@@ -557,7 +561,7 @@ fn assert_tab_rows_layout(
     leading_inset: f32,
     label: &str,
 ) {
-    let strip = window.find("account-tabs").bounds();
+    let strip = window.try_find("account-tabs").map(|s| s.bounds());
     let mut row1_tabs: Vec<(String, Bounds<Pixels>)> = Vec::new();
     let mut row2_tabs: Vec<(String, Bounds<Pixels>)> = Vec::new();
     for idx in 1..=12 {
@@ -568,6 +572,7 @@ fn assert_tab_rows_layout(
         assert!(snap.visible(), "{label}: {id} is not visible at {width}");
         let b = snap.bounds();
         if b.top() < envelope.title_bar.bottom() {
+            let strip = strip.expect("row 1 tab rendered without account-tabs container");
             assert_contained_in(&id, b, "account-tabs", strip, label);
             assert_contained_in(&id, b, "title-bar-row", envelope.title_row, label);
             row1_tabs.push((id, b));
@@ -669,19 +674,20 @@ fn assert_signed_out_title_bar_controls_fit(
 ) {
     cx.update(|window, _| {
         let envelope = title_bar_envelope(window, width, leading_inset, label);
-        let strip = window.find("account-tabs");
+        let strip = window.try_find("account-tabs");
         let add = window.find("add-account");
         let diagnostics = window.find("title-diagnostics");
 
-        for (id, snap) in [
-            ("account-tabs", &strip),
-            ("add-account", &add),
-            ("title-diagnostics", &diagnostics),
-        ] {
+        if let Some(strip) = &strip {
+            assert_control_fits_in_envelope("account-tabs", strip, &envelope, width, label);
+        }
+        for (id, snap) in [("add-account", &add), ("title-diagnostics", &diagnostics)] {
             assert_control_fits_in_envelope(id, snap, &envelope, width, label);
         }
 
-        assert_disjoint_x("account-tabs", strip.bounds(), "add-account", add.bounds());
+        if let Some(strip) = &strip {
+            assert_disjoint_x("account-tabs", strip.bounds(), "add-account", add.bounds());
+        }
         assert_disjoint_x(
             "add-account",
             add.bounds(),
@@ -1464,12 +1470,54 @@ fn single_account_1066_macos_three_long_tabs_and_resize_boundaries(cx: &mut Test
         });
     }
 
+    let controls_w = cx.update(|window, _| rendered_window_controls_width(window));
+
     // 2. Three long Japanese labels at 1066 logical px with macOS insets:
-    // two complete tabs on row 1, one complete tab on row 2, moving content down together.
-    cx.simulate_resize(size(px(1066.), px(520.)));
+    // keeping tabs compact (160px) lets all three complete tabs fit on a single 44px row
+    // with full search/scope and zero clipping.
+    let at_1066 = 1066. + controls_w;
+    cx.simulate_resize(size(px(at_1066), px(520.)));
     draw(&mut cx);
     case.set_tabs(three_ja_tabs(), "tab-1", &mut cx);
-    assert_all_title_bar_controls_fit(&mut cx, 1066., MACOS_LEADING_INSET, "ja-3-tabs-1066");
+    assert_all_title_bar_controls_fit(&mut cx, at_1066, MACOS_LEADING_INSET, "ja-3-tabs-1066");
+    cx.update(|window, _| {
+        let title_bar = window.find("title-bar").bounds();
+        assert!(window.try_find("account-tabs-overflow-row").is_none());
+        assert!(window.try_find("more-accounts").is_none());
+        assert_eq!(title_bar.size.height, px(44.));
+        for id in [
+            "account-tab-tab-1",
+            "account-tab-tab-2",
+            "account-tab-tab-3",
+        ] {
+            assert_contained_in(
+                id,
+                window.find(id).bounds(),
+                "title-bar",
+                title_bar,
+                "ja-3-tabs-1066",
+            );
+        }
+        assert_eq!(
+            window.find("shell-content").bounds().top(),
+            single_row_content_top
+        );
+    });
+
+    // 3. Just-overflowing (1000px macOS) wraps the third tab cleanly onto row 2 and moves
+    // sidebar + conversation down together; just-fitting (1001px) collapses back to 1 row.
+    let just_overflow = 1000. + controls_w;
+    let just_fit = 1001. + controls_w;
+    let wide = 1280. + controls_w;
+
+    cx.simulate_resize(size(px(just_overflow), px(520.)));
+    draw(&mut cx);
+    assert_all_title_bar_controls_fit(
+        &mut cx,
+        just_overflow,
+        MACOS_LEADING_INSET,
+        "ja-3-tabs-just-overflow",
+    );
     cx.update(|window, _| {
         let title_bar = window.find("title-bar").bounds();
         let row2 = window.find("account-tabs-overflow-row").bounds();
@@ -1481,21 +1529,21 @@ fn single_account_1066_macos_three_long_tabs_and_resize_boundaries(cx: &mut Test
             window.find("account-tab-tab-1").bounds(),
             "title-bar",
             title_bar,
-            "ja-3-tabs-1066",
+            "ja-3-tabs-just-overflow",
         );
         assert_contained_in(
             "account-tab-tab-2",
             window.find("account-tab-tab-2").bounds(),
             "title-bar",
             title_bar,
-            "ja-3-tabs-1066",
+            "ja-3-tabs-just-overflow",
         );
         assert_contained_in(
             "account-tab-tab-3",
             window.find("account-tab-tab-3").bounds(),
             "account-tabs-overflow-row",
             row2,
-            "ja-3-tabs-1066",
+            "ja-3-tabs-just-overflow",
         );
         assert!(window.try_find("more-accounts").is_none());
         assert!(
@@ -1509,19 +1557,15 @@ fn single_account_1066_macos_three_long_tabs_and_resize_boundaries(cx: &mut Test
         );
     });
 
-    let controls_w = cx.update(|window, _| rendered_window_controls_width(window));
-    let just_overflow = 1090. + controls_w;
-    let just_fit = 1091. + controls_w;
-    let wide = 1280. + controls_w;
-
-    // 3. Just-overflowing -> just-fitting -> wider -> back to just-overflowing.
+    // Bi-directional resize across just-overflowing <-> just-fitting <-> 1066 <-> wide.
     for (width, expect_two_rows) in [
         (just_overflow, true),
         (just_fit, false),
+        (at_1066, false),
         (wide, false),
+        (at_1066, false),
         (just_fit, false),
         (just_overflow, true),
-        (1066., true),
         (wide, false),
     ] {
         cx.simulate_resize(size(px(width), px(520.)));
@@ -1574,28 +1618,14 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
 
     assert_all_title_bar_controls_fit(&mut cx, 800., MACOS_LEADING_INSET, "overflow-800-en");
 
-    let controls_w = cx.update(|window, _| rendered_window_controls_width(window));
     // 7 visible accounts at 800px with macOS leading inset (row2_available = 690px):
-    // without native window controls (macOS/Linux SSD): row 1 fits 1 tab (190px), row 2 fits 2 + More (4 overflow);
-    // with Windows native controls (102px on row 1): compact 160px tabs fit 1 on row 1 and 3 + More on row 2 (3 overflow).
-    let (expected_visible, expected_overflow): (&[&str], &[&str]) = if controls_w > 0. {
-        (
-            &["tab-1", "tab-2", "tab-4", "tab-5"],
-            &["tab-6", "tab-7", "tab-8"],
-        )
-    } else {
-        (
-            &["tab-1", "tab-2", "tab-4"],
-            &["tab-5", "tab-6", "tab-7", "tab-8"],
-        )
-    };
-    let last_visible = *expected_visible.last().unwrap();
-    let overflow_count = expected_overflow.len().to_string();
-    let more_en = format!("More accounts ({overflow_count})");
-    let tab7_menu_idx = expected_overflow
-        .iter()
-        .position(|id| *id == "tab-7")
-        .unwrap();
+    // compact 160px tabs minimize overflow on all platforms: 1 on row 1, 3 + More on row 2 (3 overflow).
+    let expected_visible = ["tab-1", "tab-2", "tab-4", "tab-5"];
+    let expected_overflow = ["tab-6", "tab-7", "tab-8"];
+    let last_visible = "tab-5";
+    let overflow_count = "3";
+    let more_en = "More accounts (3)";
+    let tab7_menu_idx = 1_usize;
 
     cx.update(|window, _| {
         assert!(window.try_find("account-tab-tab-3").is_none());
@@ -1612,7 +1642,7 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
             );
         }
         let more = window.find("more-accounts");
-        assert_eq!(more.label(), Some(more_en.as_str()));
+        assert_eq!(more.label(), Some(more_en));
     });
 
     // Verify row 2 uses the width below search and tools (extends into the x-range of title-search/tools).
@@ -1631,7 +1661,7 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
     cx.update(|window, _| {
         let menu = window.find("popup-menu");
         assert!(menu.visible());
-        assert_eq!(menu.label(), Some(more_en.as_str()));
+        assert_eq!(menu.label(), Some(more_en));
         assert_within_range("popup-menu", menu.bounds(), 0., 800.);
         assert!(menu.bounds().bottom() <= px(520.5));
         assert!(window.try_find("more-account-item-tab-3").is_none());
@@ -1674,7 +1704,7 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
                 "expected {id} to remain visible after overflow selection"
             );
         }
-        assert_eq!(window.find("more-accounts").label(), Some(more_en.as_str()));
+        assert_eq!(window.find("more-accounts").label(), Some(more_en));
     });
 
     // Keyboard selection: Tab to more-accounts, press Enter, Down, Enter -> selects first overflow item
@@ -1705,7 +1735,7 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
     cx.update(|window, _| {
         assert_eq!(
             window.find("more-accounts").label(),
-            Some(i18n::tf("accountTabs.moreAccounts", &[("count", &overflow_count)]).as_ref())
+            Some(i18n::tf("accountTabs.moreAccounts", &[("count", overflow_count)]).as_ref())
         );
     });
 
@@ -1734,7 +1764,7 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
 fn tab_widths_and_row_count_stay_stable_across_hover_selection_and_unread_updates(
     cx: &mut TestAppContext,
 ) {
-    let (case, mut cx) = TitleBarCase::open(cx, 1066., 520., Some(MACOS_LEADING_INSET));
+    let (case, mut cx) = TitleBarCase::open(cx, 960., 520., Some(MACOS_LEADING_INSET));
     let mut tabs = three_ja_tabs();
     tabs[0].unread_count = 0;
     tabs[1].unread_count = 0;
@@ -1835,7 +1865,7 @@ fn two_row_preserves_invite_badges_tab_context_menu_and_close_action(cx: &mut Te
 #[gpui::test]
 #[should_panic(expected = "not implemented")]
 fn two_row_empty_row1_space_still_starts_window_drag(cx: &mut TestAppContext) {
-    let (case, mut cx) = TitleBarCase::open(cx, 1066., 520., Some(MACOS_LEADING_INSET));
+    let (case, mut cx) = TitleBarCase::open(cx, 960., 520., Some(MACOS_LEADING_INSET));
     case.set_tabs(three_ja_tabs(), "tab-1", &mut cx);
     case.set_state(true, "ja", "定例会議ルーム", &mut cx);
 
@@ -1854,6 +1884,238 @@ fn two_row_empty_row1_space_still_starts_window_drag(cx: &mut TestAppContext) {
     cx.simulate_mouse_down(empty_spot, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(moved, Some(MouseButton::Left), Modifiers::default());
     unreachable!("dragging empty row-1 space should reach window.start_window_move()");
+}
+
+#[gpui::test]
+fn widening_across_compact_to_wide_breakpoints_never_wraps_or_overflows(cx: &mut TestAppContext) {
+    let (case, mut cx) = TitleBarCase::open(cx, 857., 520., Some(MACOS_LEADING_INSET));
+    let controls_w = cx.update(|window, _| rendered_window_controls_width(window));
+
+    // 1. 2 accounts at 1.15x zoom (macOS inset): widening 857 -> 858px (and resizing back)
+    // keeps tabs compact on 1 row instead of wrapping a tab to row 2.
+    case.set_tabs(three_ja_tabs()[..2].to_vec(), "tab-1", &mut cx);
+    case.set_state(true, "ja", "定例会議ルーム", &mut cx);
+    cx.update(|_, cx| settings::zoom_in(cx)); // 1.15x
+    draw(&mut cx);
+    for width in [
+        857. + controls_w,
+        858. + controls_w,
+        920. + controls_w,
+        858. + controls_w,
+        857. + controls_w,
+    ] {
+        cx.simulate_resize(size(px(width), px(520.)));
+        draw(&mut cx);
+        assert_all_title_bar_controls_fit(
+            &mut cx,
+            width,
+            MACOS_LEADING_INSET,
+            &format!("monotonic-2-tabs-1.15x-{width}"),
+        );
+        cx.update(|window, _| {
+            assert!(
+                window.try_find("account-tabs-overflow-row").is_none(),
+                "widening 2 accounts at 1.15x must stay on 1 row at width {width}"
+            );
+        });
+    }
+
+    // 2. 7 accounts at 1.3x zoom (macOS inset): widening 954 -> 955px (and resizing back)
+    // keeps all 7 accounts visible across 2 rows with 0 overflow.
+    case.set_tabs(eight_synthetic_tabs()[..7].to_vec(), "tab-1", &mut cx);
+    case.set_state(true, "en", "Architecture Review", &mut cx);
+    cx.update(|_, cx| settings::zoom_in(cx)); // 1.3x
+    draw(&mut cx);
+    for width in [
+        954. + controls_w,
+        955. + controls_w,
+        1080. + controls_w,
+        955. + controls_w,
+        954. + controls_w,
+    ] {
+        cx.simulate_resize(size(px(width), px(520.)));
+        draw(&mut cx);
+        assert_all_title_bar_controls_fit(
+            &mut cx,
+            width,
+            MACOS_LEADING_INSET,
+            &format!("monotonic-7-tabs-1.3x-{width}"),
+        );
+        cx.update(|window, _| {
+            assert!(window.try_find("account-tabs-overflow-row").is_some());
+            assert!(
+                window.try_find("more-accounts").is_none(),
+                "widening 7 accounts at 1.3x must not push accounts into More menu at width {width}"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn signed_out_title_bar_budgets_only_diagnostics_for_two_and_three_accounts(
+    cx: &mut TestAppContext,
+) {
+    let (case, mut cx) = TitleBarCase::open(cx, 640., 420., Some(MACOS_LEADING_INSET));
+    let controls_w = cx.update(|window, _| rendered_window_controls_width(window));
+    case.set_state(false, "en", "", &mut cx);
+
+    // 2 accounts at 640px (macOS inset, signed out): both tabs fit on a single row alongside
+    // Add account, Diagnostics, and drag space.
+    let w_640 = 640. + controls_w;
+    cx.simulate_resize(size(px(w_640), px(420.)));
+    case.set_tabs(five_en_tabs()[..2].to_vec(), "tab-1", &mut cx);
+    assert_signed_out_title_bar_controls_fit(&mut cx, w_640, MACOS_LEADING_INSET, "signed-out-2");
+    cx.update(|window, _| {
+        let envelope = title_bar_envelope(window, w_640, MACOS_LEADING_INSET, "signed-out-2");
+        assert_tab_rows_layout(
+            window,
+            &envelope,
+            w_640,
+            MACOS_LEADING_INSET,
+            "signed-out-2",
+        );
+        assert!(
+            window.try_find("account-tabs-overflow-row").is_none(),
+            "signed-out 2 accounts at 640px should fit on 1 row"
+        );
+        assert_eq!(window.find("title-bar").bounds().size.height, px(44.));
+    });
+
+    // 3 accounts at 1066px (macOS inset, signed out): all 3 tabs fit on a single row alongside
+    // Add account, Diagnostics, and drag space.
+    let w_1066 = 1066. + controls_w;
+    cx.simulate_resize(size(px(w_1066), px(420.)));
+    case.set_tabs(three_ja_tabs(), "tab-1", &mut cx);
+    assert_signed_out_title_bar_controls_fit(&mut cx, w_1066, MACOS_LEADING_INSET, "signed-out-3");
+    cx.update(|window, _| {
+        let envelope = title_bar_envelope(window, w_1066, MACOS_LEADING_INSET, "signed-out-3");
+        assert_tab_rows_layout(
+            window,
+            &envelope,
+            w_1066,
+            MACOS_LEADING_INSET,
+            "signed-out-3",
+        );
+        assert!(
+            window.try_find("account-tabs-overflow-row").is_none(),
+            "signed-out 3 accounts at 1066px should fit on 1 row"
+        );
+        assert_eq!(window.find("title-bar").bounds().size.height, px(44.));
+    });
+}
+
+#[gpui::test]
+fn overflow_menu_accessible_labels_distinguish_same_display_name_accounts(cx: &mut TestAppContext) {
+    let (case, mut cx) = TitleBarCase::open(cx, 800., 520., Some(MACOS_LEADING_INSET));
+    let mut tabs = eight_synthetic_tabs()[..7].to_vec();
+    // Give two overflow accounts (tab-6 and tab-7) identical display name, status, and counts
+    // on different homeservers so only their identity distinguishes them.
+    tabs[5].display_name = Some("Alice".into());
+    tabs[5].account_key = Some("@alice:alpha.example.invalid".into());
+    tabs[5].homeserver = Some("https://alpha.example.invalid".into());
+    tabs[5].status = AccountTabStatus::Ready;
+    tabs[5].unread_count = 0;
+    tabs[5].invite_count = 0;
+
+    tabs[6].display_name = Some("Alice".into());
+    tabs[6].account_key = Some("@alice:beta.example.invalid".into());
+    tabs[6].homeserver = Some("https://beta.example.invalid".into());
+    tabs[6].status = AccountTabStatus::Ready;
+    tabs[6].unread_count = 0;
+    tabs[6].invite_count = 0;
+
+    case.set_tabs(tabs, "tab-1", &mut cx);
+    case.set_state(true, "en", "General", &mut cx);
+    assert_all_title_bar_controls_fit(&mut cx, 800., MACOS_LEADING_INSET, "same-name-overflow");
+
+    cx.update(|window, cx| window.click("more-accounts", cx));
+    draw(&mut cx);
+    cx.update(|window, cx| {
+        let menu = window.within("popup-menu");
+        // Overflow items are [tab-5, tab-6, tab-7] at indices 0, 1, 2.
+        let label_alpha = menu
+            .find(1_usize)
+            .label()
+            .expect("missing accessible label for tab-6")
+            .to_owned();
+        let label_beta = menu
+            .find(2_usize)
+            .label()
+            .expect("missing accessible label for tab-7")
+            .to_owned();
+        assert_ne!(
+            label_alpha, label_beta,
+            "same-name overflow accounts must have distinct accessible labels"
+        );
+        assert!(
+            label_alpha.contains("@alice:alpha.example.invalid"),
+            "expected identity in accessible label: {label_alpha:?}"
+        );
+        assert!(
+            label_beta.contains("@alice:beta.example.invalid"),
+            "expected identity in accessible label: {label_beta:?}"
+        );
+        window.press("escape", cx);
+    });
+    draw(&mut cx);
+}
+
+#[gpui::test]
+fn hidden_account_selection_and_deselection_at_fixed_width(cx: &mut TestAppContext) {
+    let (case, mut cx) = TitleBarCase::open(cx, 1100., 520., Some(MACOS_LEADING_INSET));
+    let controls_w = cx.update(|window, _| rendered_window_controls_width(window));
+    let width = 1100. + controls_w;
+    cx.simulate_resize(size(px(width), px(520.)));
+    draw(&mut cx);
+
+    let mut tabs = five_en_tabs()[..4].to_vec();
+    tabs[3].hidden = true;
+    case.set_state(true, "en", "General", &mut cx);
+
+    // Switching among the 3 non-hidden accounts stays on a single row with stable widths.
+    let mut prev_widths = None;
+    for selected in ["tab-1", "tab-2", "tab-3"] {
+        case.set_tabs(tabs.clone(), selected, &mut cx);
+        assert_all_title_bar_controls_fit(
+            &mut cx,
+            width,
+            MACOS_LEADING_INSET,
+            &format!("fixed-1100-{selected}"),
+        );
+        let widths = cx.update(|window, _| {
+            assert!(window.try_find("account-tabs-overflow-row").is_none());
+            assert!(window.try_find("account-tab-tab-4").is_none());
+            [1, 2, 3].map(|i| {
+                window
+                    .find(format!("account-tab-tab-{i}"))
+                    .bounds()
+                    .size
+                    .width
+            })
+        });
+        if let Some(prev) = prev_widths {
+            assert_eq!(widths, prev);
+        }
+        prev_widths = Some(widths);
+    }
+
+    // Selected-hidden-account exception: selecting the hidden 4th account adds it to the visible
+    // set so it is shown as a complete tab on row 2.
+    case.set_tabs(tabs.clone(), "tab-4", &mut cx);
+    assert_all_title_bar_controls_fit(&mut cx, width, MACOS_LEADING_INSET, "fixed-1100-hidden");
+    cx.update(|window, _| {
+        assert!(window.try_find("account-tabs-overflow-row").is_some());
+        assert_eq!(window.find("account-tab-tab-4").selected(), Some(true));
+    });
+
+    // Switching away from the hidden account removes it again and collapses back to 1 row.
+    case.set_tabs(tabs, "tab-2", &mut cx);
+    assert_all_title_bar_controls_fit(&mut cx, width, MACOS_LEADING_INSET, "fixed-1100-back");
+    cx.update(|window, _| {
+        assert!(window.try_find("account-tabs-overflow-row").is_none());
+        assert!(window.try_find("account-tab-tab-4").is_none());
+        assert_eq!(window.find("title-bar").bounds().size.height, px(44.));
+    });
 }
 
 #[gpui::test]
