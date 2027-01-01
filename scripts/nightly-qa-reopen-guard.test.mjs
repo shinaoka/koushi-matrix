@@ -356,6 +356,144 @@ test("cross-referenced PRs that merely mention the issue, come from forks, or pr
   assert.equal(stalePrInfo.closingPrNumber, null);
 });
 
+test("PR merged after a manual close is not attributed as the closing PR", () => {
+  // Issue manually closed at 10:00:00, PR with `Closes #2779` merges at
+  // 10:00:30: the later merge could not have caused the manual close.
+  const postCloseEvents = [
+    { event: "closed", commit_id: null, created_at: "2026-12-31T10:00:00Z" },
+    crossReferencedPr({
+      number: 2854,
+      mergedAt: "2026-12-31T10:00:30Z",
+      body: `Closes ${REPO}#2779`
+    })
+  ];
+  const postCloseInfo = extractCloseInfo(postCloseEvents, { repo: REPO, issueNumber: 2779 });
+  assert.equal(postCloseInfo.closingPrNumber, null);
+  assert.equal(postCloseInfo.closeCommit, null);
+
+  // Failing run started at 10:00:10 (after the manual close, before the later
+  // PR merge) must be allowed to reopen even though its checkout lacks PR #2854.
+  const decision = shouldReopenClosedIssue({
+    runHeadSha: PRE_FIX_SHA,
+    runCreatedAt: "2026-12-31T10:00:10Z",
+    runStartedAt: "2026-12-31T10:00:10Z",
+    issueClosedAt: "2026-12-31T10:00:00Z",
+    events: postCloseEvents,
+    isAncestor: () => false,
+    repo: REPO,
+    issueNumber: 2779
+  });
+  assert.deepEqual(decision, {
+    reopen: true,
+    reason: "closed_before_run_started",
+    closeCommit: null,
+    closedAt: "2026-12-31T10:00:00Z"
+  });
+
+  // Boundary: PR merged at the exact close second is accepted, whereas a PR
+  // merged 1 s after is rejected (and does not beat an earlier closing PR).
+  const sameSecondInfo = extractCloseInfo(
+    [
+      crossReferencedPr({
+        number: 2855,
+        mergedAt: "2026-12-31T10:00:00Z",
+        body: `Closes ${REPO}#2779`
+      }),
+      { event: "closed", commit_id: null, created_at: "2026-12-31T10:00:00Z" }
+    ],
+    { repo: REPO, issueNumber: 2779 }
+  );
+  assert.equal(sameSecondInfo.closingPrNumber, 2855);
+
+  const precedingBeatsCloserLaterInfo = extractCloseInfo(
+    [
+      crossReferencedPr({
+        number: 2856,
+        mergedAt: "2026-12-31T09:59:50Z",
+        body: `Closes ${REPO}#2779`
+      }),
+      { event: "closed", commit_id: null, created_at: "2026-12-31T10:00:00Z" },
+      crossReferencedPr({
+        number: 2857,
+        mergedAt: "2026-12-31T10:00:01Z",
+        body: `Closes ${REPO}#2779`
+      })
+    ],
+    { repo: REPO, issueNumber: 2779 }
+  );
+  assert.equal(precedingBeatsCloserLaterInfo.closingPrNumber, 2856);
+});
+
+test("without a closing commit, missing or invalid close or run start times fail closed", () => {
+  // Missing close timestamp.
+  const missingClosedAt = shouldReopenClosedIssue({
+    runHeadSha: POST_FIX_SHA,
+    runCreatedAt: "2026-12-31T18:00:00Z",
+    runStartedAt: "2026-12-31T18:00:00Z",
+    issueClosedAt: null,
+    events: [{ event: "closed", commit_id: null, created_at: null }],
+    isAncestor: () => true,
+    repo: REPO,
+    issueNumber: 2779
+  });
+  assert.deepEqual(missingClosedAt, {
+    reopen: false,
+    reason: "unknown_closed_at",
+    closeCommit: null,
+    closedAt: null
+  });
+
+  // Invalid close timestamp.
+  const invalidClosedAt = shouldReopenClosedIssue({
+    runHeadSha: POST_FIX_SHA,
+    runCreatedAt: "2026-12-31T18:00:00Z",
+    runStartedAt: "2026-12-31T18:00:00Z",
+    issueClosedAt: "not-a-timestamp",
+    events: [],
+    isAncestor: () => true,
+    repo: REPO,
+    issueNumber: 2779
+  });
+  assert.deepEqual(invalidClosedAt, {
+    reopen: false,
+    reason: "unknown_closed_at",
+    closeCommit: null,
+    closedAt: "not-a-timestamp"
+  });
+
+  // Missing run start timestamps.
+  const missingRunStart = shouldReopenClosedIssue({
+    runHeadSha: POST_FIX_SHA,
+    events: [{ event: "closed", commit_id: null, created_at: "2026-12-31T00:15:36Z" }],
+    isAncestor: () => true,
+    repo: REPO,
+    issueNumber: 2779
+  });
+  assert.deepEqual(missingRunStart, {
+    reopen: false,
+    reason: "unknown_run_start",
+    closeCommit: null,
+    closedAt: "2026-12-31T00:15:36Z"
+  });
+
+  // Invalid run start timestamps.
+  const invalidRunStart = shouldReopenClosedIssue({
+    runHeadSha: POST_FIX_SHA,
+    runCreatedAt: "not-a-date",
+    runStartedAt: "",
+    events: [{ event: "closed", commit_id: null, created_at: "2026-12-31T00:15:36Z" }],
+    isAncestor: () => true,
+    repo: REPO,
+    issueNumber: 2779
+  });
+  assert.deepEqual(invalidRunStart, {
+    reopen: false,
+    reason: "unknown_run_start",
+    closeCommit: null,
+    closedAt: "2026-12-31T00:15:36Z"
+  });
+});
+
 test("without a closing commit, close timestamp vs run start time gates reopen", () => {
   const events = [{ event: "closed", commit_id: null, created_at: "2026-12-31T00:15:36Z" }];
 
@@ -555,6 +693,64 @@ test("CLI resolves closing PR before timestamp fallback, guards stale heads, and
     assert.equal(nonDefaultBranchResult.status, 1, nonDefaultBranchResult.stderr);
     assert.match(nonDefaultBranchResult.stdout, /reopen=false reason=closed_after_run_started/);
 
+    // Manual close at 10:00:00 followed by a PR saying `Closes #2779` merging
+    // at 10:00:30: a failing run started at 10:00:10 on `preFixSha` must be
+    // allowed to reopen (PR merged after close is rejected and not fetched).
+    const postClosePrResult = runCli(
+      [
+        `--repo=${REPO}`,
+        "--issue=2779",
+        `--head-sha=${preFixSha}`,
+        "--run-id=52861493100"
+      ],
+      {
+        [`repos/${REPO}/issues/2779`]: { closed_at: "2026-12-31T10:00:00Z" },
+        [`repos/${REPO}/issues/2779/timeline?per_page=100`]: [
+          { event: "closed", commit_id: null, created_at: "2026-12-31T10:00:00Z" },
+          crossReferencedPr({
+            number: 2854,
+            mergedAt: "2026-12-31T10:00:30Z",
+            body: `Closes ${REPO}#2779`
+          })
+        ],
+        [`repos/${REPO}/actions/runs/52861493100`]: {
+          created_at: "2026-12-31T10:00:10Z",
+          run_started_at: "2026-12-31T10:00:10Z"
+        }
+      }
+    );
+    assert.equal(postClosePrResult.status, 0, postClosePrResult.stderr);
+    assert.match(postClosePrResult.stdout, /reopen=true reason=closed_before_run_started/);
+
+    // Missing close timestamp with no closing commit -> exit 1 (fail closed).
+    const missingCloseTimeResult = runCli(
+      [
+        `--repo=${REPO}`,
+        "--issue=2779",
+        `--head-sha=${postFixSha}`,
+        "--run-created-at=2026-12-31T18:00:00Z"
+      ],
+      {
+        [`repos/${REPO}/issues/2779`]: { closed_at: null },
+        [`repos/${REPO}/issues/2779/timeline?per_page=100`]: []
+      }
+    );
+    assert.equal(missingCloseTimeResult.status, 1, missingCloseTimeResult.stderr);
+    assert.match(missingCloseTimeResult.stdout, /reopen=false reason=unknown_closed_at/);
+
+    // Missing run start time with no closing commit -> exit 1 (fail closed).
+    const missingRunStartResult = runCli(
+      [`--repo=${REPO}`, "--issue=2779", `--head-sha=${postFixSha}`],
+      {
+        [`repos/${REPO}/issues/2779`]: { closed_at: "2026-12-31T10:00:00Z" },
+        [`repos/${REPO}/issues/2779/timeline?per_page=100`]: [
+          { event: "closed", commit_id: null, created_at: "2026-12-31T10:00:00Z" }
+        ]
+      }
+    );
+    assert.equal(missingRunStartResult.status, 1, missingRunStartResult.stderr);
+    assert.match(missingRunStartResult.stdout, /reopen=false reason=unknown_run_start/);
+
     // Invalid CLI invocation -> exit 2.
     const badArgs = runCli(["--repo=invalid"], {});
     assert.equal(badArgs.status, 2);
@@ -587,6 +783,16 @@ test("nightly-qa workflow guards every closed-issue reopen with nightly-qa-reope
     assert.ok(reopenIdx > guardIdx, `${jobName} must guard gh issue reopen before running it`);
     assert.match(job, /HEAD_SHA:\s*\$\{\{\s*github\.sha\s*\}\}/, `${jobName} must pass HEAD_SHA`);
     assert.match(job, /RUN_ID:\s*\$\{\{\s*github\.run_id\s*\}\}/, `${jobName} must pass RUN_ID`);
+    assert.doesNotMatch(
+      job,
+      /does not include the fix that closed it/,
+      `${jobName} skip message must not claim a missing fix when closed_after_run_started caused the skip`
+    );
+    assert.match(
+      job,
+      /Skipping reopen of #\$\{number\}: \$\{guard_output:-/,
+      `${jobName} must report the guard output/reason when skipping reopen`
+    );
   }
 
   // The focused job runs inside a `while read` loop fed by jq, so the guard

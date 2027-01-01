@@ -7,14 +7,15 @@
 // issue look regressed. This guard allows reopening only when:
 //   1. If a closing commit can be identified (from the latest `closed` event's
 //      `commit_id`, or from a same-repo `cross-referenced` PR in `/timeline`
-//      whose body closes the issue and that merged into the default branch
-//      within 60 s of the close), the run's checked-out head contains that
-//      commit (`git merge-base --is-ancestor`). Bare `referenced` events are
-//      intentionally ignored: a commit that merely mentions an issue must not
-//      override a manual close.
+//      whose body closes the issue and that merged into the default branch at
+//      or within 60 s before the close), the run's checked-out head contains
+//      that commit (`git merge-base --is-ancestor`). Bare `referenced` events
+//      are intentionally ignored: a commit that merely mentions an issue must
+//      not override a manual close.
 //   2. Otherwise (manual close or pass-streak closure with no closing commit),
-//      the issue was already closed when the run started (`closed_at` <=
-//      earliest of the run's `created_at` and `run_started_at`).
+//      both the close timestamp and the run's earliest start timestamp
+//      (`min(created_at, run_started_at)`) must be valid and satisfy
+//      `closed_at <= run_start`; missing or invalid timestamps fail closed.
 //
 // Usage:
 //   node scripts/nightly-qa-reopen-guard.mjs --repo=<owner/repo> \
@@ -23,7 +24,7 @@
 //
 // Exit codes:
 //   0  reopen allowed (true recurrence on a post-close checkout)
-//   1  skip reopen (stale pre-fix / pre-close checkout)
+//   1  skip reopen (stale pre-fix / pre-close checkout, or indeterminate timestamps)
 //   2  usage or runtime error
 
 import { spawnSync } from "node:child_process";
@@ -94,11 +95,11 @@ function prBelongsToRepo(event, repo) {
   return fullName.toLowerCase() === repo.toLowerCase();
 }
 
-function closestWithinWindow(candidates, targetMs, windowMs) {
+function closestPrecedingWithinWindow(candidates, targetMs, windowMs) {
   let best = null;
   for (const candidate of candidates) {
-    const delta = Math.abs(candidate.ms - targetMs);
-    if (delta > windowMs) continue;
+    const delta = targetMs - candidate.ms;
+    if (delta < 0 || delta > windowMs) continue;
     if (
       best === null ||
       delta < best.delta ||
@@ -116,9 +117,10 @@ function closestWithinWindow(candidates, targetMs, windowMs) {
 // When a PR with `Closes #N` in its body squash-merges into `main`, GitHub
 // commonly sets `commit_id: null` on the `closed` event; the closing PR is
 // identified from its `cross-referenced` timeline entry (matching a closing
-// keyword for `issueNumber` and a `merged_at` timestamp within
-// CLOSE_COMMIT_WINDOW_MS of the close, not predating any preceding `reopened`
-// event). Bare `referenced` events are ignored because a commit that merely
+// keyword for `issueNumber` and a `merged_at` timestamp at or within
+// CLOSE_COMMIT_WINDOW_MS before the close, not predating any preceding
+// `reopened` event). PRs merged after the close cannot have caused it and are
+// rejected. Bare `referenced` events are ignored because a commit that merely
 // mentions an issue does not prove that commit closed it.
 export function extractCloseInfo(events, { closedAt, repo, issueNumber } = {}) {
   const list = Array.isArray(events) ? events : [];
@@ -138,7 +140,12 @@ export function extractCloseInfo(events, { closedAt, repo, issueNumber } = {}) {
     if (ms !== undefined) lastReopenedMs = ms;
   }
 
-  const effectiveClosedAt = lastClosed?.created_at ?? closedAt ?? null;
+  const effectiveClosedAt =
+    parseTimestampMs(lastClosed?.created_at) !== undefined
+      ? lastClosed.created_at
+      : parseTimestampMs(closedAt) !== undefined
+        ? closedAt
+        : lastClosed?.created_at ?? closedAt ?? null;
   const closedMs = parseTimestampMs(effectiveClosedAt);
 
   if (typeof lastClosed?.commit_id === "string" && SHA_PATTERN.test(lastClosed.commit_id)) {
@@ -161,6 +168,7 @@ export function extractCloseInfo(events, { closedAt, repo, issueNumber } = {}) {
       const mergedAt = sourceIssue?.pull_request?.merged_at;
       const ms = parseTimestampMs(mergedAt);
       if (!Number.isInteger(prNumber) || ms === undefined) continue;
+      if (ms > closedMs) continue;
       if (lastReopenedMs !== undefined && ms < lastReopenedMs) continue;
       if (!bodyClosesIssue(sourceIssue?.body, issueNumber, repo)) continue;
       prCandidates.push({
@@ -169,7 +177,7 @@ export function extractCloseInfo(events, { closedAt, repo, issueNumber } = {}) {
         ms
       });
     }
-    const bestPr = closestWithinWindow(prCandidates, closedMs, CLOSE_COMMIT_WINDOW_MS);
+    const bestPr = closestPrecedingWithinWindow(prCandidates, closedMs, CLOSE_COMMIT_WINDOW_MS);
     if (bestPr !== null) {
       return {
         closedAt: effectiveClosedAt,
@@ -239,7 +247,23 @@ export function shouldReopenClosedIssue({
 
   const closedMs = parseTimestampMs(closedAt);
   const runStartMs = effectiveRunStartMs({ createdAt: runCreatedAt, runStartedAt });
-  if (closedMs !== undefined && runStartMs !== undefined && closedMs > runStartMs) {
+  if (closedMs === undefined) {
+    return {
+      reopen: false,
+      reason: "unknown_closed_at",
+      closeCommit: null,
+      closedAt
+    };
+  }
+  if (runStartMs === undefined) {
+    return {
+      reopen: false,
+      reason: "unknown_run_start",
+      closeCommit: null,
+      closedAt
+    };
+  }
+  if (closedMs > runStartMs) {
     return {
       reopen: false,
       reason: "closed_after_run_started",
