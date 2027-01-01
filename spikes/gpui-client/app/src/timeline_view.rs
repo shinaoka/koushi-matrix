@@ -1191,6 +1191,7 @@ impl Render for TimelineView {
                         .occlude()
                         .child(
                             Button::new("jump-to-latest")
+                                .debug_selector(|| "jump-to-latest".to_owned())
                                 .small()
                                 .icon(IconName::ArrowDown)
                                 .label(label)
