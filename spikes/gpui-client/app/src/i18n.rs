@@ -129,7 +129,17 @@ pub fn starts_with_sender(id: &str) -> bool {
 /// Native-client texts introduced while `apps/desktop` is frozen (#2780).
 /// Kept here in every language so the shared catalogue is not edited.
 fn native_text(id: &str, tag: &str) -> Option<&'static str> {
-    let texts: [(&str, [&str; 5]); 20] = [
+    let texts: [(&str, [&str; 5]); 21] = [
+        (
+            "accountTabs.moreAccounts",
+            [
+                "More accounts ({count})",
+                "他のアカウント（{count}）",
+                "다른 계정 ({count})",
+                "更多账号（{count}）",
+                "更多帳號（{count}）",
+            ],
+        ),
         (
             "indexing.roomSection",
             [

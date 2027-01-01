@@ -31,11 +31,24 @@ fn menu_plan(item: &TimelineItem, env: &Env, cx: &App) -> actions::MenuPlan {
     plan
 }
 
+/// Where the row's hover action bar sits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// Default and comfortable rows: floats at the top right of the row, half
+    /// above it.
+    RowTopRight,
+    /// Compact rows: stays in the upper right but inside the row, so it never
+    /// overhangs the row above's lower corners.
+    CompactTopRight,
+    /// Notice lines have no floating bar: their few controls sit inline.
+    InlineNotice,
+}
+
 pub fn render(
     item: &TimelineItem,
     id: &str,
     in_thread: bool,
-    notice: bool,
+    placement: Placement,
     ui: &Entity<RowUi>,
     env: &Env,
     cx: &App,
@@ -49,12 +62,13 @@ pub fn render(
             .ghost()
             .xsmall()
     };
-    // The shipped bar: top right of the row, half above it.
-    // A notice line has no bar: its few controls sit after the sentence.
-    let mut bar = if notice {
-        h_flex().gap(px(2.)).ml(px(8.)).self_center()
-    } else {
-        h_flex()
+    let notice = placement == Placement::InlineNotice;
+    // The shipped bar: top right of the row. A notice line has no bar: its few
+    // controls sit after the sentence.
+    let mut bar = match placement {
+        Placement::InlineNotice => h_flex().gap(px(2.)).ml(px(8.)).self_center(),
+        Placement::RowTopRight => h_flex()
+            .debug_selector(|| "row-toolbar".to_owned())
             .absolute()
             .top(px(-10.))
             .right(px(8.))
@@ -65,6 +79,20 @@ pub fn render(
             .border_color(theme.border)
             .bg(theme.background)
             .shadow_sm()
+            .occlude(),
+        Placement::CompactTopRight => h_flex()
+            .debug_selector(|| "row-toolbar".to_owned())
+            .absolute()
+            .top(px(0.))
+            .right(px(8.))
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .shadow_sm()
+            .occlude(),
     };
     let full = actions::plan(item, &env.room_id(), env.store.read(cx).state());
 
@@ -226,8 +254,24 @@ pub fn render(
                 .on_click(move |_, window, cx| confirm_delete(&env, &event_id, window, cx)),
         );
     }
-    gpui_kit::base::ElementExt::keep_text_selection(bar, SharedString::from(format!("{id}:keep")))
-        .into_any_element()
+    let keep_id = SharedString::from(format!("{id}:keep"));
+    if notice {
+        return gpui_kit::base::ElementExt::keep_text_selection(bar, keep_id).into_any_element();
+    }
+    let hover_ui = ui.clone();
+    let floating = gpui_kit::base::ElementExt::keep_text_selection(
+        bar.id(SharedString::from(format!("{id}:toolbar")))
+            .on_hover(move |hovered, _, cx| {
+                hover_ui.update(cx, |ui, cx| {
+                    if ui.toolbar_hovered != *hovered {
+                        ui.toolbar_hovered = *hovered;
+                        cx.notify();
+                    }
+                });
+            }),
+        keep_id,
+    );
+    floating.into_any_element()
 }
 
 pub(crate) fn build_menu(
