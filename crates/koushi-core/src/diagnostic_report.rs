@@ -617,6 +617,7 @@ const SYNC_FACTS: &[(&str, &str)] = &[
     ),
     ("sync.lifecycle", "lifecycle"),
     ("sync.connectivity_proven", "connectivityProven"),
+    ("sync.server_reachable", "serverReachable"),
     ("sync.committed_generation", "committedGeneration"),
     ("sync.last_success_age_bucket", "lastSuccessAgeBucket"),
     ("sync.consecutive_failure_count", "consecutiveFailureCount"),

@@ -1164,6 +1164,11 @@ Supervision follows the same ownership tree:
   response proofs. Replacing a `TimelineActor` does not replace the
   session-owned outbound-send workers, terminal observer, or correlation
   coordinator.
+- The SDK's reconnect loop is bounded by progress, not by reachability (#2894):
+  when sync fails again without a committed position advance, `SyncActor` takes
+  the restarts over with a growing pause and ends the run as a restartable
+  failure when they do not help. Limits and states: state machines
+  "Session And Sync".
 - `AccountActor` failure is fatal to that account runtime: stop children,
   drop SDK handles in runtime context, emit a redacted account failure, and
   require restore/login rather than silently continuing with unknown state.

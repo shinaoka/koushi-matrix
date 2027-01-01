@@ -856,6 +856,9 @@ stateDiagram-v2
     Starting --> Stopped: startup-gate Retry / cancel and await stalled run
     Running --> Reconnecting: accepted SyncStatusChanged(Reconnecting) / connectivity unproven
     Running --> Failed: accepted SyncStatusChanged(Failed) / connectivity unproven
+    Reconnecting --> Reconnecting: accepted SyncStatusChanged(Reconnecting(sync_stalled)) / offer retry
+    Reconnecting --> Failed: accepted SyncStatusChanged(Failed) / offer retry unless authentication
+    Failed --> Stopped: SyncCommand Restart (then Starting)
     Failed --> Reconnecting: accepted SyncStatusChanged(Reconnecting)
     Reconnecting --> Running: accepted SyncStatusChanged(Running) / re-arm session-status due timer
     Running --> Stopped: accepted SyncStatusChanged(Stopped) / connectivity unproven
@@ -871,7 +874,8 @@ it only keeps the room list provisional.
 
 An unexpectedly terminated steady Simplified Sliding Sync child is recoverable
 owner loss, not an authoritative account failure. The retained SyncActor projects
-`Reconnecting`, starts one replacement SDK generation after bounded backoff, and
+`Reconnecting`, starts one replacement SDK generation after bounded backoff
+(repeated terminations without a completed proof use the #2894 bound below), and
 returns to `Running` only after both a committed room-list response and
 `Received` for that exact replacement encryption-sync generation. The SDK's
 immediate `Running` publication is not connection proof. A second termination,
@@ -879,9 +883,45 @@ replacement generation, or actor cancellation clears any partial proof pair.
 Explicit stop reaches `Stopped` and never auto-restarts. Stale generation
 success/failure/drop observations are inert.
 
-SDK offline mode (`Offline`) stays under SDK supervision: the observer projects
-`Reconnecting` and returns to `Running` from fresh committed evidence; Koushi
-neither probes nor restarts. A terminal SDK `Error` (#2569) is different: the
+SDK offline mode (`Offline`) stays under SDK supervision for the first failure
+after progress: the observer projects `Reconnecting` and returns to `Running`
+from fresh committed evidence; Koushi neither probes nor restarts.
+
+Offline mode restarts both workers as soon as `/versions` answers, so a failure
+of sync itself would cycle forever while the server is reachable. Restarts
+without progress are therefore bounded (#2894):
+
+- Progress is a committed position advance of the connection that failed
+  (`SyncService::position_advances` in the SDK fork). An answer that repeats the
+  position is not progress, although it does prove connectivity. Failures are
+  counted per connection, and the other connection's answers do not reset the
+  count. Failures more than ten minutes apart are not one stall: on a quiet
+  server a healthy connection can stay at one position. Unexpected termination
+  names no connection; its count resets when a replacement proof completes.
+- From the second failure without progress the observer stops the SDK service,
+  waits a pause that doubles from 2 s to a 120 s cap, waits until `/versions`
+  answers, and starts the service again. An unreachable server is waited for,
+  not counted. `Running` then needs the same proof pair as owner loss.
+- The first such pause projects `Reconnecting(sync_stalled)` once. Later
+  attempts of the same stall change no state; they are counted in diagnostics.
+  If both connections answer in between, `Running` is projected, and a failure
+  after that is a new loss to the user but still counts toward the same bound.
+- After eight paused restarts the run ends as restartable `Failed`, with the
+  failure's kind and never as an authentication failure. A failure known to be
+  transient (transport, 5xx, rate limit, `M_UNKNOWN_POS`) is not ended: it
+  continues at the capped pause, so a long outage of the sync endpoint heals by
+  itself.
+- `SyncState::offers_retry` says when the user is offered an immediate attempt:
+  `Reconnecting(sync_stalled)` and non-authentication `Failed`. The action is
+  `SyncCommand::Restart`. It cancels a pause, replaces the run and starts with a
+  full budget. `SyncCommand::Start` does not shorten a pause.
+- Explicit stop, sign-out and session lock cancel the pause and the
+  reachability check. An `Error` reached meanwhile keeps its own handling.
+
+Each counted failure records one private-safe `core.sync stalled_restart` record
+with the sync owner, backend generation, connection, count, decision and pause.
+
+A terminal SDK `Error` (#2569) is different from `Offline`: the
 SDK has stopped both workers and will not retry. It is handled in every
 lifecycle, including during an offline-mode reconnect, and its outcome is decided
 from typed classification only:

@@ -21,6 +21,8 @@ maintained for a while; local SDK patches should therefore stay as small topic
 commits with clear upstream intent instead of being squashed into an opaque
 vendor snapshot. The gitlink has moved since; see the 2026-10-09 and 2026-10-10
 (#1188) sections and the [2026-10-31 reconciliation](#2026-10-31-1677-upstream-main-reconciliation).
+The size of the fork delta, its groups and their retirement checks are in
+[evidence/2903-sdk-fork-delta.md](evidence/2903-sdk-fork-delta.md).
 
 The Koushi-required SDK topic stack at that snapshot was:
 
@@ -2573,6 +2575,23 @@ processed entirely inside the SDK before any public hook sees it.
 Upstreaming intent: propose the same change upstream and drop the fork commit
 once an equivalent fix lands. The upstream report has not been opened.
 
+## 2027-01-01 (#2894): tell an answered sync from one that makes progress
+
+Koushi bounds sync restarts that make no progress. The public signals, a
+committed `all_rooms` response and the `Received` readiness of the encryption
+sync, fire for every handled response, also for one that repeats the current
+`pos`. A server that answers the first request of each run without moving the
+position and then fails the next one therefore looked like progress, and the
+restarts never ended.
+
+The fork branch `koushi/2894-position-advance` (based on the #2894 commit above)
+adds `SlidingSync::position_advances`, a count of handled responses that moved
+`pos`, and `SyncService::position_advances` for its two connections. Only the
+counts are exposed, never a position. No sync behaviour changes. Koushi cannot
+derive this from outside: `pos` is private to the SDK.
+
+Upstreaming intent: none planned. The count serves Koushi's restart policy.
+
 ## 2027-01-01 (#2724, #2900): resolving a stored gap in place, and counts
 
 `RoomPagination::run_backwards_once` reaches a gap only after every stored chunk
@@ -2601,7 +2620,32 @@ adds:
   only while the room had a token, and the gaps they stored, per room and for
   the first 32 threads of a room.
 
-The branch contains `f34a33d29` (#2901) as a merge.
+The branch contains `f34a33d29` (#2901) as a merge. The pin is the merge commit
+`cce4ab7fd` on `koushi/2724-2900-pin-combined`, which joins it with `eb4157751`,
+the pin of #2894 above. The two change different files.
 
 Upstreaming intent: none for the counts. Resolving a gap in place could be
 proposed upstream once it has proved itself here. Nothing has been opened.
+
+## 2027-01-02 (#2903): fork delta inventory
+
+[evidence/2903-sdk-fork-delta.md](evidence/2903-sdk-fork-delta.md) has the
+revisions, the numbers, and the consumer, tests and retirement check of each
+group. `scripts/sdk-fork-delta.mjs` reproduces the numbers. No SDK code is
+removed and the pin does not move with this entry.
+
+- **Measure against both merge bases.** The fork and upstream have two, and
+  `git merge-base` prints one. The fork changed 191 paths, not 278.
+- **The #1395 audit still holds.** Each of its retained entries has the consumer
+  it records (`scripts/check-retained-reachability.mjs`), and every other
+  fork-only API was matched against `crates/`, `apps/` and the GPUI client.
+- **Some extensions are unused**, among them two search store kinds and
+  `sliding_sync_for_testing()`, which only needs its two callers to become crate
+  tests. Their removal is prepared on a fork branch and waits for #2898, #2904
+  and the owner.
+- **Missing from the pin:** upstream's remote-echo ordering fix
+  (`7bc39924d..9d1a09c79`; the pin fails three of its four tests) and its
+  Windows names for search directories (`a31fe0aea`, `e4e293f52`). Both come
+  with the next sync (#1677).
+- **Two SDK tests fail on the pin** because they contradict the #1714 fix above.
+  The counts are right and the assertions are stale.

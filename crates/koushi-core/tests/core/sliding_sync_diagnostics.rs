@@ -109,6 +109,66 @@ fn snapshot_is_latest_wins_and_tracks_actionable_sync_failure() {
     assert!(recovered.encryption_task_running);
 }
 
+/// #2894: reachability follows what the failure says about the server, and a
+/// failure count survives a commit of the other connection.
+#[test]
+fn snapshot_separates_reachability_from_progress_during_a_stall() {
+    let diagnostics = SlidingSyncDiagnostics::default();
+    let failure = |http_error_source, http_status| SlidingSyncFailureDiagnostic {
+        http_error_source,
+        http_status,
+        ..SlidingSyncFailureDiagnostic::default()
+    };
+    diagnostics.sync_started(7);
+    for (source, status, reachable) in [
+        (
+            SlidingSyncHttpErrorSource::ServerResponse,
+            SlidingSyncHttpStatus::BadRequest,
+            true,
+        ),
+        // Not about the server: what was known stays.
+        (
+            SlidingSyncHttpErrorSource::None,
+            SlidingSyncHttpStatus::None,
+            true,
+        ),
+        (
+            SlidingSyncHttpErrorSource::Transport,
+            SlidingSyncHttpStatus::None,
+            false,
+        ),
+        (
+            SlidingSyncHttpErrorSource::None,
+            SlidingSyncHttpStatus::None,
+            false,
+        ),
+        (
+            SlidingSyncHttpErrorSource::ServerResponse,
+            SlidingSyncHttpStatus::ServerError,
+            false,
+        ),
+    ] {
+        diagnostics.sync_offline(failure(source, status));
+        let snapshot = diagnostics.snapshot();
+        assert_eq!(
+            snapshot.server_reachable, reachable,
+            "{source:?} {status:?}"
+        );
+        assert!(!snapshot.connectivity_proven);
+    }
+    diagnostics.workers_restarted(false);
+    assert!(!diagnostics.snapshot().server_reachable);
+    diagnostics.workers_restarted(true);
+    assert!(diagnostics.snapshot().server_reachable);
+
+    diagnostics.response_committed(7, true);
+    diagnostics.sync_offline(SlidingSyncFailureDiagnostic::default());
+    diagnostics.failures_without_progress(3);
+    assert_eq!(diagnostics.snapshot().consecutive_failure_count, 3);
+    diagnostics.failures_without_progress(1);
+    assert_eq!(diagnostics.snapshot().consecutive_failure_count, 3);
+}
+
 #[test]
 fn snapshot_serialization_has_no_channel_for_private_values() {
     let diagnostics = SlidingSyncDiagnostics::default();

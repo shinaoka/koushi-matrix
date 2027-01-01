@@ -59,6 +59,9 @@ git merge upstream/main
 ```
 
 Merge rather than rebase, so earlier gitlinks stay reachable on the fork.
+To see what the fork itself changes, run `scripts/sdk-fork-delta.mjs`: the two
+histories can have several merge bases, and a diff against the one that
+`git merge-base` prints then counts upstream changes too.
 Resolve each conflict toward upstream: keep a fork change only while it is
 still indispensable under
 [engineering rules Build item 1](../policies/engineering-rules.md#build-dependencies-qa-gates),

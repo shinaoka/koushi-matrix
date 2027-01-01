@@ -29,6 +29,27 @@ impl std::fmt::Debug for SyncState {
     }
 }
 
+/// #2894: reason of a `Reconnecting` whose restarts keep failing without
+/// progress while the server answers. Attempts go on, ever less often, so the
+/// user is offered an immediate one.
+pub const SYNC_REASON_STALLED: &str = "sync_stalled";
+
+/// Reason of a `Failed` that needs a new sign-in; restarting cannot help.
+const SYNC_REASON_AUTH: &str = "sync_failed_auth";
+
+impl SyncState {
+    /// Whether to offer the user "retry now", which is
+    /// `SyncCommand::Restart`. Ordinary reconnecting heals by itself and an
+    /// authentication failure needs a sign-in, so neither offers it.
+    pub fn offers_retry(&self) -> bool {
+        match self {
+            Self::Reconnecting { reason } => reason == SYNC_REASON_STALLED,
+            Self::Failed { reason } => reason != SYNC_REASON_AUTH,
+            Self::Stopped | Self::Starting | Self::Running => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SyncLifecycleStatus {

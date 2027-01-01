@@ -2085,6 +2085,7 @@ export const ko: Catalog = {
   "sync.reasonInternal": "내부 오류",
   "sync.reasonNetworkError": "네트워크 문제",
   "sync.reasonNetworkOffline": "네트워크 오프라인",
+  "sync.reasonStalled": "동기화가 계속 실패하여 간격을 늘려 다시 시도하는 중",
   "sync.reasonStore": "로컬 저장소 문제",
   "sync.reconnecting": "다시 연결 중",
   "sync.reconnectingWithReason": "동기화 다시 연결 중: {reason}",
