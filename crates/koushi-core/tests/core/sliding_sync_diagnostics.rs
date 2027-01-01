@@ -1,9 +1,9 @@
 use koushi_core::{
     DirectAccountDataSource, SlidingSyncDiagnostics, SlidingSyncDiscoveryDiagnostic,
     SlidingSyncFailureDiagnostic, SlidingSyncFailureKind, SlidingSyncFailureOrigin,
-    SlidingSyncFailureRetryability, SlidingSyncFailureStage, SlidingSyncHttpErrorSource,
-    SlidingSyncHttpStatus, SlidingSyncLifecycle, SlidingSyncMatrixErrorKind,
-    SlidingSyncProvisionalHandoffBucket, SlidingSyncSdkVersion,
+    SlidingSyncFailureRetryability, SlidingSyncFailureStage, SlidingSyncFailureVariant,
+    SlidingSyncHttpErrorSource, SlidingSyncHttpStatus, SlidingSyncLifecycle,
+    SlidingSyncMatrixErrorKind, SlidingSyncProvisionalHandoffBucket, SlidingSyncSdkVersion,
 };
 
 #[test]
@@ -43,6 +43,7 @@ fn snapshot_is_latest_wins_and_tracks_actionable_sync_failure() {
         origin: SlidingSyncFailureOrigin::RoomList,
         kind: SlidingSyncFailureKind::Auth,
         stage: SlidingSyncFailureStage::RoomListSlidingSync,
+        variant: SlidingSyncFailureVariant::Http,
         http_error_source: SlidingSyncHttpErrorSource::ServerResponse,
         http_status: SlidingSyncHttpStatus::BadRequest,
         matrix_error_kind: SlidingSyncMatrixErrorKind::BadJson,
@@ -63,6 +64,10 @@ fn snapshot_is_latest_wins_and_tracks_actionable_sync_failure() {
     assert_eq!(
         snapshot.last_failure_stage,
         SlidingSyncFailureStage::RoomListSlidingSync
+    );
+    assert_eq!(
+        snapshot.last_failure_variant,
+        SlidingSyncFailureVariant::Http
     );
     assert_eq!(
         snapshot.last_http_error_source,

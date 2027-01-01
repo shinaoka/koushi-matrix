@@ -726,26 +726,39 @@ impl Harness {
             .collect()
     }
 
-    /// How often this actor's SDK service entered `Offline`.
-    fn offline_count(&self, since: koushi_diagnostics::test_support::DetailCursor) -> usize {
+    /// The `failure_variant` of every `Offline` this actor's SDK service
+    /// entered.
+    fn offline_variants(
+        &self,
+        since: koushi_diagnostics::test_support::DetailCursor,
+    ) -> Vec<&'static str> {
         use koushi_diagnostics::DiagnosticValue;
 
         koushi_diagnostics::test_support::detail_records_since(since)
             .iter()
             .filter(|record| {
-                let has = |key: &str, value: DiagnosticValue| {
+                record.event.source == "core.sync" && record.event.stage == "sync_service_state"
+            })
+            .filter_map(|record| {
+                let value = |key: &str| {
                     record
                         .event
                         .fields
                         .iter()
-                        .any(|field| field.key == key && field.value == value)
+                        .find(|field| field.key == key)
+                        .map(|field| field.value.clone())
                 };
-                record.event.source == "core.sync"
-                    && record.event.stage == "sync_service_state"
-                    && has("state", DiagnosticValue::Token("offline"))
-                    && has("sync_owner", DiagnosticValue::Count(self.owner.get()))
+                if value("state") != Some(DiagnosticValue::Token("offline"))
+                    || value("sync_owner") != Some(DiagnosticValue::Count(self.owner.get()))
+                {
+                    return None;
+                }
+                match value("failure_variant") {
+                    Some(DiagnosticValue::Token(variant)) => Some(variant),
+                    other => panic!("offline without a failure variant: {other:?}"),
+                }
             })
-            .count()
+            .collect()
     }
 
     async fn shutdown(mut self) {
@@ -1163,13 +1176,16 @@ async fn assert_answers_commit_without_offline(script: RoomListAnswers) {
         })
         .await;
     let resumed_from = harness.fixture.read(|state| state.resumed_from.clone());
-    let offline = harness.offline_count(since);
+    let offline = harness.offline_variants(since);
     assert!(
         settled && resumed_from.last().is_some_and(|n| *n > 0),
         "sync never got past an answer naming an unknown room: \
-         requests per position {resumed_from:?}, SDK offline transitions {offline}"
+         requests per position {resumed_from:?}, SDK offline transitions {offline:?}"
     );
-    assert_eq!(offline, 0, "a healthy connection never goes offline");
+    assert!(
+        offline.is_empty(),
+        "a healthy connection never goes offline: {offline:?}"
+    );
     let statuses = harness.drain_statuses();
     assert!(
         !statuses

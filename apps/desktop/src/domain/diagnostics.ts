@@ -83,6 +83,44 @@ export interface SlidingSyncDiagnostics {
     | "encryption_lock"
     | "encryption_client"
     | "supervisor";
+  lastFailureVariant:
+    | "none"
+    | "http"
+    | "timeout"
+    | "authentication_required"
+    | "insufficient_data"
+    | "state_store"
+    | "event_cache_store"
+    | "media_store"
+    | "crypto_store"
+    | "no_olm_machine"
+    | "olm"
+    | "megolm"
+    | "cross_process_lock"
+    | "serialization"
+    | "identifier"
+    | "url"
+    | "io"
+    | "wrong_room_state"
+    | "concurrent_request_failed"
+    | "unknown"
+    | "event_cache_room_not_found"
+    | "event_cache_storage"
+    | "event_cache_lock"
+    | "event_cache_client_dropped"
+    | "event_cache_state_conflict"
+    | "event_cache_linked_chunk"
+    | "event_cache_invalid_event"
+    | "event_cache_other"
+    | "sliding_sync_bad_response"
+    | "sliding_sync_response_task_panicked"
+    | "sliding_sync_response_task_cancelled"
+    | "sliding_sync_upload_task_failed"
+    | "sliding_sync_other"
+    | "room_list_unknown_list"
+    | "room_list_room_not_found"
+    | "supervisor"
+    | "other";
   lastHttpErrorSource:
     | "none"
     | "transport"
@@ -161,6 +199,7 @@ export const DEFAULT_SLIDING_SYNC_DIAGNOSTICS: SlidingSyncDiagnostics = {
   lastFailureOrigin: "none",
   lastFailureKind: "none",
   lastFailureStage: "none",
+  lastFailureVariant: "none",
   lastHttpErrorSource: "none",
   lastHttpStatus: "none",
   lastMatrixErrorKind: "none",
@@ -419,6 +458,7 @@ function formatSlidingSyncDiagnostics(sync: SlidingSyncDiagnostics | undefined):
     `sync.last_failure_origin=${sync.lastFailureOrigin}`,
     `sync.last_failure_kind=${sync.lastFailureKind}`,
     `sync.last_failure_stage=${sync.lastFailureStage}`,
+    `sync.last_failure_variant=${sync.lastFailureVariant}`,
     `sync.last_http_error_source=${sync.lastHttpErrorSource}`,
     `sync.last_http_status=${sync.lastHttpStatus}`,
     `sync.last_matrix_error_kind=${sync.lastMatrixErrorKind}`,
