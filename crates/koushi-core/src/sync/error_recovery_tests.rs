@@ -56,6 +56,9 @@ enum RequestFailure {
     RefusedWhileOtherAdvances,
     /// The connection is dropped: a transport error, known to be transient.
     Dropped,
+    /// Like `Refused`, but every other request is answered with the position
+    /// it came from: a commit without an advance.
+    RefusedAfterUnchangedPosition,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -162,6 +165,8 @@ struct FixtureState {
     /// Arrival time and position of every request failed by
     /// [`SyncFault::Failing`].
     failed_requests: Vec<(Instant, Option<String>)>,
+    /// Answers of [`RequestFailure::RefusedAfterUnchangedPosition`].
+    unchanged_answers: usize,
     closed: bool,
 }
 
@@ -188,6 +193,7 @@ impl Fixture {
                 whoami_calls: 0,
                 unauthorized_sync_responses: 0,
                 failed_requests: Vec::new(),
+                unchanged_answers: 0,
                 closed: false,
             }),
             Condvar::new(),
@@ -397,6 +403,19 @@ fn serve(mut stream: TcpStream, shared: &Arc<(Mutex<FixtureState>, Condvar)>) {
                     connection,
                     failure,
                 } if connection == conn => {
+                    if failure == RequestFailure::RefusedAfterUnchangedPosition
+                        && state.unchanged_answers == state.failed_requests.len()
+                        && let Some(pos) = &pos
+                    {
+                        state.unchanged_answers += 1;
+                        drop(state);
+                        let mut body = healthy_answer(conn, pos);
+                        if let Some(txn_id) = txn_id {
+                            body["txn_id"] = txn_id;
+                        }
+                        respond(&mut stream, "200 OK", &body.to_string());
+                        return;
+                    }
                     state.failed_requests.push((Instant::now(), pos));
                     if failure == RequestFailure::RefusedWhileOtherAdvances {
                         state.epoch += 1;
@@ -451,16 +470,7 @@ fn serve(mut stream: TcpStream, shared: &Arc<(Mutex<FixtureState>, Condvar)>) {
                     if pos.as_deref() != Some(format!("{prefix}{epoch}").as_str()) {
                         state.served.insert(conn, epoch);
                         drop(state);
-                        let mut body = if conn == "encryption" {
-                            serde_json::json!({"pos": format!("{prefix}{epoch}"), "extensions": {}})
-                        } else {
-                            serde_json::json!({
-                                "pos": format!("{prefix}{epoch}"),
-                                "lists": {"all_rooms": {"count": 0}},
-                                "rooms": {},
-                                "extensions": {}
-                            })
-                        };
+                        let mut body = healthy_answer(conn, &format!("{prefix}{epoch}"));
                         if let Some(txn_id) = txn_id {
                             body["txn_id"] = txn_id;
                         }
@@ -489,6 +499,20 @@ fn serve(mut stream: TcpStream, shared: &Arc<(Mutex<FixtureState>, Condvar)>) {
         "404 Not Found",
         r#"{"errcode":"M_NOT_FOUND","error":"not found"}"#,
     );
+}
+
+/// An answer without content that moves `conn` to `pos`.
+fn healthy_answer(conn: &str, pos: &str) -> serde_json::Value {
+    if conn == "encryption" {
+        serde_json::json!({"pos": pos, "extensions": {}})
+    } else {
+        serde_json::json!({
+            "pos": pos,
+            "lists": {"all_rooms": {"count": 0}},
+            "rooms": {},
+            "extensions": {}
+        })
+    }
 }
 
 struct Harness {
@@ -882,6 +906,23 @@ impl Harness {
             state.sync_fault = SyncFault::None;
             state.epoch += 1;
         });
+    }
+
+    /// Wait until a restart is paused at the cap, so that no attempt is under
+    /// way. An attempt that meets the heal halfway can take the healthy
+    /// connection's only new answer and then fail; the fixture would hold that
+    /// connection's next long poll forever.
+    async fn reach_a_long_pause(&self) {
+        let pause = restart_budget::stalled_restart_pause(u32::MAX);
+        let seen = self.fixture.read(|state| state.failed_requests.len());
+        // The sixth failure is the first with a pause at the cap.
+        let wanted = (seen + 1).max(6);
+        assert!(
+            self.fixture
+                .wait(move |state| state.failed_requests.len() >= wanted)
+                .await
+        );
+        executor::sleep(pause / 4).await;
     }
 
     async fn restart(&self) {
@@ -1411,16 +1452,8 @@ async fn diagnostics_follow_a_proof_that_encryption_completes() {
     harness.wait_status("encryption stalled", is_stalled).await;
     assert!(!harness.diagnostics.snapshot().connectivity_proven);
 
-    // Heal during a pause at the cap, so that no attempt is under way, and
-    // hold encryption: the next attempt commits only the room list.
-    assert!(
-        harness
-            .fixture
-            .wait(|state| state.failed_requests.len() >= 6)
-            .await
-    );
-    let pause = restart_budget::stalled_restart_pause(u32::MAX);
-    executor::sleep(pause / 4).await;
+    // Hold encryption: the attempt after the pause commits only the room list.
+    harness.reach_a_long_pause().await;
     while harness.reconciles.try_recv().is_ok() {}
     harness.fixture.update(|state| state.hold_encryption = true);
     harness.heal();
@@ -1428,7 +1461,7 @@ async fn diagnostics_follow_a_proof_that_encryption_completes() {
         .next_reconcile("room list commits during the stall")
         .await;
     // The observer handles the answer to that reconciliation.
-    executor::sleep(pause).await;
+    executor::sleep(restart_budget::stalled_restart_pause(u32::MAX)).await;
     let snapshot = harness.diagnostics.snapshot();
     assert_eq!(
         snapshot.lifecycle,
@@ -1449,6 +1482,30 @@ async fn diagnostics_follow_a_proof_that_encryption_completes() {
     harness.shutdown().await;
 }
 
+/// A 200 that leaves the position where it was is not progress: the restarts
+/// stay bounded on either connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn answers_without_a_position_advance_do_not_refill_the_budget() {
+    for connection in ["encryption", "room-list"] {
+        let mut harness = harness().await;
+        harness.start_running().await;
+        assert!(
+            harness
+                .fixture
+                .wait(move |state| state.served.contains_key(connection))
+                .await
+        );
+        harness.fail_requests(connection, RequestFailure::RefusedAfterUnchangedPosition);
+        let seen = harness.wait_status(connection, is_failed).await;
+        assert_eq!(
+            harness.fixture.read(|state| state.failed_requests.len()),
+            restart_budget::MAX_STALLED_RESTARTS as usize + 2,
+            "{connection}: {seen:?}"
+        );
+        harness.shutdown().await;
+    }
+}
+
 /// A committed position gives the next stall its full budget again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_position_advance_resets_the_restart_budget() {
@@ -1458,12 +1515,7 @@ async fn a_position_advance_resets_the_restart_budget() {
 
     harness.fail_requests("room-list", RequestFailure::Dropped);
     harness.wait_status("first stall", is_stalled).await;
-    assert!(
-        harness
-            .fixture
-            .wait(|state| state.failed_requests.len() >= 5)
-            .await
-    );
+    harness.reach_a_long_pause().await;
     harness.heal();
     let seen = harness
         .wait_status("recovered without a retry", is_running)
@@ -1505,6 +1557,7 @@ async fn a_transient_failure_outlasts_the_budget_and_heals() {
             .all(|(_, _, decision, _)| *decision != "give_up"),
         "{records:?}"
     );
+    harness.reach_a_long_pause().await;
     harness.heal();
     let seen = harness.wait_status("healed", is_running).await;
     assert_eq!(

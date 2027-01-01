@@ -611,7 +611,7 @@ describe("UserSettingsPanel", () => {
     const onRefreshCurrentSessionStatus = vi.fn();
     const onRestartSync = vi.fn();
     const onRetryRuntimeAlert = vi.fn();
-    const view = (runtimeAlertRetrying: boolean) => (
+    const view = (runtimeAlertRetrying: boolean, settingsBusy = false) => (
       <UserSettingsPanel
         initialCategory="sessions"
         currentSession={{
@@ -653,6 +653,7 @@ describe("UserSettingsPanel", () => {
           retryable: true
         }]}
         runtimeAlertRetrying={runtimeAlertRetrying}
+        settingsBusy={settingsBusy}
         canRestartSync
         onRefreshCurrentSessionStatus={onRefreshCurrentSessionStatus}
         onRestartSync={onRestartSync}
@@ -678,6 +679,10 @@ describe("UserSettingsPanel", () => {
     rerender(view(true));
     fireEvent.click(screen.getByRole("button", { name: t("sessionStatus.retry") }));
     expect(onRetryRuntimeAlert).toHaveBeenLastCalledWith("sync");
+    // A restart in flight disables it, like the restart button.
+    rerender(view(false, true));
+    const syncRetry = screen.getByRole("button", { name: t("sessionStatus.retry") });
+    expect((syncRetry as HTMLButtonElement).disabled).toBe(true);
   });
 
   // #2537: the device ID copy must not turn a denied clipboard into an unhandled

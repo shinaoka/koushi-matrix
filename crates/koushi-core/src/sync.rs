@@ -1993,7 +1993,6 @@ async fn observe_sync_service(
                     && snapshot.generation != last_encryption_response_generation
                 {
                     last_encryption_response_generation = snapshot.generation;
-                    restart_budget.encryption_advanced();
                     koushi_sdk::record_encryption_sync_lifecycle(
                         koushi_sdk::EncryptionSyncLifecycleOwner::Steady,
                         snapshot,
@@ -2130,7 +2129,8 @@ async fn observe_sync_service(
                         // answers, however often sync itself fails.
                         let failures = restart_budget.failed(
                             diagnostic.origin,
-                            committed_all_rooms_response.get().sequence(),
+                            sync_service.position_advances().await,
+                            Instant::now(),
                         );
                         diagnostics.failures_without_progress(failures);
                         let decision = decide_stalled_restart(failures, diagnostic.retryability);
@@ -2302,7 +2302,8 @@ async fn observe_sync_service(
                         // connections answered is the same endless restart.
                         let failures = restart_budget.failed(
                             SlidingSyncFailureOrigin::None,
-                            committed_all_rooms_response.get().sequence(),
+                            sync_service.position_advances().await,
+                            Instant::now(),
                         );
                         diagnostics.sync_offline(SlidingSyncFailureDiagnostic {
                             origin: SlidingSyncFailureOrigin::Supervisor,

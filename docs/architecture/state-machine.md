@@ -891,17 +891,21 @@ Offline mode restarts both workers as soon as `/versions` answers, so a failure
 of sync itself would cycle forever while the server is reachable. Restarts
 without progress are therefore bounded (#2894):
 
-- Progress is a committed position advance of the connection that failed: a
-  newer committed room-list response, or `Received` for a newer encryption
-  generation. Failures are counted per connection, and the other connection's
-  answers do not reset the count. Unexpected termination names no connection;
-  its count resets when a replacement proof completes.
+- Progress is a committed position advance of the connection that failed
+  (`SyncService::position_advances` in the SDK fork). An answer that repeats the
+  position is not progress, although it does prove connectivity. Failures are
+  counted per connection, and the other connection's answers do not reset the
+  count. Failures more than ten minutes apart are not one stall: on a quiet
+  server a healthy connection can stay at one position. Unexpected termination
+  names no connection; its count resets when a replacement proof completes.
 - From the second failure without progress the observer stops the SDK service,
   waits a pause that doubles from 2 s to a 120 s cap, waits until `/versions`
   answers, and starts the service again. An unreachable server is waited for,
   not counted. `Running` then needs the same proof pair as owner loss.
 - The first such pause projects `Reconnecting(sync_stalled)` once. Later
   attempts of the same stall change no state; they are counted in diagnostics.
+  If both connections answer in between, `Running` is projected, and a failure
+  after that is a new loss to the user but still counts toward the same bound.
 - After eight paused restarts the run ends as restartable `Failed`, with the
   failure's kind and never as an authentication failure. A failure known to be
   transient (transport, 5xx, rate limit, `M_UNKNOWN_POS`) is not ended: it

@@ -20,12 +20,14 @@
 //!   limit, `M_UNKNOWN_POS`) is not ended: it keeps the capped pause, so a long
 //!   server outage still heals without the user.
 //! - Progress is a committed position advance of the connection that failed.
-//!   The other connection's answers say nothing about it, so they do not reset
-//!   its count.
+//!   An answer that repeats the position is not progress, and the other
+//!   connection's answers say nothing about it, so neither resets its count.
+//!   Only failures in close succession count as one stall.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use koushi_protocol::failure::SyncFailureKind;
+use matrix_sdk_ui::sync_service::PositionAdvances;
 
 use crate::{
     SlidingSyncFailureDiagnostic, SlidingSyncFailureOrigin, SlidingSyncFailureRetryability,
@@ -53,48 +55,70 @@ pub(super) fn stalled_restart_pause(attempt: u32) -> Duration {
         .min(STALLED_RESTART_PAUSE_CAP)
 }
 
+/// A connection that failed less often than this is not in a restart loop, even
+/// if its position never moved: on a quiet server every answer of a healthy
+/// connection can repeat the position. Longer than the pause, the `/versions`
+/// check and the long poll of one attempt together.
+const STALL_MEMORY: Duration = Duration::from_secs(600);
+
+/// Consecutive failures of one connection without progress.
+#[derive(Debug, Default)]
+struct ConnectionFailures {
+    count: u32,
+    /// The connection's position advances at the latest failure.
+    advances: u64,
+    last: Option<Instant>,
+}
+
+impl ConnectionFailures {
+    fn failed(&mut self, advances: u64, now: Instant) -> u32 {
+        let forgotten = self
+            .last
+            .is_some_and(|last| now.duration_since(last) > STALL_MEMORY);
+        if advances > self.advances || forgotten {
+            self.count = 0;
+        }
+        self.advances = advances;
+        self.last = Some(now);
+        self.count = self.count.saturating_add(1);
+        self.count
+    }
+}
+
 /// Consecutive failures without progress, counted per sync connection.
 #[derive(Debug, Default)]
 pub(super) struct RestartBudget {
-    room_list: u32,
-    encryption: u32,
+    room_list: ConnectionFailures,
+    encryption: ConnectionFailures,
     /// Losses that name no connection (`Terminated`, supervisor exits).
     owner: u32,
-    /// The latest committed room-list response seen at a failure.
-    committed_sequence: u64,
 }
 
 impl RestartBudget {
     /// Count one failure of `origin` and return its consecutive failures,
-    /// including this one. `committed_sequence` is the service's latest
-    /// committed room-list response, read at the failure, so an advance counts
-    /// even when the observer never saw it as a signal.
+    /// including this one. `advances` is read at the failure, so an advance
+    /// counts even when the observer never saw it as a signal, and an answer
+    /// that left the position where it was does not count.
     pub(super) fn failed(
         &mut self,
         origin: SlidingSyncFailureOrigin,
-        committed_sequence: u64,
+        advances: PositionAdvances,
+        now: Instant,
     ) -> u32 {
-        if committed_sequence > self.committed_sequence {
-            self.committed_sequence = committed_sequence;
-            self.room_list = 0;
-        }
-        let failures = match origin {
-            SlidingSyncFailureOrigin::RoomList => &mut self.room_list,
-            SlidingSyncFailureOrigin::Encryption => &mut self.encryption,
-            SlidingSyncFailureOrigin::Supervisor | SlidingSyncFailureOrigin::None => {
-                &mut self.owner
+        match origin {
+            SlidingSyncFailureOrigin::RoomList => self.room_list.failed(advances.room_list, now),
+            SlidingSyncFailureOrigin::Encryption => {
+                self.encryption.failed(advances.encryption, now)
             }
-        };
-        *failures = failures.saturating_add(1);
-        *failures
+            SlidingSyncFailureOrigin::Supervisor | SlidingSyncFailureOrigin::None => {
+                self.owner = self.owner.saturating_add(1);
+                self.owner
+            }
+        }
     }
 
-    /// The encryption connection committed a response.
-    pub(super) fn encryption_advanced(&mut self) {
-        self.encryption = 0;
-    }
-
-    /// Both connections answered after a replacement.
+    /// Both connections answered after a replacement. Only the losses that name
+    /// no connection end here: the connections' own counts need an advance.
     pub(super) fn replacement_proven(&mut self) {
         self.owner = 0;
     }
@@ -201,26 +225,43 @@ mod tests {
         }
     }
 
+    fn advances(room_list: u64, encryption: u64) -> PositionAdvances {
+        PositionAdvances {
+            room_list,
+            encryption,
+        }
+    }
+
     #[test]
     fn only_the_failing_connections_own_progress_resets_its_count() {
+        let now = Instant::now();
         let mut budget = RestartBudget::default();
-        assert_eq!(budget.failed(Origin::RoomList, 3), 1);
-        assert_eq!(budget.failed(Origin::RoomList, 3), 2);
-        budget.encryption_advanced();
-        assert_eq!(budget.failed(Origin::RoomList, 3), 3);
-        assert_eq!(budget.failed(Origin::RoomList, 4), 1, "position advanced");
-
-        assert_eq!(budget.failed(Origin::Encryption, 5), 1);
-        assert_eq!(budget.failed(Origin::Encryption, 6), 2);
+        assert_eq!(budget.failed(Origin::RoomList, advances(3, 1), now), 1);
+        assert_eq!(budget.failed(Origin::RoomList, advances(3, 2), now), 2);
+        assert_eq!(budget.failed(Origin::Encryption, advances(4, 2), now), 1);
+        assert_eq!(budget.failed(Origin::Encryption, advances(5, 2), now), 2);
         budget.replacement_proven();
-        assert_eq!(budget.failed(Origin::Encryption, 7), 3);
-        budget.encryption_advanced();
-        assert_eq!(budget.failed(Origin::Encryption, 7), 1);
+        assert_eq!(budget.failed(Origin::Encryption, advances(5, 2), now), 3);
+        assert_eq!(budget.failed(Origin::Encryption, advances(5, 3), now), 1);
+        assert_eq!(budget.failed(Origin::RoomList, advances(5, 3), now), 1);
 
-        assert_eq!(budget.failed(Origin::None, 8), 1);
-        assert_eq!(budget.failed(Origin::Supervisor, 9), 2);
+        assert_eq!(budget.failed(Origin::None, advances(6, 4), now), 1);
+        assert_eq!(budget.failed(Origin::Supervisor, advances(7, 5), now), 2);
         budget.replacement_proven();
-        assert_eq!(budget.failed(Origin::None, 9), 1);
+        assert_eq!(budget.failed(Origin::None, advances(7, 5), now), 1);
+    }
+
+    /// Ten unrelated failures in a week on a quiet server are not a stall.
+    #[test]
+    fn rare_failures_at_one_position_do_not_add_up() {
+        let start = Instant::now();
+        let mut budget = RestartBudget::default();
+        let at = advances(1, 1);
+        assert_eq!(budget.failed(Origin::Encryption, at, start), 1);
+        let soon = start + STALL_MEMORY;
+        assert_eq!(budget.failed(Origin::Encryption, at, soon), 2);
+        let later = soon + STALL_MEMORY + Duration::from_secs(1);
+        assert_eq!(budget.failed(Origin::Encryption, at, later), 1);
     }
 
     #[test]

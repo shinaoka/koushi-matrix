@@ -2564,3 +2564,20 @@ processed entirely inside the SDK before any public hook sees it.
 
 Upstreaming intent: propose the same change upstream and drop the fork commit
 once an equivalent fix lands. The upstream report has not been opened.
+
+## 2027-01-01 (#2894): tell an answered sync from one that makes progress
+
+Koushi bounds sync restarts that make no progress. The public signals, a
+committed `all_rooms` response and the `Received` readiness of the encryption
+sync, fire for every handled response, also for one that repeats the current
+`pos`. A server that answers the first request of each run without moving the
+position and then fails the next one therefore looked like progress, and the
+restarts never ended.
+
+The fork branch `koushi/2894-position-advance` (based on the #2894 commit above)
+adds `SlidingSync::position_advances`, a count of handled responses that moved
+`pos`, and `SyncService::position_advances` for its two connections. Only the
+counts are exposed, never a position. No sync behaviour changes. Koushi cannot
+derive this from outside: `pos` is private to the SDK.
+
+Upstreaming intent: none planned. The count serves Koushi's restart policy.
