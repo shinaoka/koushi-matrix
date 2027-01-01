@@ -1085,7 +1085,8 @@ fn pin_action_watches_failure_and_keeps_the_count_unchanged(cx: &mut TestAppCont
         SecureBackupGateState, SessionAuthenticationMethod, SessionInfo, SessionState,
     };
 
-    let mut state = density_state(true, &[]);
+    let mut state = AppState::default();
+    state.settings.values.appearance.density = koushi_gpui_bridge::state::DisplayDensity::Compact;
     state.session = SessionState::Ready(SessionInfo {
         homeserver: "https://example.invalid".into(),
         user_id: "@me:example.invalid".into(),
@@ -1106,13 +1107,8 @@ fn pin_action_watches_failure_and_keeps_the_count_unchanged(cx: &mut TestAppCont
             },
         }),
     );
-    let (store, _timeline, _tx, _key, _events, vcx) = open_live_timeline_with_width_and_events(
-        cx,
-        "pin-action-watch",
-        px(800.),
-        state,
-        vec![item],
-    );
+    let (room, vcx) = open_as(cx, "pin-action-watch", state, vec![item]);
+    let store = room.store;
 
     let row = bounds(vcx, "row").center();
     vcx.simulate_mouse_move(row, None, Default::default());
