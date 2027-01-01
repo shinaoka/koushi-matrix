@@ -1701,7 +1701,7 @@ where the ordering question (event identity or request generation) belongs.
 The SDK update preserves both parents and their history:
 
 - Original integration base: `401be3df774170499be743de26bdd88c1cb58f56`.
-- Current Koushi main's fork pin: `292b89c4500cff6bdbcaac4770cff36a14714076`.
+- Koushi main's fork pin at that time: `292b89c4500cff6bdbcaac4770cff36a14714076`.
 - Upstream `matrix-org/matrix-rust-sdk` main: `d477953d60c7aaddfd5d10c181f9d47c661290cd`.
 - History-preserving upstream merge: `daeb92176671a2f14c090ce048a9997936abb867`.
 - New gitlink: `1c669ef107eba11b395efa275ed4f615a94c7c3b`, which also merges
