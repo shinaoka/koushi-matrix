@@ -1,7 +1,7 @@
 //! Message text as the shipped timeline draws it: the same safe HTML, quote,
 //! code block and formula look wherever a message-like text is shown.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use gpui_kit::{
     component::{
@@ -46,21 +46,6 @@ pub(crate) fn typeset(
     store: &Entity<Store>,
     cx: &App,
 ) -> TextView {
-    typeset_with_code_actions(id, html, autolink, size, store, None, cx)
-}
-
-/// Like [`typeset`], also recording each code block's action bar bounds during
-/// prepaint so a compact hover toolbar can stay clear of single-line code copy
-/// buttons without hanging into the next row.
-pub(crate) fn typeset_with_code_actions(
-    id: &str,
-    html: String,
-    autolink: bool,
-    size: f32,
-    store: &Entity<Store>,
-    code_actions: Option<Arc<Mutex<Vec<Bounds<Pixels>>>>>,
-    cx: &App,
-) -> TextView {
     let theme = cx.theme();
     let wrap = store
         .read(cx)
@@ -101,12 +86,11 @@ pub(crate) fn typeset_with_code_actions(
         .selectable(true)
         .style(TextViewStyle::default().code_block(code))
         .blockquote_style(quote)
-        .code_block_actions(move |block, _, cx| {
+        .code_block_actions(|block, _, cx| {
             let code = block.code();
             let language = block.lang();
             let (muted, hover) = (cx.theme().muted_foreground, cx.theme().accent);
-            let mut row = h_flex()
-                .relative()
+            h_flex()
                 .gap(px(6.))
                 .items_center()
                 .text_color(muted)
@@ -130,22 +114,7 @@ pub(crate) fn typeset_with_code_actions(
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()))
                         }),
-                );
-            if let Some(record) = code_actions.clone() {
-                row = row.child(
-                    canvas(
-                        move |bounds, _, _| {
-                            if let Ok(mut rects) = record.lock() {
-                                rects.push(bounds);
-                            }
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .size_full(),
-                );
-            }
-            row
+                )
         })
         .image_source({
             let store = store.clone();

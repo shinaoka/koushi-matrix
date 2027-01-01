@@ -25,12 +25,6 @@ pub(crate) mod toolbar;
 #[allow(unused_imports)] // for the composer's preview and the document viewer
 pub(crate) use text::message_text;
 
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
-
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -94,14 +88,6 @@ pub enum RowEvent {
     },
 }
 
-/// Bounds of floating timeline overlays (`Latest` button and `unsent_bar`)
-/// updated during prepaint so compact hover toolbars stay clear of them.
-#[derive(Default, Clone, Copy)]
-pub(crate) struct TimelineOverlays {
-    pub latest: Option<Bounds<Pixels>>,
-    pub unsent_bar: Option<Bounds<Pixels>>,
-}
-
 pub struct RowProps {
     pub item: TimelineItem,
     pub continues_group: bool,
@@ -125,8 +111,6 @@ pub struct RowProps {
     pub quoted_file: Option<QuotedFile>,
     /// How far this pending media message has been uploaded.
     pub upload: Option<MediaTransferProgress>,
-    /// Floating timeline overlays that compact hover toolbars should avoid.
-    pub(crate) overlays: Rc<RefCell<TimelineOverlays>>,
 }
 
 /// What the viewer shows about a quoted picture that the quote does not carry.
@@ -144,7 +128,6 @@ pub(crate) struct Env {
     pub store: Entity<Store>,
     pub media: Entity<MediaCache>,
     pub key: TimelineKey,
-    pub overlays: Rc<RefCell<TimelineOverlays>>,
 }
 
 impl Env {
@@ -243,25 +226,17 @@ mod reaction_tests {
 #[derive(Default)]
 pub(crate) struct RowUi {
     pub hovered: bool,
-    pub toolbar_hovered: bool,
     pub menu_open: bool,
     pub more_open: bool,
     pub media_hovered: bool,
     pub media_details_hovered: bool,
     pub media_details_open: bool,
     pub media_focus: Option<FocusHandle>,
-    /// Bounds of in-row interactive buttons (code-block copy, poll "End") that
-    /// a compact hover toolbar should shift clear of.
-    pub avoid_actions: Arc<Mutex<Vec<Bounds<Pixels>>>>,
     spoilers: std::collections::HashSet<usize>,
     spoiler_scope: u64,
 }
 
 impl RowUi {
-    pub fn hovered(&self) -> bool {
-        self.hovered || self.toolbar_hovered
-    }
-
     pub fn popup_open(&self) -> bool {
         self.menu_open || self.more_open
     }
@@ -378,7 +353,6 @@ pub fn render(props: RowProps, window: &mut Window, cx: &mut App) -> AnyElement 
         view: props.view.clone(),
         store: props.store.clone(),
         media: props.media.clone(),
-        overlays: props.overlays.clone(),
     };
     let unread = props.unread_divider.then(|| {
         divider(t("timeline.unreadMarker").to_string(), cx)
@@ -496,20 +470,10 @@ fn notice_row(
     });
     let (hovered, popup_open) = {
         let ui = ui.read(cx);
-        (ui.hovered(), ui.popup_open())
+        (ui.hovered, ui.popup_open())
     };
     let controls = ((hovered || popup_open) && matches!(item.id, TimelineItemId::Event { .. }))
-        .then(|| {
-            toolbar::render(
-                item,
-                id,
-                false,
-                toolbar::Placement::InlineNotice,
-                &ui,
-                env,
-                cx,
-            )
-        });
+        .then(|| toolbar::render(item, id, false, true, &ui, env, cx));
     let hover_ui = ui.clone();
     let (name, rest) = notice_parts(item).unwrap_or_else(|| {
         // A bot's notice keeps what it wrote.
@@ -700,20 +664,11 @@ fn body_view(
         column = column.child(media_view::render(item, media, id, ui, env, window, cx));
         column = column.children(upload.and_then(|progress| upload_line(progress, id, cx)));
     }
-    let avoid_actions = m.compact.then(|| ui.read(cx).avoid_actions.clone());
     if let Some(poll) = &item.poll {
-        column = column.child(poll::render(item, poll, id, avoid_actions.clone(), env, cx));
+        column = column.child(poll::render(item, poll, id, env, cx));
     }
     if let Some(html) = text {
-        let mut view = text::typeset_with_code_actions(
-            id,
-            html,
-            item.formatted.is_some(),
-            m.body,
-            &env.store,
-            avoid_actions,
-            cx,
-        );
+        let mut view = text::typeset(id, html, item.formatted.is_some(), m.body, &env.store, cx);
         // The view sets its own colour, so a failed message needs it here.
         if matches!(item.send_state, Some(TimelineSendState::NotSent { .. })) {
             view = view.text_color(theme.danger);
@@ -1025,7 +980,7 @@ fn message_row(
     });
     let (hovered, popup_open) = {
         let ui = ui.read(cx);
-        (ui.hovered(), ui.popup_open())
+        (ui.hovered, ui.popup_open())
     };
     let theme = cx.theme().clone();
     let tokens = crate::theme::tokens(cx);
@@ -1066,19 +1021,12 @@ fn message_row(
             ))
     };
 
-    let (inline_status, bottom_status) = match m.status {
-        metrics::StatusPlacement::InlineHeader => (status::inline(item, id, env, cx), None),
-        metrics::StatusPlacement::ReservedStrip => (None, Some(status::row(item, id, env, cx))),
-    };
-    let show_toolbar = (hovered || popup_open) && matches!(item.id, TimelineItemId::Event { .. });
-    let toolbar_placement = if m.compact {
-        toolbar::Placement::CompactBottomRight
-    } else {
-        toolbar::Placement::RowTopRight
-    };
-
-    let body_stack = v_flex()
-        .min_w_0()
+    let mut column = v_flex().flex_1().min_w_0();
+    if thread_reply {
+        column = column.child(thread_origin(props, cx));
+    }
+    column = column
+        .child(header::render(item, id, 16., !grouped, env, cx))
         .children(quote::view(
             item,
             id,
@@ -1109,26 +1057,10 @@ fn message_row(
         } else {
             status::thread_summary(item, id, env, cx)
         })
-        .children(bottom_status);
+        .children(status::row(item, id, m.strip, env, cx));
 
-    let mut column = v_flex().flex_1().min_w_0();
-    if thread_reply {
-        column = column.child(thread_origin(props, cx));
-    }
-    column = column
-        .child(header::render(
-            item,
-            id,
-            !grouped,
-            m.compact,
-            inline_status,
-            env,
-            cx,
-        ))
-        .child(body_stack);
-
+    let show_toolbar = (hovered || popup_open) && matches!(item.id, TimelineItemId::Event { .. });
     let hover_ui = ui.clone();
-    let clear_avoid_actions = m.compact.then(|| ui.read(cx).avoid_actions.clone());
     let selector = if thread_reply { "row-thread" } else { "row" };
     div()
         .id(SharedString::from(id.to_owned()))
@@ -1159,20 +1091,6 @@ fn message_row(
                 }
             })
         })
-        .when_some(clear_avoid_actions, |this, actions| {
-            this.child(
-                canvas(
-                    move |_, _, _| {
-                        if let Ok(mut rects) = actions.lock() {
-                            rects.clear();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_0(),
-            )
-        })
         .child(
             h_flex()
                 .items_start()
@@ -1185,7 +1103,7 @@ fn message_row(
                 item,
                 id,
                 props.in_thread,
-                toolbar_placement,
+                false,
                 &ui,
                 env,
                 cx,

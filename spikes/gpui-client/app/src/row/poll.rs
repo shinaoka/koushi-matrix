@@ -1,8 +1,6 @@
 //! A poll inside a row. Core owns the tally, the voter's selection, who may
 //! vote and who may end it; this draws them and reports the clicked option.
 
-use std::sync::{Arc, Mutex};
-
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
@@ -38,7 +36,6 @@ pub fn render(
     item: &TimelineItem,
     poll: &TimelinePoll,
     id: &str,
-    avoid_actions: Option<Arc<Mutex<Vec<Bounds<Pixels>>>>>,
     env: &Env,
     cx: &App,
 ) -> AnyElement {
@@ -171,33 +168,11 @@ pub fn render(
         .flatten()
         .map(|poll_event_id| {
             let env = env.clone();
-            let button = Button::new(SharedString::from(format!("{id}:poll-end")))
-                .debug_selector(|| "poll-end".to_owned())
+            Button::new(SharedString::from(format!("{id}:poll-end")))
                 .xsmall()
                 .outline()
                 .label(t("poll.endAction"))
-                .on_click(move |_, window, cx| confirm_end(&env, &poll_event_id, window, cx));
-            if let Some(record) = avoid_actions.clone() {
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(button)
-                    .child(
-                        canvas(
-                            move |bounds, _, _| {
-                                if let Ok(mut rects) = record.lock() {
-                                    rects.push(bounds);
-                                }
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
-                    .into_any_element()
-            } else {
-                button.into_any_element()
-            }
+                .on_click(move |_, window, cx| confirm_end(&env, &poll_event_id, window, cx))
         });
 
     v_flex()
