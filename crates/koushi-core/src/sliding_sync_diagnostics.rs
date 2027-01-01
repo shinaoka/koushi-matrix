@@ -434,7 +434,11 @@ pub struct SlidingSyncDiagnosticsSnapshot {
     pub provisional_stopped_before_first_response: bool,
     pub provisional_to_normal_handoff_bucket: SlidingSyncProvisionalHandoffBucket,
     pub lifecycle: SlidingSyncLifecycle,
+    /// The current workers committed a response (#2894: cleared on every loss).
     pub connectivity_proven: bool,
+    /// The server answered since the last failure. Reachability is not sync
+    /// progress: `/versions` can answer while every sync request fails.
+    pub server_reachable: bool,
     pub committed_generation: u64,
     pub last_success_age_bucket: DiagnosticAgeBucket,
     pub consecutive_failure_count: u64,
@@ -483,6 +487,7 @@ impl Default for SlidingSyncDiagnosticsSnapshot {
             provisional_to_normal_handoff_bucket: SlidingSyncProvisionalHandoffBucket::Never,
             lifecycle: SlidingSyncLifecycle::Stopped,
             connectivity_proven: false,
+            server_reachable: false,
             committed_generation: 0,
             last_success_age_bucket: DiagnosticAgeBucket::Never,
             consecutive_failure_count: 0,
@@ -696,6 +701,8 @@ impl SlidingSyncDiagnostics {
     pub fn sync_offline(&self, failure: SlidingSyncFailureDiagnostic) {
         self.update(|state| {
             state.snapshot.lifecycle = SlidingSyncLifecycle::Reconnecting;
+            state.snapshot.connectivity_proven = false;
+            state.snapshot.server_reachable = false;
             state.snapshot.consecutive_failure_count =
                 state.snapshot.consecutive_failure_count.saturating_add(1);
             state.snapshot.last_failure_origin = failure.origin;
@@ -711,10 +718,27 @@ impl SlidingSyncDiagnostics {
         });
     }
 
+    /// #2894: the workers run again after a failure, because the server
+    /// answered. Nothing is committed yet.
+    pub fn workers_restarted(&self) {
+        self.update(|state| {
+            state.snapshot.server_reachable = true;
+            state.snapshot.room_list_task_running = true;
+            state.snapshot.encryption_task_running = true;
+        });
+    }
+
+    /// #2894: the run ended after too many restarts without progress. The
+    /// failure itself is already recorded and counted by `sync_offline`.
+    pub fn gave_up(&self) {
+        self.update(|state| state.snapshot.lifecycle = SlidingSyncLifecycle::Failed);
+    }
+
     pub fn response_committed(&self, generation: u64, pos_present: bool) {
         self.update(|state| {
             state.snapshot.lifecycle = SlidingSyncLifecycle::Running;
             state.snapshot.connectivity_proven = true;
+            state.snapshot.server_reachable = true;
             state.snapshot.committed_generation = generation;
             state.snapshot.consecutive_failure_count = 0;
             state.snapshot.room_list_task_running = true;
@@ -727,6 +751,7 @@ impl SlidingSyncDiagnostics {
     pub fn failed(&self, failure: SlidingSyncFailureDiagnostic) {
         self.update(|state| {
             state.snapshot.lifecycle = SlidingSyncLifecycle::Failed;
+            state.snapshot.connectivity_proven = false;
             state.snapshot.consecutive_failure_count =
                 state.snapshot.consecutive_failure_count.saturating_add(1);
             state.snapshot.last_failure_origin = failure.origin;
@@ -745,6 +770,7 @@ impl SlidingSyncDiagnostics {
     pub fn stopped(&self) {
         self.update(|state| {
             state.snapshot.lifecycle = SlidingSyncLifecycle::Stopped;
+            state.snapshot.connectivity_proven = false;
             state.snapshot.room_list_task_running = false;
             state.snapshot.encryption_task_running = false;
         });

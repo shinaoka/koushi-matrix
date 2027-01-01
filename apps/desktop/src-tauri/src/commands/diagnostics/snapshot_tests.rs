@@ -51,6 +51,7 @@ fn diagnostic_snapshot_maps_structured_snapshot_to_camel_case_frontend_contract(
                 "provisionalToNormalHandoffBucket": "never",
                 "lifecycle": "stopped",
                 "connectivityProven": false,
+                "serverReachable": false,
                 "committedGeneration": 0,
                 "lastSuccessAgeBucket": "never",
                 "consecutiveFailureCount": 0,

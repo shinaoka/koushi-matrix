@@ -63,6 +63,7 @@ export interface SlidingSyncDiagnostics {
     | "one_second_or_more";
   lifecycle: "stopped" | "starting" | "running" | "reconnecting" | "failed";
   connectivityProven: boolean;
+  serverReachable: boolean;
   committedGeneration: number;
   lastSuccessAgeBucket: "never" | "<1m" | "1-5m" | "5-30m" | "30m-2h" | ">=2h";
   consecutiveFailureCount: number;
@@ -193,6 +194,7 @@ export const DEFAULT_SLIDING_SYNC_DIAGNOSTICS: SlidingSyncDiagnostics = {
   provisionalToNormalHandoffBucket: "never",
   lifecycle: "stopped",
   connectivityProven: false,
+  serverReachable: false,
   committedGeneration: 0,
   lastSuccessAgeBucket: "never",
   consecutiveFailureCount: 0,
@@ -452,6 +454,7 @@ function formatSlidingSyncDiagnostics(sync: SlidingSyncDiagnostics | undefined):
     `sync.provisional_to_normal_handoff_bucket=${sync.provisionalToNormalHandoffBucket}`,
     `sync.lifecycle=${sync.lifecycle}`,
     `sync.connectivity_proven=${sync.connectivityProven}`,
+    `sync.server_reachable=${sync.serverReachable}`,
     `sync.committed_generation=${Math.max(0, Math.trunc(sync.committedGeneration))}`,
     `sync.last_success_age_bucket=${sync.lastSuccessAgeBucket}`,
     `sync.consecutive_failure_count=${Math.max(0, Math.trunc(sync.consecutiveFailureCount))}`,
