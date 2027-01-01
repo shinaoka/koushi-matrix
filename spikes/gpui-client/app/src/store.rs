@@ -25,6 +25,11 @@ pub enum DispatchedCommand {
         user_id: String,
         alias: Option<String>,
     },
+    Reaction {
+        event_id: String,
+        key: String,
+        removing: bool,
+    },
     Other(String),
 }
 

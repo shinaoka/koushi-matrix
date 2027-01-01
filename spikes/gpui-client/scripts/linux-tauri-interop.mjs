@@ -1079,8 +1079,13 @@ async function testTakeover() {
       }
       const currentTabs = await gpui.send("find role:tab");
       const selected = currentTabs.elements?.find((element) => element.selected);
-      const selectedName = selected?.label?.split(":")[0];
-      const selectedUser = users.find((user) => user.username === selectedName);
+      const selectedLabel = selected?.label ?? "";
+      const selectedUser = users.find(
+        (user) =>
+          selectedLabel.includes(`(${user.userId})`) ||
+          selectedLabel.startsWith(`${user.userId}:`) ||
+          selectedLabel.startsWith(`${user.username}:`)
+      );
       if (!selectedUser) {
         throw new Error("the native client did not select a restored synthetic account");
       }

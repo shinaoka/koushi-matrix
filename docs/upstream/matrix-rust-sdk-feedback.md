@@ -79,6 +79,14 @@ or SDK boundary without logging private Matrix payloads.
   the correction and is tracked in [Koushi #1708](https://github.com/shinaoka/koushi-matrix/issues/1708),
   with unchanged assertions and no acceptance waiver. The SDK correction is
   submitted as [SDK PR #34](https://github.com/shinaoka/matrix-rust-sdk-work/pull/34).
+  On 2027-01-01, upstream main `760b18645` still counted six unread events
+  instead of zero on a fresh session with five replies and only a room-wide
+  receipt on the last reply. Keep the receipt correction until upstream can
+  resolve this inside the event cache. For #2900, reuse the existing receipt
+  refresh path for empty thread timelines. The room's pagination token must
+  not create a gap in every inactive thread. A wrapper cannot intercept this
+  internal dispatch before it persists the gap. Include this case in the
+  upstream regression suite. Existing stored gaps are left intact.
   The post-review room-history
   refresh gap is covered by a pagination-only regression: after normal
   backwards pagination or targeted gap repair persists an outside target, the
@@ -1693,7 +1701,7 @@ where the ordering question (event identity or request generation) belongs.
 The SDK update preserves both parents and their history:
 
 - Original integration base: `401be3df774170499be743de26bdd88c1cb58f56`.
-- Current Koushi main's fork pin: `292b89c4500cff6bdbcaac4770cff36a14714076`.
+- Koushi main's fork pin at that time: `292b89c4500cff6bdbcaac4770cff36a14714076`.
 - Upstream `matrix-org/matrix-rust-sdk` main: `d477953d60c7aaddfd5d10c181f9d47c661290cd`.
 - History-preserving upstream merge: `daeb92176671a2f14c090ce048a9997936abb867`.
 - New gitlink: `1c669ef107eba11b395efa275ed4f615a94c7c3b`, which also merges
