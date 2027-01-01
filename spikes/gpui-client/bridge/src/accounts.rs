@@ -185,6 +185,29 @@ impl Accounts {
         Self::start_in(data_dir, StoreRoot::Shared, credentials)
     }
 
+    /// Seeds signed-out saved account tabs into `data_dir` so local-QA and
+    /// integration tests can exercise the real `restore` / `select` / `close`
+    /// path without a live homeserver.
+    #[cfg(feature = "local-qa")]
+    pub fn seed_saved_tabs(
+        data_dir: &Path,
+        accounts: &[(&str, &str)],
+        selected: Option<&str>,
+    ) -> std::io::Result<()> {
+        let store = Credentials::Files.open(data_dir, StoreRoot::Shared)?;
+        for (account_key, homeserver) in accounts {
+            let is_selected = selected == Some(*account_key);
+            store
+                .ensure_saved_account_tab(
+                    &AccountKey((*account_key).to_owned()),
+                    homeserver,
+                    is_selected,
+                )
+                .map_err(|err| std::io::Error::other(format!("seed saved tab failed: {err:?}")))?;
+        }
+        Ok(())
+    }
+
     /// Opens the stores in `data_dir`. Saved accounts come back with
     /// [`Self::restore`].
     pub fn start_in(

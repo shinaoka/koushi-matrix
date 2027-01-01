@@ -2291,3 +2291,229 @@ fn platform_insets_keep_eight_account_overflow_header_in_bounds(cx: &mut TestApp
         });
     }
 }
+
+fn wait_until(
+    cx: &mut VisualTestContext,
+    what: &str,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    let start = std::time::Instant::now();
+    loop {
+        draw(cx);
+        if done(cx) {
+            return;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[gpui::test]
+fn overflow_menu_selection_and_row2_close_update_via_real_accounts_path(cx: &mut TestAppContext) {
+    let _locale = LocaleGuard::acquire();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        shortcuts::init(cx);
+    });
+    cx.executor().allow_parking();
+
+    let id = NEXT_CASE.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "koushi-titlebar-real-accounts-{id}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let seeded = [
+        (
+            "@acct1:alpha.example.invalid",
+            "https://alpha.example.invalid",
+        ),
+        (
+            "@acct2:beta.example.invalid",
+            "https://beta.example.invalid",
+        ),
+        (
+            "@acct3:gamma.example.invalid",
+            "https://gamma.example.invalid",
+        ),
+        (
+            "@acct4:delta.example.invalid",
+            "https://delta.example.invalid",
+        ),
+        (
+            "@acct5:epsilon.example.invalid",
+            "https://epsilon.example.invalid",
+        ),
+        (
+            "@acct6:zeta.example.invalid",
+            "https://zeta.example.invalid",
+        ),
+        ("@acct7:eta.example.invalid", "https://eta.example.invalid"),
+    ];
+    Accounts::seed_saved_tabs(&dir, &seeded, Some(seeded[0].0)).unwrap();
+
+    let (accounts, events) = Accounts::start(dir.clone(), Credentials::Files).unwrap();
+    accounts.restore();
+    let tabs = cx.new(|cx| AccountTabs::new(accounts, events, cx));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(0.), px(0.)),
+            size(px(640.), px(420.)),
+        ))),
+        ..Default::default()
+    };
+    let window = cx.update(|cx| {
+        let tabs = tabs.clone();
+        cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(tabs, None, window, cx);
+                shell.set_leading_inset(MACOS_LEADING_INSET);
+                shell
+            });
+            cx.new(|cx| Root::new(view, window, cx))
+        })
+    });
+    let window = cx.foreground_executor().block_test(window).unwrap();
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    draw(&mut cx);
+
+    let controls_w = cx.update(|window, _| rendered_window_controls_width(window));
+    let width = 640. + controls_w;
+    cx.simulate_resize(size(px(width), px(420.)));
+    draw(&mut cx);
+
+    // Wait for Accounts::restore to deliver all 7 real signed-out tabs through AccountTabs -> Shell.
+    wait_until(&mut cx, "7 restored real account tabs", |cx| {
+        let snapshot = tabs.read_with(cx, |t, _| t.tabs().clone());
+        snapshot.tabs.len() == 7
+            && cx.update(|window, _| window.try_find("more-accounts").is_some())
+    });
+
+    let tab_ids: Vec<String> = tabs.read_with(&cx, |t, _| {
+        t.tabs().tabs.iter().map(|tab| tab.id.clone()).collect()
+    });
+    assert_eq!(tab_ids.len(), 7);
+    let tab_el = |ix: usize| format!("account-tab-{}", tab_ids[ix]);
+    let close_el = |ix: usize| format!("close-account-tab-{}", tab_ids[ix]);
+    let menu_el = |ix: usize| format!("more-account-item-{}", tab_ids[ix]);
+
+    // At 640px macOS (signed-out, DiagnosticsOnly): row 1 has 2 tabs, row 2 has 2 tabs + More (3).
+    cx.update(|window, _| {
+        assert_eq!(window.find(tab_el(0)).selected(), Some(true));
+        for ix in 0..4 {
+            assert!(
+                window.try_find(tab_el(ix)).is_some(),
+                "expected tab {ix} visible"
+            );
+        }
+        for ix in 4..7 {
+            assert!(
+                window.try_find(tab_el(ix)).is_none(),
+                "expected tab {ix} in overflow"
+            );
+        }
+        assert_eq!(
+            window.find("more-accounts").label(),
+            Some("More accounts (3)")
+        );
+    });
+
+    // 1. Pointer selection from More accounts menu goes through real Accounts::select -> AccountsMsg::Tabs.
+    cx.update(|window, cx| window.click("more-accounts", cx));
+    draw(&mut cx);
+    cx.update(|window, _| {
+        assert!(window.find("popup-menu").visible());
+        assert!(window.try_find(menu_el(5)).is_some());
+    });
+    cx.update(|window, cx| window.within("popup-menu").click(1_usize, cx));
+    wait_until(&mut cx, "real selection of overflow tab 5", |cx| {
+        tabs.read_with(cx, |t, _| t.tabs().selected_tab_id == tab_ids[5])
+            && cx.update(|window, _| {
+                window.try_find(tab_el(5)).and_then(|el| el.selected()) == Some(true)
+            })
+    });
+    cx.update(|window, _| {
+        // Tab 5 was exchanged with the last visible tab (tab 3) without reordering tabs 0..=2.
+        assert!(window.try_find(tab_el(3)).is_none());
+        for ix in 0..3 {
+            assert!(window.try_find(tab_el(ix)).is_some());
+        }
+        assert_eq!(
+            window.find("more-accounts").label(),
+            Some("More accounts (3)")
+        );
+    });
+
+    // 2. Keyboard selection from More accounts menu goes through real Accounts::select.
+    focus_and_press(&mut cx, "more-accounts", "enter");
+    cx.update(|window, _| {
+        assert!(window.find("popup-menu").visible());
+        assert!(window.try_find(menu_el(3)).is_some());
+    });
+    cx.update(|window, cx| window.press("down", cx));
+    draw(&mut cx);
+    cx.update(|window, cx| window.press("enter", cx));
+    wait_until(&mut cx, "real keyboard selection of tab 3", |cx| {
+        tabs.read_with(cx, |t, _| t.tabs().selected_tab_id == tab_ids[3])
+            && cx.update(|window, _| {
+                window.try_find(tab_el(3)).and_then(|el| el.selected()) == Some(true)
+            })
+    });
+
+    // 3. Closing a row-2 tab goes through real Accounts::close -> remove_signed_out_tab -> AccountsMsg::Tabs.
+    cx.update(|window, cx| window.click(close_el(2), cx));
+    wait_until(&mut cx, "real close of row-2 tab 2", |cx| {
+        let snapshot = tabs.read_with(cx, |t, _| t.tabs().clone());
+        snapshot.tabs.len() == 6
+            && snapshot.tabs.iter().all(|tab| tab.id != tab_ids[2])
+            && cx.update(|window, _| {
+                window.find("more-accounts").label() == Some("More accounts (2)")
+            })
+    });
+
+    // 4. Close remaining row-2 tabs until 2 remain -> collapses back to 1 row via real updates.
+    for remaining in (2..6).rev() {
+        let candidate_ids: Vec<String> = tabs.read_with(&cx, |t, _| {
+            t.tabs().tabs.iter().map(|tab| tab.id.clone()).collect()
+        });
+        let close_id = cx.update(|window, _| {
+            let title_bar_bottom = window.find("title-bar").bounds().bottom();
+            candidate_ids
+                .into_iter()
+                .map(|id| format!("close-account-tab-{id}"))
+                .find(|el_id| {
+                    window
+                        .try_find(el_id.clone())
+                        .is_some_and(|el| el.bounds().top() >= title_bar_bottom - px(0.5))
+                })
+                .expect("expected a visible row-2 close button")
+        });
+        cx.update(|window, cx| window.click(close_id, cx));
+        wait_until(
+            &mut cx,
+            &format!("real close down to {remaining} tabs"),
+            |cx| tabs.read_with(cx, |t, _| t.tabs().tabs.len() == remaining),
+        );
+    }
+    wait_until(
+        &mut cx,
+        "collapse to single row with 2 signed-out tabs",
+        |cx| {
+            cx.update(|window, _| {
+                window.try_find("account-tabs-overflow-row").is_none()
+                    && window.try_find("more-accounts").is_none()
+                    && window.find("title-bar").bounds().size.height == px(44.)
+            })
+        },
+    );
+
+    tabs.update(&mut cx, |t, _| {
+        t.shutdown();
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -2021,6 +2021,28 @@ mod title_bar_layout_tests {
         let layout_back = TitleBarLayout::compute(avail_1100, avail_1100, 1.0, vis_back.len());
         assert_eq!(layout_back.row_count(), 1);
 
+        // Same hidden-account exception for 2 unhidden + 1 hidden at 1000px macOS:
+        // starting on the selected hidden account occupies 2 rows; switching away to
+        // either unhidden account removes the hidden tab and collapses to 1 row.
+        let three_with_hidden = vec![
+            synthetic_summary("a", false),
+            synthetic_summary("b", false),
+            synthetic_summary("h", true),
+        ];
+        let avail_1000 = 1000. - (MACOS_LEADING_INSET + RIGHT_PADDING);
+        let (vis_h3, _) = visible_tabs_and_selected(&three_with_hidden, "h");
+        assert_eq!(
+            TitleBarLayout::compute(avail_1000, avail_1000, 1.0, vis_h3.len()).row_count(),
+            2
+        );
+        for unhidden_id in ["a", "b"] {
+            let (vis_u3, _) = visible_tabs_and_selected(&three_with_hidden, unhidden_id);
+            assert_eq!(
+                TitleBarLayout::compute(avail_1000, avail_1000, 1.0, vis_u3.len()).row_count(),
+                1
+            );
+        }
+
         // Switching between any non-hidden visible/overflow accounts at fixed width keeps row count constant.
         let layout = TitleBarLayout::compute(640. - 110., 640. - 110., 1.0, 6);
         assert_eq!(layout.row_count(), 2);
