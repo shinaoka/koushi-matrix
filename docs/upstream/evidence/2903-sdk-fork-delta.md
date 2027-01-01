@@ -22,11 +22,11 @@ sync**, so no difference below is due to one. The sync (181 upstream commits) is
 ```bash
 git -C vendor/matrix-rust-sdk fetch https://github.com/matrix-org/matrix-rust-sdk.git main
 git -C vendor/matrix-rust-sdk fetch origin sdk/2903-reduce-fork-delta
-node scripts/sdk-fork-delta.mjs --old-pin f34a33d29 --pin 31d8afe75 \
+node scripts/sdk-fork-delta.mjs --pin f34a33d29 --candidate 31d8afe75 \
   --upstream 760b18645 --paths --public-api /tmp/sdk-public-api
 ```
 
-The script prints the candidate as "proposed pin". The counts take seconds.
+The counts take seconds.
 `--public-api` needs `cargo public-api` and a nightly toolchain, and documents
 seven crates at four revisions.
 
@@ -37,7 +37,9 @@ upstream `main` at `0063d3182`, and a later merge took in the 0.20.1 release
 branch. `git merge-base` prints only the second, so the diff in the issue also
 counts upstream commits that came in through the first. The recursive merge of
 both bases (tree `7adba52b89d04ab488801eecfcbc92fdf3b8a23d`, what `git merge`
-itself uses) leaves only what the fork changed.
+itself uses) leaves only what the fork changed. The two bases merge without a
+conflict: the tree has the 56 paths the release changed and the 103 that `main`
+changed since their common ancestor `bc1c5da3f`.
 
 | Base | Pin | Paths | Lines | Same as upstream | Fork only | Changed by both |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -58,8 +60,19 @@ exclude them from any manual port. Use the recursive rows from here on.
 | CI, lock file, changelog, examples | +95 −24 | +60 −24 |
 | Public API items upstream does not have | 783 | 763 |
 
-API items are `cargo public-api` lines, with the features Koushi enables. That
-tool does not list `#[doc(hidden)]` items, so `sliding_sync_for_testing` is not
+API items are `cargo public-api` lines. The script takes the features of each
+SDK crate from `cargo tree` on this workspace, so they are the ones a normal
+Koushi build enables:
+
+| Crate | Features |
+| --- | --- |
+| `matrix-sdk` | `automatic-room-key-forwarding`, `bundled-sqlite`, `e2e-encryption`, `experimental-search`, `experimental-send-custom-to-device`, `matrix-sdk-search`, `sqlite` |
+| `matrix-sdk-base` | `automatic-room-key-forwarding`, `default`, `e2e-encryption`, `experimental-send-custom-to-device` |
+| `matrix-sdk-crypto` | `automatic-room-key-forwarding`, `default`, `experimental-send-custom-to-device` |
+| `matrix-sdk-sqlite` | `bundled`, `crypto-store`, `event-cache-store`, `media-store`, `state-store` |
+| `matrix-sdk-common`, `matrix-sdk-search`, `matrix-sdk-ui` | none |
+
+`cargo public-api` does not list `#[doc(hidden)]` items, so `sliding_sync_for_testing` is not
 in the count.
 
 ## Removal candidates

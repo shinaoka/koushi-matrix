@@ -41,7 +41,7 @@ test("upstream commits taken in through a second merge base are not fork changes
   commit({ [lib]: "a\n", "crates/matrix-sdk/src/room/mod.rs": "a\n" });
   // A release branch forks off, then `main` moves on.
   git("checkout", "-q", "-b", "release");
-  const release = commit({ "crates/matrix-sdk/CHANGELOG.md": "release\n" });
+  const release = commit({ "crates/matrix-sdk/Cargo.toml": "release\n" });
   git("checkout", "-q", "main");
   const mainline = commit({ "crates/matrix-sdk/src/room/mod.rs": "upstream\n" });
   // The fork merges both; upstream merges the release back on its own.
@@ -52,14 +52,50 @@ test("upstream commits taken in through a second merge base are not fork changes
   git("merge", "-q", "--no-edit", "--no-ff", release);
   const upstream = commit({ "crates/matrix-sdk/src/error.rs": "later\n" });
 
+  const bases = git("merge-base", "--all", pin, upstream).split("\n");
+  assert.deepEqual(bases.sort(), [mainline, release].sort(), "neither base contains the other");
+
   const result = run(repo, "--pin", pin, "--upstream", upstream, "--paths");
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, new RegExp(`all merge bases .*${release}`));
-  const [single, recursive] = result.stdout.match(/\| proposed pin \| \d+ \| \+\d+ −\d+ \|/g);
+  // The recursive base holds what both bases changed, unlike either of them.
+  const tree = /recursive base tree `([0-9a-f]{40})`/.exec(result.stdout)[1];
+  assert.equal(git("show", `${tree}:crates/matrix-sdk/Cargo.toml`), "release");
+  assert.equal(git("show", `${tree}:crates/matrix-sdk/src/room/mod.rs`), "upstream");
   // Git may print either base; each leaves one upstream change in the diff.
-  assert.match(single, /\| proposed pin \| 2 \|/);
-  assert.equal(recursive, "| proposed pin | 1 | +1 −0 |");
+  assert.match(result.stdout, /\| Single \| current pin \| 2 \|/);
+  assert.match(result.stdout, /\| Recursive \| current pin \| 1 \| \+1 −0 \| 0 \| 1 \| 0 \|/);
   assert.match(result.stdout, /event_cache\/mod\.rs` \| Event cache \| unchanged \| \+1 −0 \| \+0 −0 \|/);
+});
+
+test("merge bases that conflict fail the run instead of giving a tree with markers", () => {
+  const { repo, git, commit } = repository();
+  const root = commit({ [lib]: "a\n" });
+  const left = commit({ [lib]: "left\n" });
+  git("checkout", "-q", "-b", "right", root);
+  const right = commit({ [lib]: "right\n" });
+  const merge = (branch, first, second) => {
+    git("checkout", "-q", "-b", branch, first);
+    git("merge", "-q", "--no-edit", "-s", "ours", second);
+    return git("rev-parse", "HEAD");
+  };
+
+  const result = run(repo, "--pin", merge("fork", left, right), "--upstream", merge("upstream", right, left));
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /merge-tree failed/);
+});
+
+test("lines are counted for paths with spaces, ` b/` and non-ASCII letters", () => {
+  const { repo, git, commit } = repository();
+  commit({ [lib]: "a\n" });
+  git("checkout", "-q", "-b", "fork");
+  const path = "crates/matrix-sdk/src/event_cache/x b/é.rs";
+  const pin = commit({ [path]: "1\n2\n" });
+  git("checkout", "-q", "main");
+  const upstream = commit({});
+
+  const result = run(repo, "--pin", pin, "--upstream", upstream, "--paths");
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.includes(`| \`${path}\` | Event cache | unchanged | +2 −0 |`), result.stdout);
 });
 
 test("inline tests and test files are counted apart from shipped lines", () => {
@@ -78,7 +114,7 @@ test("inline tests and test files are counted apart from shipped lines", () => {
 
   const result = run(repo, "--pin", pin, "--upstream", upstream);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /\| proposed pin \| \+1 −0 \| \+2 −0 \| \+3 −0 \| \+1 −0 \|/);
+  assert.match(result.stdout, /\| current pin \| \+1 −0 \| \+2 −0 \| \+3 −0 \| \+1 −0 \|/);
 });
 
 test("a fork path without a behaviour group fails the run", () => {

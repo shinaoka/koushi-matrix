@@ -9,18 +9,22 @@
 // the recursive merge of all bases (the tree `git merge` itself would use),
 // which leaves only what the fork changed.
 //
-// Usage (the SDK checkout needs the pins and upstream `main` fetched):
+// Usage (the SDK checkout needs the revisions fetched):
 //   git -C vendor/matrix-rust-sdk fetch \
 //     https://github.com/matrix-org/matrix-rust-sdk.git main
-//   node scripts/sdk-fork-delta.mjs --upstream SHA [--old-pin SHA] [--pin SHA]
+//   node scripts/sdk-fork-delta.mjs --upstream SHA [--pin SHA] [--candidate SHA]
 //     [--repo DIR] [--public-api DIR] [--paths]
 //
-// `--public-api DIR` also compares `cargo public-api` listings (needs that
-// subcommand and a nightly toolchain). Listings are kept in DIR and reused.
+// `--pin` defaults to the SDK checkout's HEAD; `--candidate` is a fork revision
+// to compare it with. `--public-api DIR` also compares `cargo public-api`
+// listings (needs that subcommand and a nightly toolchain), with the features
+// this workspace enables. Listings are kept in DIR and reused.
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /**
  * Behaviour groups of the fork delta; the first match wins. The dispositions
@@ -60,22 +64,9 @@ const GROUPS = [
   ["Client, room and send queue", /^crates\/matrix-sdk(-base)?\//],
 ];
 
-const API_CRATES = [
-  ["matrix-sdk-common", []],
-  ["matrix-sdk-base", ["--features", "e2e-encryption,experimental-send-custom-to-device"]],
-  ["matrix-sdk-crypto", ["--features", "automatic-room-key-forwarding,experimental-send-custom-to-device"]],
-  ["matrix-sdk-sqlite", ["--features", "bundled,crypto-store,event-cache-store,state-store"]],
-  ["matrix-sdk-search", []],
-  [
-    "matrix-sdk",
-    [
-      "--no-default-features",
-      "--features",
-      "automatic-room-key-forwarding,bundled-sqlite,e2e-encryption,experimental-search,experimental-send-custom-to-device,sqlite",
-    ],
-  ],
-  ["matrix-sdk-ui", ["--no-default-features"]],
-];
+const API_CRATES = ["common", "base", "crypto", "sqlite", "search", "", "ui"].map((name) =>
+  ["matrix-sdk", name].filter(Boolean).join("-")
+);
 
 const options = parseArguments(process.argv.slice(2));
 
@@ -88,9 +79,9 @@ try {
 
 function main() {
   const upstream = commit(options.upstream);
-  const pins = [["proposed pin", commit(options.pin)]];
-  if (options.oldPin) {
-    pins.unshift(["old pin", commit(options.oldPin)]);
+  const pins = [["current pin", commit(options.pin)]];
+  if (options.candidate) {
+    pins.push(["candidate", commit(options.candidate)]);
   }
   console.log(`- upstream: \`${upstream}\``);
   for (const [name, pin] of pins) {
@@ -102,21 +93,20 @@ function main() {
     console.log(`- ${view.name}: merge base \`${view.single}\`; all merge bases ${view.all.map(code).join(", ")}; recursive base tree \`${view.tree}\``);
   }
 
-  for (const [title, baseOf] of [
-    ["Against the single merge base", (view) => view.single],
-    ["Against the recursive base (what the fork itself changed)", (view) => view.tree],
-  ]) {
-    console.log(`\n### ${title}\n`);
-    table(
-      ["Pin", "Paths", "Lines", "Same as upstream", "Changed by the fork only", "Changed by both"],
+  console.log("\n### Paths and lines\n");
+  table(
+    ["Base", "Pin", "Paths", "Lines", "Same as upstream", "Fork only", "Changed by both"],
+    [
+      ["Single", (view) => view.single],
+      ["Recursive", (view) => view.tree],
+    ].flatMap(([base, baseOf]) =>
       views.map((view) => {
         const delta = measure(baseOf(view), view.pin, upstream);
-        const of = (kind) => cell(delta.filter((file) => !kind || file.kind === kind));
-        const [paths, lines] = of();
-        return [view.name, paths, lines, ...["same", "fork", "both"].map((kind) => of(kind).join(" paths, "))];
+        const count = (kind) => number(delta.filter((file) => file.kind === kind).length);
+        return [base, view.name, number(delta.length), total(delta), ...["same", "fork", "both"].map(count)];
       })
-    );
-  }
+    )
+  );
 
   const measured = views.map((view) => ({ ...view, files: measure(view.tree, view.pin, upstream) }));
   console.log("\n### Shipped and test lines, recursive base\n");
@@ -168,12 +158,12 @@ function parseArguments(argumentsList) {
   const parsed = {
     repo: "vendor/matrix-rust-sdk",
     pin: "HEAD",
-    oldPin: null,
+    candidate: null,
     upstream: null,
     publicApi: null,
     paths: false,
   };
-  const valued = ["--repo", "--pin", "--old-pin", "--upstream", "--public-api"];
+  const valued = ["--repo", "--pin", "--candidate", "--upstream", "--public-api"];
   for (let index = 0; index < argumentsList.length; index += 1) {
     const argument = argumentsList[index];
     if (valued.includes(argument) && argumentsList[index + 1]) {
@@ -221,15 +211,31 @@ function bases(pin, upstream) {
 }
 
 function diff(from, to, ...extra) {
-  return git("-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-renames", "--no-color", ...extra, from, to);
+  const format = ["--no-ext-diff", "--no-renames", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
+  return git("-c", "core.quotePath=false", "diff", ...format, ...extra, from, to);
+}
+
+/** Entries of a `-z` listing, whose paths are never quoted. */
+function entries(output) {
+  return output.split("\0").filter(Boolean);
+}
+
+/** The path in `diff --git a/PATH b/PATH`; both are the same without renames. */
+function headerPath(line) {
+  const names = line.slice("diff --git ".length);
+  const path = names.slice("a/".length, (names.length - 1) / 2);
+  if (names !== `a/${path} b/${path}`) {
+    throw new Error(`cannot read the path in: ${line}`);
+  }
+  return path;
 }
 
 function measure(base, pin, upstream) {
-  const changedUpstream = new Set(diff(base, upstream, "--name-only").split("\n"));
-  const differsFromUpstream = new Set(diff(pin, upstream, "--name-only").split("\n"));
+  const changedUpstream = new Set(entries(diff(base, upstream, "--name-only", "-z")));
+  const differsFromUpstream = new Set(entries(diff(pin, upstream, "--name-only", "-z")));
   const files = new Map();
-  for (const line of diff(base, pin, "--numstat").split("\n").filter(Boolean)) {
-    const [added, deleted, path] = line.split("\t");
+  for (const entry of entries(diff(base, pin, "--numstat", "-z"))) {
+    const [, added, deleted, path] = /^(\S+)\t(\S+)\t(.*)$/s.exec(entry);
     files.set(path, {
       path,
       added: Number(added) || 0,
@@ -248,7 +254,7 @@ function measure(base, pin, upstream) {
   for (const line of diff(base, pin, "-U0").split("\n")) {
     const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
     if (line.startsWith("diff --git ")) {
-      path = line.slice(line.lastIndexOf(" b/") + 3);
+      path = headerPath(line);
       inHunk = false;
     } else if (hunk) {
       [oldLine, newLine] = [Number(hunk[1]), Number(hunk[2])];
@@ -275,7 +281,7 @@ function fileKind(path) {
 /** Line numbers inside `#[cfg(test)] mod … { … }` blocks (rustfmt layout). */
 function inlineTestLines(revision, files) {
   const sources = [...files.keys()].filter((path) => path.endsWith(".rs") && !fileKind(path));
-  const present = new Set(git("ls-tree", "-r", "--name-only", revision).split("\n"));
+  const present = new Set(entries(git("ls-tree", "-r", "-z", "--name-only", revision)));
   const result = new Map();
   for (const path of sources.filter((source) => present.has(source))) {
     const lines = git("show", `${revision}:${path}`).split("\n");
@@ -306,11 +312,31 @@ function inlineTestLines(revision, files) {
   return result;
 }
 
+/** The SDK features that a normal build of this workspace enables, per crate. */
+function workspaceFeatures() {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const tree = ["tree", "--locked", "--workspace", "-e", "normal", "--prefix", "none", "-f", "{p}|{f}"];
+  const features = new Map();
+  for (const line of run("cargo", tree, { cwd: root }).split("\n")) {
+    const [, crate, enabled] = /^(\S+) v[^|]*\|(\S*)/.exec(line) ?? [];
+    if (API_CRATES.includes(crate)) {
+      features.set(crate, enabled);
+    }
+  }
+  return features;
+}
+
 function publicApi(views, upstream) {
+  const features = workspaceFeatures();
   const directory = resolve(options.publicApi);
   mkdirSync(directory, { recursive: true });
-  const listing = (revision, crate, features) => {
-    const file = join(directory, `${revision.slice(0, 12)}-${crate}.txt`);
+  const listing = (revision, crate) => {
+    const enabled = features.get(crate);
+    if (enabled === undefined) {
+      throw new Error(`this workspace does not build ${crate}`);
+    }
+    const key = createHash("sha256").update(enabled).digest("hex").slice(0, 8);
+    const file = join(directory, `${revision.slice(0, 12)}-${crate}-${key}.txt`);
     if (!existsSync(file)) {
       const source = join(directory, "src", revision.slice(0, 12));
       if (!existsSync(source)) {
@@ -319,33 +345,42 @@ function publicApi(views, upstream) {
         git("archive", "-o", archive, revision);
         run("tar", ["-xf", archive, "-C", source]);
       }
-      writeFileSync(file, run("cargo", ["+nightly", "public-api", "-p", crate, ...features, "-sss"], { cwd: source }));
+      const selection = ["--no-default-features", ...(enabled ? ["--features", enabled] : [])];
+      writeFileSync(file, run("cargo", ["+nightly", "public-api", "-p", crate, ...selection, "-sss"], { cwd: source }));
     }
     return new Set(readFileSync(file, "utf8").split("\n").filter(Boolean));
   };
   console.log("\n### Public API items that upstream does not have\n");
-  const rows = API_CRATES.map(([crate, features]) => {
-    const theirs = listing(upstream, crate, features);
+  const rows = API_CRATES.map((crate) => {
+    const theirs = listing(upstream, crate);
     return [
       crate,
       ...views.map((view) => {
-        const base = listing(view.tree, crate, features);
-        return [...listing(view.pin, crate, features)].filter((item) => !theirs.has(item) && !base.has(item)).length;
+        const base = listing(view.tree, crate);
+        return [...listing(view.pin, crate)].filter((item) => !theirs.has(item) && !base.has(item)).length;
       }),
     ];
   });
   rows.push(["Total", ...views.map((_, index) => rows.reduce((sum, row) => sum + row[index + 1], 0))]);
   table(["Crate", ...views.map((view) => view.name)], rows);
+  console.log("\nFeatures:");
+  for (const crate of API_CRATES) {
+    console.log(`- ${code(crate)}: ${features.get(crate).split(",").filter(Boolean).map(code).join(", ") || "none"}`);
+  }
 }
 
-function cell(files) {
-  const sum = (key) => files.reduce((total, file) => total + file[key], 0);
-  return [files.length, `+${sum("added")} −${sum("deleted")}`];
+function number(value) {
+  return value.toLocaleString("en-US");
+}
+
+function total(files) {
+  const sum = (key) => number(files.reduce((count, file) => count + file[key], 0));
+  return `+${sum("added")} −${sum("deleted")}`;
 }
 
 function signed(files, ...kinds) {
   const sum = (key) =>
-    files.reduce((total, { lines }) => total + kinds.reduce((count, kind) => count + (lines[kind]?.[key] ?? 0), 0), 0);
+    number(files.reduce((all, { lines }) => all + kinds.reduce((count, kind) => count + (lines[kind]?.[key] ?? 0), 0), 0));
   return `+${sum("added")} −${sum("deleted")}`;
 }
 
