@@ -1649,6 +1649,8 @@ async fn observe_sync_service(
     // reported to the user as stalled.
     let mut restart_budget = RestartBudget::default();
     let mut stalled = false;
+    // Whether the restart in progress waited for an answer of the server.
+    let mut restart_after_answer = false;
 
     // #1737: bind the TimelineManager before the room observer (the existing
     // order), then start both immediately instead of waiting for the first
@@ -1906,6 +1908,9 @@ async fn observe_sync_service(
                     error_recovery_attempts = 0;
                     restart_budget.replacement_proven();
                     stalled = false;
+                    // #2894: only the full proof. During an encryption stall
+                    // the room list commits on every attempt.
+                    diagnostics.response_committed(run_generation, true);
                     let owner = diagnostics.owner();
                     record_handoff_step(
                         owner,
@@ -1943,7 +1948,6 @@ async fn observe_sync_service(
                         );
                     }
                 }
-                diagnostics.response_committed(run_generation, true);
             }
             Signal::Stopped => return SyncTaskOutcome::Stopped,
             Signal::Closed(reason) => {
@@ -2017,6 +2021,7 @@ async fn observe_sync_service(
                         error_recovery_attempts = 0;
                         restart_budget.replacement_proven();
                         stalled = false;
+                        diagnostics.response_committed(run_generation, true);
                         koushi_sdk::record_encryption_sync_lifecycle(
                             koushi_sdk::EncryptionSyncLifecycleOwner::Steady,
                             snapshot,
@@ -2064,9 +2069,7 @@ async fn observe_sync_service(
                 if matches!(state, matrix_sdk_ui::sync_service::State::Running) {
                     first_response.advance(FirstResponsePhase::SyncRunning);
                     if reconnecting {
-                        // The SDK leaves offline mode, and the observer
-                        // restarts, only after the server answered.
-                        diagnostics.workers_restarted();
+                        diagnostics.workers_restarted(restart_after_answer);
                     }
                 }
                 if matches!(
@@ -2111,6 +2114,9 @@ async fn observe_sync_service(
                     matrix_sdk_ui::sync_service::State::Offline(error) => {
                         let diagnostic = classify_sync_service_error(&error);
                         diagnostics.sync_offline(diagnostic);
+                        // The SDK leaves offline mode, and the observer
+                        // restarts below, only after `/versions` answered.
+                        restart_after_answer = true;
                         if !reconnecting {
                             reconnecting = true;
                             let _ = control_tx
@@ -2126,6 +2132,7 @@ async fn observe_sync_service(
                             diagnostic.origin,
                             committed_all_rooms_response.get().sequence(),
                         );
+                        diagnostics.failures_without_progress(failures);
                         let decision = decide_stalled_restart(failures, diagnostic.retryability);
                         record_stalled_restart(
                             diagnostics.owner(),
@@ -2134,22 +2141,16 @@ async fn observe_sync_service(
                             failures,
                             decision,
                         );
-                        let pause = match decision {
-                            StalledRestart::LeaveToSdk => continue,
-                            StalledRestart::GiveUp => {
-                                diagnostics.gave_up();
-                                return SyncTaskOutcome::Failed {
-                                    kind: stalled_failure_kind(&diagnostic),
-                                    ever_connected: connected,
-                                };
-                            }
-                            StalledRestart::Pause(pause) => pause,
-                        };
-                        // Take the restart over from the SDK's offline mode.
+                        if decision == StalledRestart::LeaveToSdk {
+                            continue;
+                        }
+                        // Take the restart over from the SDK's offline mode,
+                        // also to end it: no request may follow the last one.
                         if executor::timeout(SYNC_SERVICE_STOP_TIMEOUT, sync_service.stop())
                             .await
                             .is_err()
                         {
+                            diagnostics.gave_up();
                             return internal_observer_failure_at(
                                 diagnostics.owner(),
                                 "stalled_service_stop_timeout",
@@ -2158,16 +2159,27 @@ async fn observe_sync_service(
                         }
                         // The SDK may have restarted before the stop reached
                         // it. An end it cannot leave by itself keeps its own
-                        // handling (#2569).
+                        // handling (#2569). `Terminated` would only restart,
+                        // so it does not prolong a run that gives up.
                         let stopped = state_sub.next_now();
-                        if matches!(
-                            stopped,
-                            matrix_sdk_ui::sync_service::State::Error(_)
-                                | matrix_sdk_ui::sync_service::State::Terminated
-                        ) {
+                        let keeps_own_handling = match &stopped {
+                            matrix_sdk_ui::sync_service::State::Error(_) => true,
+                            matrix_sdk_ui::sync_service::State::Terminated => {
+                                decision != StalledRestart::GiveUp
+                            }
+                            _ => false,
+                        };
+                        if keeps_own_handling {
                             pending_state = Some(stopped);
                             continue;
                         }
+                        let StalledRestart::Pause(pause) = decision else {
+                            diagnostics.gave_up();
+                            return SyncTaskOutcome::Failed {
+                                kind: stalled_failure_kind(&diagnostic),
+                                ever_connected: connected,
+                            };
+                        };
                         if !stalled {
                             stalled = true;
                             let _ = control_tx
@@ -2239,6 +2251,8 @@ async fn observe_sync_service(
                             RecoveryDecision::Restart { attempt, backoff } => {
                                 // `reconnecting` was set before the probe.
                                 error_recovery_attempts = attempt;
+                                // A restart needs a usable session probe.
+                                restart_after_answer = true;
                                 // Retire the dead workers' evidence: recovery
                                 // needs a fresh room-list response and a new
                                 // encryption generation that received one.
@@ -2290,6 +2304,14 @@ async fn observe_sync_service(
                             SlidingSyncFailureOrigin::None,
                             committed_all_rooms_response.get().sequence(),
                         );
+                        diagnostics.sync_offline(SlidingSyncFailureDiagnostic {
+                            origin: SlidingSyncFailureOrigin::Supervisor,
+                            kind: SlidingSyncFailureKind::Internal,
+                            stage: SlidingSyncFailureStage::Supervisor,
+                            ..SlidingSyncFailureDiagnostic::default()
+                        });
+                        diagnostics.failures_without_progress(failures);
+                        restart_after_answer = false;
                         let decision = decide_stalled_restart(
                             failures,
                             SlidingSyncFailureRetryability::Unknown,
@@ -2302,6 +2324,7 @@ async fn observe_sync_service(
                             decision,
                         );
                         if decision == StalledRestart::GiveUp {
+                            diagnostics.gave_up();
                             return internal_observer_failure_at(
                                 diagnostics.owner(),
                                 "sync_owner_terminated_repeatedly",

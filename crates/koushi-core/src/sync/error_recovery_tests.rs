@@ -499,6 +499,7 @@ struct Harness {
     account_rx: mpsc::Receiver<crate::account::AccountMessage>,
     session: Arc<MatrixClientSession>,
     owner: SyncDiagnosticsOwner,
+    diagnostics: SlidingSyncDiagnostics,
     /// Response sequence of every room-list reconciliation the fake room
     /// actor received. The observer projects any first-response `Running`
     /// before it requests that reconciliation, so a received sequence marks a
@@ -600,7 +601,7 @@ async fn harness_with(hold_first_reconcile: bool) -> Harness {
         timeline_tx,
         Arc::new(AtomicU64::new(0)),
         koushi_sdk::new_encryption_sync_permit_owner(),
-        diagnostics,
+        diagnostics.clone(),
         None,
         Some(account_tx),
     );
@@ -612,6 +613,7 @@ async fn harness_with(hold_first_reconcile: bool) -> Harness {
         account_rx,
         session,
         owner,
+        diagnostics,
         reconciles,
     }
 }
@@ -1388,6 +1390,62 @@ async fn room_list_progress_does_not_hide_a_failing_encryption_connection() {
         room_list_served.is_some_and(|served| served > 2),
         "the room list did advance meanwhile: {room_list_served:?} of {epoch}"
     );
+    let snapshot = harness.diagnostics.snapshot();
+    assert_eq!(snapshot.lifecycle, crate::SlidingSyncLifecycle::Failed);
+    assert!(!snapshot.connectivity_proven);
+    assert!(snapshot.server_reachable, "a refusal is an answer");
+    assert_eq!(
+        snapshot.consecutive_failure_count,
+        u64::from(restart_budget::MAX_STALLED_RESTARTS) + 2
+    );
+    harness.shutdown().await;
+}
+
+/// The same stall healing by itself: diagnostics return to `Running` when the
+/// encryption connection completes the proof pair after the room list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diagnostics_follow_a_proof_that_encryption_completes() {
+    let mut harness = harness().await;
+    harness.start_running().await;
+    harness.fail_requests("encryption", RequestFailure::RefusedWhileOtherAdvances);
+    harness.wait_status("encryption stalled", is_stalled).await;
+    assert!(!harness.diagnostics.snapshot().connectivity_proven);
+
+    // Heal during a pause at the cap, so that no attempt is under way, and
+    // hold encryption: the next attempt commits only the room list.
+    assert!(
+        harness
+            .fixture
+            .wait(|state| state.failed_requests.len() >= 6)
+            .await
+    );
+    let pause = restart_budget::stalled_restart_pause(u32::MAX);
+    executor::sleep(pause / 4).await;
+    while harness.reconciles.try_recv().is_ok() {}
+    harness.fixture.update(|state| state.hold_encryption = true);
+    harness.heal();
+    harness
+        .next_reconcile("room list commits during the stall")
+        .await;
+    // The observer handles the answer to that reconciliation.
+    executor::sleep(pause).await;
+    let snapshot = harness.diagnostics.snapshot();
+    assert_eq!(
+        snapshot.lifecycle,
+        crate::SlidingSyncLifecycle::Reconnecting
+    );
+    assert!(!snapshot.connectivity_proven);
+    assert!(snapshot.consecutive_failure_count >= 6);
+    assert!(harness.drain_statuses().is_empty(), "still stalled");
+
+    harness
+        .fixture
+        .update(|state| state.hold_encryption = false);
+    harness.wait_status("both answered", is_running).await;
+    let snapshot = harness.diagnostics.snapshot();
+    assert_eq!(snapshot.lifecycle, crate::SlidingSyncLifecycle::Running);
+    assert!(snapshot.connectivity_proven);
+    assert_eq!(snapshot.consecutive_failure_count, 0);
     harness.shutdown().await;
 }
 
@@ -1472,6 +1530,7 @@ async fn retry_during_a_pause_replaces_the_waiting_run() {
             matches!(status, SyncLifecycleStatus::Stopped)
         })
         .await;
+    // Only now: healed earlier, the waiting run could recover by itself.
     harness.heal();
     let seen = harness.wait_status("new run", is_running).await;
     assert_eq!(seen[0], SyncLifecycleStatus::Starting);

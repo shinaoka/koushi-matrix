@@ -312,6 +312,26 @@ pub struct SlidingSyncFailureDiagnostic {
     pub retryability: SlidingSyncFailureRetryability,
 }
 
+impl SlidingSyncFailureDiagnostic {
+    /// What this failure says about reaching the server: a response, even a
+    /// refusal, is an answer; a transport error or a 5xx (often a proxy's) is
+    /// none. `None`: the failure is not about the server.
+    fn server_reachable(&self) -> Option<bool> {
+        match self.http_error_source {
+            SlidingSyncHttpErrorSource::ServerResponse
+            | SlidingSyncHttpErrorSource::ResponseDecode => {
+                Some(self.http_status != SlidingSyncHttpStatus::ServerError)
+            }
+            SlidingSyncHttpErrorSource::Transport | SlidingSyncHttpErrorSource::Tls => Some(false),
+            SlidingSyncHttpErrorSource::None
+            | SlidingSyncHttpErrorSource::RequestBuild
+            | SlidingSyncHttpErrorSource::TokenRefresh
+            | SlidingSyncHttpErrorSource::Cached
+            | SlidingSyncHttpErrorSource::NotHttp => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
 pub enum DiagnosticAgeBucket {
     #[default]
@@ -436,8 +456,9 @@ pub struct SlidingSyncDiagnosticsSnapshot {
     pub lifecycle: SlidingSyncLifecycle,
     /// The current workers committed a response (#2894: cleared on every loss).
     pub connectivity_proven: bool,
-    /// The server answered since the last failure. Reachability is not sync
-    /// progress: `/versions` can answer while every sync request fails.
+    /// The server answered when it was last asked. Reachability is not sync
+    /// progress: `/versions` can answer while every sync request fails, and a
+    /// refused sync request is an answer too.
     pub server_reachable: bool,
     pub committed_generation: u64,
     pub last_success_age_bucket: DiagnosticAgeBucket,
@@ -702,7 +723,9 @@ impl SlidingSyncDiagnostics {
         self.update(|state| {
             state.snapshot.lifecycle = SlidingSyncLifecycle::Reconnecting;
             state.snapshot.connectivity_proven = false;
-            state.snapshot.server_reachable = false;
+            if let Some(reachable) = failure.server_reachable() {
+                state.snapshot.server_reachable = reachable;
+            }
             state.snapshot.consecutive_failure_count =
                 state.snapshot.consecutive_failure_count.saturating_add(1);
             state.snapshot.last_failure_origin = failure.origin;
@@ -718,18 +741,30 @@ impl SlidingSyncDiagnostics {
         });
     }
 
-    /// #2894: the workers run again after a failure, because the server
-    /// answered. Nothing is committed yet.
-    pub fn workers_restarted(&self) {
+    /// #2894: the consecutive failures of the failing connection. The other
+    /// connection can prove a run `Running` again in between; that must not
+    /// hide how long this one has made no progress.
+    pub fn failures_without_progress(&self, failures: u32) {
         self.update(|state| {
-            state.snapshot.server_reachable = true;
+            state.snapshot.consecutive_failure_count = state
+                .snapshot
+                .consecutive_failure_count
+                .max(u64::from(failures));
+        });
+    }
+
+    /// #2894: the workers run again after a failure. Nothing is committed yet.
+    /// `server_answered`: the restart waited for an answer of the server.
+    pub fn workers_restarted(&self, server_answered: bool) {
+        self.update(|state| {
+            state.snapshot.server_reachable |= server_answered;
             state.snapshot.room_list_task_running = true;
             state.snapshot.encryption_task_running = true;
         });
     }
 
     /// #2894: the run ended after too many restarts without progress. The
-    /// failure itself is already recorded and counted by `sync_offline`.
+    /// failure itself is already recorded and counted.
     pub fn gave_up(&self) {
         self.update(|state| state.snapshot.lifecycle = SlidingSyncLifecycle::Failed);
     }

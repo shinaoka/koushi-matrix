@@ -17,8 +17,8 @@
 //!   a restart that failed again is counted.
 //! - After `MAX_STALLED_RESTARTS` such restarts the run fails with a
 //!   restartable status. A failure known to be transient (transport, 5xx, rate
-//!   limit) is not ended: it keeps the capped pause, so a long server outage
-//!   still heals without the user.
+//!   limit, `M_UNKNOWN_POS`) is not ended: it keeps the capped pause, so a long
+//!   server outage still heals without the user.
 //! - Progress is a committed position advance of the connection that failed.
 //!   The other connection's answers say nothing about it, so they do not reset
 //!   its count.

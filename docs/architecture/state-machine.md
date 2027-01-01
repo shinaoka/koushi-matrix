@@ -904,8 +904,9 @@ without progress are therefore bounded (#2894):
   attempts of the same stall change no state; they are counted in diagnostics.
 - After eight paused restarts the run ends as restartable `Failed`, with the
   failure's kind and never as an authentication failure. A failure known to be
-  transient (transport, 5xx, rate limit) is not ended: it continues at the
-  capped pause, so a long outage of the sync endpoint heals by itself.
+  transient (transport, 5xx, rate limit, `M_UNKNOWN_POS`) is not ended: it
+  continues at the capped pause, so a long outage of the sync endpoint heals by
+  itself.
 - `SyncState::offers_retry` says when the user is offered an immediate attempt:
   `Reconnecting(sync_stalled)` and non-authentication `Failed`. The action is
   `SyncCommand::Restart`. It cancels a pause, replaces the run and starts with a
