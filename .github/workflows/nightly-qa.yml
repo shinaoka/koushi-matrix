@@ -30,7 +30,10 @@ name: Nightly aggregate QA
 # the issue closes after PASSES_TO_CLOSE consecutive passing runs once a commit
 # on main references it
 # (scripts/nightly-qa-record-passes.mjs, REPOSITORY_RULES "GitHub Issue
-# Closure"). A failure whose signature has only a closed issue reopens it.
+# Closure"). A failure whose signature has only a closed issue reopens it only
+# when the run's checked-out head contains the closing commit (or, for closes
+# without a commit, the issue was already closed when the run started;
+# scripts/nightly-qa-reopen-guard.mjs).
 # Issues are filed and updated only for runs of `main`; a dispatch on another
 # branch runs the lanes without touching issues.
 on:
@@ -43,6 +46,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  actions: read
   contents: read
   issues: write
 
@@ -247,6 +251,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SERVER: ${{ matrix.server }}
+          HEAD_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           # #2277: the coordinate is parsed by a tested script, not by a sed that
@@ -279,12 +285,23 @@ jobs:
             exit 0
           fi
           # A recurrence after closure reopens the closed issue, so the failure's
-          # history and its earlier fix attempts stay in one place.
+          # history and its earlier fix attempts stay in one place — unless this
+          # run checked out a pre-fix head before the issue closed (#2880).
           number=$(gh issue list --label nightly-qa --label "$signature" --state closed \
             --limit 1 --json number --jq '.[0].number // ""')
           if [ -n "$number" ]; then
-            gh issue reopen "$number" --comment \
-              "The nightly aggregate lane failed again on \`${SERVER}\` after this issue was closed${detail}: ${RUN_URL}"
+            guard_status=0
+            node scripts/nightly-qa-reopen-guard.mjs \
+              --repo="$GITHUB_REPOSITORY" --issue="$number" \
+              --head-sha="$HEAD_SHA" --run-id="$RUN_ID" || guard_status=$?
+            if [ "$guard_status" -eq 0 ]; then
+              gh issue reopen "$number" --comment \
+                "The nightly aggregate lane failed again on \`${SERVER}\` after this issue was closed${detail}: ${RUN_URL}"
+            elif [ "$guard_status" -eq 1 ]; then
+              echo "Skipping reopen of #${number}: failing run does not include the fix that closed it."
+            else
+              echo "::warning::nightly-qa-reopen-guard exited ${guard_status} for #${number}; skipping reopen."
+            fi
             exit 0
           fi
           body=$(cat <<EOF
@@ -425,6 +442,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SERVER: ${{ matrix.server }}
+          HEAD_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           failures="$RUNNER_TEMP/nightly-failures.json"
@@ -450,8 +469,18 @@ jobs:
             number=$(gh issue list --label nightly-qa --label "$signature" --state closed \
               --limit 1 </dev/null --json number --jq '.[0].number // ""')
             if [ -n "$number" ]; then
-              gh issue reopen "$number" </dev/null --comment \
-                "The nightly \`${scenario}\` scenario failed again on \`${SERVER}\` after this issue was closed (stage \`${stage}\`): ${RUN_URL}"
+              guard_status=0
+              node scripts/nightly-qa-reopen-guard.mjs \
+                --repo="$GITHUB_REPOSITORY" --issue="$number" \
+                --head-sha="$HEAD_SHA" --run-id="$RUN_ID" </dev/null || guard_status=$?
+              if [ "$guard_status" -eq 0 ]; then
+                gh issue reopen "$number" </dev/null --comment \
+                  "The nightly \`${scenario}\` scenario failed again on \`${SERVER}\` after this issue was closed (stage \`${stage}\`): ${RUN_URL}"
+              elif [ "$guard_status" -eq 1 ]; then
+                echo "Skipping reopen of #${number}: failing run does not include the fix that closed it."
+              else
+                echo "::warning::nightly-qa-reopen-guard exited ${guard_status} for #${number}; skipping reopen."
+              fi
               continue
             fi
             body=$(printf '%s\n' \

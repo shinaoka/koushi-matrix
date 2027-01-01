@@ -402,8 +402,8 @@ jobs:
         run: node --test scripts/check-headless-qa-lanes.test.mjs
       - name: Headless QA lane coverage guard
         run: node scripts/check-headless-qa-lanes.mjs
-      - name: Nightly QA issue pass-streak tests
-        run: node --test scripts/nightly-qa-record-passes.test.mjs
+      - name: Nightly QA issue pass-streak and reopen-guard tests
+        run: node --test scripts/nightly-qa-record-passes.test.mjs scripts/nightly-qa-reopen-guard.test.mjs
       - name: Manual inspection sandbox tests
         run: node --test scripts/desktop-manual-sandbox.test.mjs
       - name: Rust test structure checker tests
