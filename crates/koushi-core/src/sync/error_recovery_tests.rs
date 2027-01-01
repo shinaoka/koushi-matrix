@@ -61,6 +61,9 @@ struct RoomListAnswers {
     unknown_receipt: bool,
     /// Name a room the client does not know in the typing extension.
     unknown_typing: bool,
+    /// The last answer brings the room the earlier ones only named, without
+    /// repeating its receipt or typing notice.
+    unknown_arrives: bool,
 }
 
 /// Sorts before [`KNOWN_ROOM`]: the SDK handles rooms in order, so a failure
@@ -72,6 +75,7 @@ const PEER: &str = "@fixture-peer:example.invalid";
 /// Answer `n` (1-based): one new message, a receipt on it and a typing notice
 /// in the known room, next to the scripted entries for the unknown one.
 fn room_list_answer(script: RoomListAnswers, epoch: u64, n: usize) -> serde_json::Value {
+    let arrives = script.unknown_arrives && n == script.total;
     let receipt = |event: String| {
         serde_json::json!({
             "type": "m.receipt",
@@ -81,17 +85,15 @@ fn room_list_answer(script: RoomListAnswers, epoch: u64, n: usize) -> serde_json
     let typing = serde_json::json!({"type": "m.typing", "content": {"user_ids": [PEER]}});
     let mut receipts = serde_json::json!({KNOWN_ROOM: receipt(format!("$known-{n}"))});
     let mut typings = serde_json::json!({KNOWN_ROOM: typing.clone()});
-    if script.unknown_receipt {
+    if script.unknown_receipt && !arrives {
         receipts[UNKNOWN_ROOM] = receipt(format!("$unknown-{n}"));
     }
-    if script.unknown_typing {
+    if script.unknown_typing && !arrives {
         typings[UNKNOWN_ROOM] = typing;
     }
-    serde_json::json!({
-        "pos": format!("r{epoch}x{n}"),
-        "lists": {"all_rooms": {"count": 1}},
-        "rooms": {KNOWN_ROOM: {
-            "initial": n == 1,
+    let room = |initial: bool, event: String| {
+        serde_json::json!({
+            "initial": initial,
             "required_state": [{
                 "type": "m.room.member",
                 "state_key": "@fixture-user:example.invalid",
@@ -103,11 +105,21 @@ fn room_list_answer(script: RoomListAnswers, epoch: u64, n: usize) -> serde_json
             "timeline": [{
                 "type": "m.room.message",
                 "sender": PEER,
-                "event_id": format!("$known-{n}"),
+                "event_id": event,
                 "origin_server_ts": n + 1,
                 "content": {"msgtype": "m.text", "body": "synthetic"}
             }]
-        }},
+        })
+    };
+    let mut rooms = serde_json::json!({KNOWN_ROOM: room(n == 1, format!("$known-{n}"))});
+    if arrives {
+        // The message the last receipt for this room pointed at.
+        rooms[UNKNOWN_ROOM] = room(true, format!("$unknown-{}", n - 1));
+    }
+    serde_json::json!({
+        "pos": format!("r{epoch}x{n}"),
+        "lists": {"all_rooms": {"count": if arrives { 2 } else { 1 }}},
+        "rooms": rooms,
         "extensions": {"receipts": {"rooms": receipts}, "typing": {"rooms": typings}}
     })
 }
@@ -1229,9 +1241,40 @@ async fn assert_answers_commit_without_offline(script: RoomListAnswers) {
     assert!(
         client
             .get_room(room_id!("!a-unknown:example.invalid"))
-            .is_none(),
-        "an extension entry alone does not create a room"
+            .is_some()
+            == script.unknown_arrives,
+        "only the room's own data creates it, not an extension entry"
     );
+    if script.unknown_arrives {
+        // Skipping the cache update lost nothing durable: the receipt that
+        // came before the room applies to it now.
+        let arrived = client
+            .get_room(room_id!("!a-unknown:example.invalid"))
+            .expect("the room arrived");
+        let event_id: OwnedEventId = format!("$unknown-{}", script.total - 1)
+            .try_into()
+            .expect("event id");
+        let (cache, _drop_handles) = client
+            .event_cache()
+            .expect("event cache")
+            .room(arrived.room_id())
+            .await
+            .expect("arrived room cache");
+        assert!(
+            cache.find_event(&event_id).await.expect("cache").is_some(),
+            "the arrived room's message reached the event cache"
+        );
+        let (receipt_event, _) = arrived
+            .load_user_receipt(
+                ReceiptType::Read,
+                &ReceiptThread::Unthreaded,
+                &owned_user_id!("@fixture-peer:example.invalid"),
+            )
+            .await
+            .expect("receipt store")
+            .expect("the receipt that preceded the room was kept");
+        assert_eq!(receipt_event, event_id);
+    }
     harness.no_account_message();
     harness.shutdown().await;
 }
@@ -1244,6 +1287,7 @@ async fn receipt_for_an_unknown_room_does_not_stop_sync() {
         total: 1,
         unknown_receipt: true,
         unknown_typing: false,
+        unknown_arrives: false,
     })
     .await;
 }
@@ -1255,6 +1299,7 @@ async fn typing_notice_for_an_unknown_room_does_not_stop_sync() {
         total: 1,
         unknown_receipt: false,
         unknown_typing: true,
+        unknown_arrives: false,
     })
     .await;
 }
@@ -1269,6 +1314,20 @@ async fn repeated_unknown_room_answers_make_progress_instead_of_looping_offline(
         total: 4,
         unknown_receipt: true,
         unknown_typing: true,
+        unknown_arrives: false,
+    })
+    .await;
+}
+
+/// #2894: a receipt can precede its room. Going on without the room must not
+/// lose the receipt: it is there once the room arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn receipt_that_precedes_its_room_is_kept_until_the_room_arrives() {
+    assert_answers_commit_without_offline(RoomListAnswers {
+        total: 3,
+        unknown_receipt: true,
+        unknown_typing: true,
+        unknown_arrives: true,
     })
     .await;
 }
