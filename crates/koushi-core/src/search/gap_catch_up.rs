@@ -225,7 +225,7 @@ impl GapRoom {
                 for n in events {
                     joined = joined.add_timeline_event(
                         f.text_msg(format!("{name}{n:05}"))
-                            .event_id(&event_id(name, n)),
+                            .event_id(event_id(name, n)),
                     );
                 }
                 builder.add_joined_room(joined);
@@ -463,8 +463,8 @@ async fn retries_at_an_unfilled_gap_do_not_walk_the_stored_history_again() {
         .mock_room_messages()
         .match_from("gap")
         .ok(RoomMessagesResponseTemplate::default().events(vec![
-            f.text_msg("missing00001").event_id(&event_id("missing", 1)),
-            f.text_msg("missing00000").event_id(&event_id("missing", 0)),
+            f.text_msg("missing00001").event_id(event_id("missing", 1)),
+            f.text_msg("missing00000").event_id(event_id("missing", 0)),
             f.text_msg("older newest")
                 .event_id(matrix_sdk::ruma::event_id!("$hist-newest:example.invalid")),
         ]))
@@ -504,7 +504,7 @@ async fn an_emptied_stored_chunk_above_the_gap_is_not_a_failed_repair() {
             for n in (128..256).chain([300]) {
                 joined = joined.add_timeline_event(
                     f.text_msg(format!("newer{n:05}"))
-                        .event_id(&event_id("newer", n)),
+                        .event_id(event_id("newer", n)),
                 );
             }
             builder.add_joined_room(joined);
@@ -514,7 +514,7 @@ async fn an_emptied_stored_chunk_above_the_gap_is_not_a_failed_repair() {
         .mock_room_messages()
         .match_from("gap")
         .ok(RoomMessagesResponseTemplate::default().events(vec![
-            f.text_msg("missing00000").event_id(&event_id("missing", 0)),
+            f.text_msg("missing00000").event_id(event_id("missing", 0)),
             f.text_msg("older newest")
                 .event_id(matrix_sdk::ruma::event_id!("$hist-newest:example.invalid")),
         ]))
@@ -800,7 +800,7 @@ async fn rooms_are_counted_apart_across_retries_and_reported_without_content() {
         .ok(RoomMessagesResponseTemplate::default()
             .events(vec![
                 f.encrypted("ciphertext", "senderkey", "DEVICE", "session")
-                    .event_id(&event_id("secretmissing", 0)),
+                    .event_id(event_id("secretmissing", 0)),
             ])
             .end_token("secretstuck"))
         .mount()
