@@ -6,7 +6,7 @@ not contradict it; once their work lands they are deleted and git history keeps
 them. Amend this document first when a design change is needed, then update or
 supersede the affected specs.
 
-Last amended: 2026-11-01.
+Last amended: 2027-01-02.
 
 The evidence-based classification of remaining frontend-owned resources and
 semantic migration candidates is maintained in
@@ -76,6 +76,11 @@ koushi-state                        pure reducer + snapshot DTOs
 koushi-search / koushi-media / koushi-key   pure algorithm/key leaves
         |
 matrix-rust-sdk (vendored)                  sync, timeline, send queue, crypto
+
+The native client (spikes/gpui-client, a separate Cargo workspace) replaces the
+top two layers with its own pair over the same koushi-protocol / koushi-core:
+koushi-gpui-client (app)                    GPUI rendering and interaction
+koushi-gpui-bridge (bridge)                 async runtime + typed transport
 
 koushi-qa (non-default) consumes koushi-protocol + Core test hooks for the
 headless and real-homeserver QA binaries; it is not in the production stack.
@@ -290,6 +295,17 @@ Crate responsibilities:
   Element Desktop's own room-key export into a private staging file, for every
   desktop adapter. Core owns the import and what it means; see
   [element-key-import](element-key-import.md).
+- `koushi-diagnostics` — process-wide, bounded diagnostic records and counters
+  that the SDK adapter, store, Core and hosts write to. It depends on no other
+  Koushi crate and makes no product decision.
+- `koushi-notify` — device-local notification delivery sinks. Core decides
+  whether, when and with what text to notify; a sink sends that one request and
+  reports a typed outcome.
+- `koushi-updates` — desktop update policy and lifecycle, shared by both desktop
+  clients; see [Desktop Application Updates](#desktop-application-updates).
+- `koushi-mcp` / `koushi-mcp-host` — the stdio launcher with its wire types, and
+  the in-process socket host over `AccountRuntimeManager`; see
+  [External MCP Bridge](#external-mcp-bridge-local-ipc).
 - `koushi-core-testkit` — non-default, publish-disabled test package for shared
   Core integration fixtures and targets. It may enable Core `test-hooks`; it is
   not a production dependency, QA runtime, or reason to expose private actors.
@@ -306,6 +322,13 @@ Crate responsibilities:
   observers, frames, and timers only for mounted presentation lifetime, with
   cleanup in the same effect/controller; product retry and session lifecycle
   remain Rust-owned.
+- `spikes/gpui-client/bridge` (`koushi-gpui-bridge`) — headless half of the
+  native client. It owns the Tokio runtime, submits typed commands and turns
+  Core events into `BridgeMsg` values for a single-threaded UI.
+- `spikes/gpui-client/app` (`koushi-gpui-client`) — GPUI windows, rendering and
+  platform integration. Its workspace has its own lock file, so GPUI never
+  enters the root one; see
+  [The native client replaces the Tauri client](#the-native-client-replaces-the-tauri-client-2566).
 
 Rust integration suite layout, test ownership, shared-process constraints and
 canonical correctness-gate invocation are defined in [test suites](test-suites.md).
@@ -338,6 +361,109 @@ never creates a lazy subscription. Event forwarders and event-based operation
 waiters retain eager `attach()` subscriptions, established before submission so
 that early terminal events cannot be missed. An idle command or snapshot owner
 must not retain historical broadcast payloads.
+
+### Code map: state, sync, timeline and search paths
+
+This map names the code that carries each path. The linked sections hold the
+contracts. Paths are relative to `crates/` unless they start with `spikes/` or
+`apps/`.
+
+| Path | Code, in order | Contract |
+| --- | --- | --- |
+| State | `AppActor` (`koushi-core/src/runtime.rs`) applies an `AppAction` with `reduce` (`koushi-state/src/reducer/mod.rs`), publishes the change and executes the returned `AppEffect` values | [Runtime Model](#runtime-model), [state machines](state-machine.md) |
+| Sync | `SyncActor` (`koushi-core/src/sync.rs`) owns the one `SyncService`; `RoomActor` (`koushi-core/src/room/actor.rs`) projects that service's live `RoomListService` | [Runtime Model](#runtime-model), [Session And Sync](state-machine.md#session-and-sync) |
+| Event cache | `enable_event_cache` (`koushi-sdk/src/client_session.rs`) checks availability at session admission; timelines, gap repair and the crawler read through the SDK cache | [SDK Event Cache Lifecycle](#sdk-event-cache-lifecycle), [Room Timeline Gap Repair](#room-timeline-gap-repair) |
+| Timeline | `TimelineManagerActor` (`koushi-core/src/timeline/manager.rs`) owns one `TimelineActor` per `TimelineKey`; `timeline/relay.rs` turns SDK diffs into `TimelineEvent`, using `timeline/item_projection.rs` for each row | [Timeline Viewport And Scrollback](#timeline-viewport-and-scrollback), [Timeline And Thread](state-machine.md#timeline-and-thread) |
+| Search query | `SearchActor` (`koushi-core/src/search.rs`) pages the encrypted index with `MatrixLiteralSearchPager` (`koushi-sdk/src/search.rs`), resolves current content from the event cache and confirms it with `verify_candidate` (`koushi-search/src/verify.rs`) | [Search](state-machine.md#search), [Security Model](#security-model) |
+| Search indexing | SDK sync feeds the index for new events; `koushi-core/src/search_crawler.rs` backfills older ones from persisted event chunks and back-paginates only to repair a gap | [Checkpoints, Late Decryption, and Search](#checkpoints-late-decryption-and-search), [Search History Crawler](state-machine.md#search-history-crawler) |
+
+### State and event projection
+
+Three pure rules stand between Core's state and every consumer. They are
+synchronous, perform no I/O, and use no SDK, Tokio, GPUI or Tauri type.
+
+- **State delta.** `build_state_delta` (`koushi-core/src/state_delta.rs`)
+  compares the last published `AppState` with the current one and returns a
+  `StateDelta` holding only the changed slices, or `None`. It also recomputes
+  derived slices such as the sidebar. `audit_app_state_delta_slices`
+  destructures `AppState` without `..`, so a new field does not compile until
+  someone decides how it is published. `AppActor::publish_state_change` owns
+  everything around the call: the generation number, the versioned snapshot in
+  the watch channel, and the `CoreEvent::StateDelta` broadcast. A change that
+  the delta contract excludes refreshes the snapshot without a new generation.
+- **Event projection.** `CoreConnection::project_event_for_consumer`
+  (`koushi-core/src/runtime/connection.rs`) passes each timeline and room event
+  through `koushi-core/src/event_projection.rs` when its consumer receives it.
+  This resolves display labels and re-derives row visibility from the latest
+  snapshot. `TimelineSenderHints` keeps the sender-name hints that one
+  connection has seen, so its lifetime is that of the connection.
+- **Row visibility.** `timeline_item_is_hidden`
+  (`koushi-core/src/timeline/item_projection.rs`) is the only visibility rule
+  (#1110). The timeline actor and event projection both call it. Event
+  projection therefore imports the timeline module, while the timeline module
+  imports message actions and sources from event projection.
+
+The hosts consume the result differently. The Tauri adapter
+(`apps/desktop/src-tauri/src/core_event_forwarder.rs`) serializes each delta for
+React. The native bridge (`pump` in `spikes/gpui-client/bridge/src/lib.rs`) uses
+a delta only as a wake-up and sends the latest snapshot at a bounded rate. It
+forwards timeline events unchanged; `TimelineModel` in
+`spikes/gpui-client/bridge/src/timeline.rs` applies them to its rows and returns
+the `ListOp` values that the GPUI list has to mirror.
+
+### Proposed projection packages (#2899)
+
+Status: proposed. Neither package exists yet, and the paths above stay correct
+until the move that changes them, which updates this document in the same PR.
+[#2899](https://github.com/shinaoka/koushi-matrix/issues/2899) holds the
+measurements and acceptance criteria.
+
+These projections are pure, but their tests link into the test binaries of Core,
+the bridge and the app. The proposal gives them two small packages that build and
+test without Matrix SDK, Tokio, GPUI or Tauri. Behavior, DTOs, public paths and
+stored data do not change.
+
+| Package | Workspace | Koushi dependencies | Receives | Stays where it is |
+| --- | --- | --- | --- | --- |
+| `koushi-core-projection` | root | `koushi-state`, `koushi-protocol` | `state_delta`; then `event_projection` together with `timeline_item_is_hidden` and the content checks it calls | Core: generations, publication, connection lifetimes, SDK conversion, actors |
+| `koushi-gpui-timeline` | `spikes/gpui-client` | `koushi-state`, `koushi-protocol` | `TimelineModel` and `ListOp`; then message-body formatting (`app/src/row/body.rs` and its submodules) and link parsing (`parse` in `app/src/row/links.rs`) | App: rendering, navigation, command dispatch, formula drawing. Bridge: runtime and transport |
+
+```text
+koushi-gpui-client --> koushi-gpui-timeline --> koushi-protocol, koushi-state
+        |
+        +--> koushi-gpui-bridge --> koushi-core --> koushi-core-projection
+                                                          |
+                                                          +--> koushi-protocol, koushi-state
+```
+
+Rules for the moves:
+
+- Each rule keeps one production implementation. Core re-exports what moves, so
+  `koushi_core::state_delta` and `koushi_core::build_state_delta` stay valid.
+- Event projection and the visibility rule move in one step. Event projection
+  calls the rule, so moving it alone would make the new package depend on Core;
+  moving both removes the mutual dependency described above.
+- The new packages never depend on `koushi-core`. `app/src/row/body/autolink.rs`
+  calls Core's `extract_formatted_link_ranges` through the bridge today. After
+  the move the app calls it and passes the ranges in. They are UTF-16 offsets
+  into one exact string, so the app must compute them from the HTML that
+  `typeset` (`app/src/row/text.rs`) has after mention pills and formulas are
+  applied.
+- Tests move with the code they check. The three tests in
+  `koushi-core/src/event_projection/sender_label_patch_tests.rs` need a
+  `CoreConnection` and stay in Core. The app keeps the tests that need Core's
+  link extraction or formula rendering.
+- The dependency checks (`scripts/check-domain-crate-platform-deps.mjs`,
+  `scripts/check-leaf-crate-boundaries.mjs`) gain the new packages, and
+  `checkCoreIntegrationNoLegacyModeVocabulary` in
+  `scripts/check-rust-test-structure.mjs` follows `state_delta.rs` to its new
+  path.
+
+Order: state delta first, then event projection with the visibility rule, then
+the native timeline model, then formatting and link parsing. Each is its own PR.
+The moves after the state delta wait for the maintainer's review of the focused
+test time before and after that first move. Wider actor, search, State or
+Protocol restructuring is out of scope.
 
 ### Core request outcomes (Phase A, issue #755)
 
