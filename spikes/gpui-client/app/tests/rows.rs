@@ -1188,28 +1188,24 @@ impl Render for SizedFrame {
     }
 }
 
-fn density_state(compact: bool, receipts: &[(&str, u64)]) -> AppState {
+fn density_state_named_readers(density: &str, receipts: &[(&str, &str, u64)]) -> AppState {
     let mut state = AppState::default();
     state.settings.values.appearance.density =
-        serde_json::from_value(serde_json::json!(if compact {
-            "compact"
-        } else {
-            "default"
-        }))
-        .unwrap();
+        serde_json::from_value(serde_json::json!(density)).unwrap();
     if !receipts.is_empty() {
         let room = state
             .live_signals
             .rooms
             .entry("!room:example.invalid".into())
             .or_default();
-        for &(id, overflow) in receipts {
+        for &(id, name, overflow) in receipts {
+            let user_id = format!("@{}:example.invalid", name.to_lowercase().replace(' ', "-"));
             room.receipts_by_event.insert(
                 id.to_owned(),
                 serde_json::from_value(serde_json::json!({
                     "readers": [{
-                        "user_id": "@reader:example.invalid",
-                        "display_name": "Reader",
+                        "user_id": user_id,
+                        "display_name": name,
                         "avatar": null,
                         "timestamp_ms": null,
                     }],
@@ -1221,6 +1217,18 @@ fn density_state(compact: bool, receipts: &[(&str, u64)]) -> AppState {
         }
     }
     state
+}
+
+fn density_state_named(density: &str, receipts: &[(&str, u64)]) -> AppState {
+    let named: Vec<(&str, &str, u64)> = receipts
+        .iter()
+        .map(|&(id, overflow)| (id, "Reader", overflow))
+        .collect();
+    density_state_named_readers(density, &named)
+}
+
+fn density_state(compact: bool, receipts: &[(&str, u64)]) -> AppState {
+    density_state_named(if compact { "compact" } else { "default" }, receipts)
 }
 
 fn density_state_with_pins(compact: bool, receipts: &[(&str, u64)], pinned: &[&str]) -> AppState {
@@ -1387,6 +1395,51 @@ fn draw_twice(vcx: &mut VisualTestContext) {
         window.draw(cx).clear(cx);
         window.draw(cx).clear(cx);
     });
+}
+
+fn clear_commands(store: &Entity<Store>, vcx: &mut VisualTestContext) {
+    vcx.update(|_, cx| {
+        store.update(cx, |store, _| store.clear_dispatched_commands());
+    });
+}
+
+fn sent_reaction(
+    store: &Entity<Store>,
+    vcx: &mut VisualTestContext,
+    event: &str,
+    emoji: &str,
+) -> bool {
+    let commands = vcx.read(|cx| store.read(cx).dispatched_commands().to_vec());
+    commands.iter().any(|command| {
+        matches!(
+            command,
+            koushi_gpui_client::store::DispatchedCommand::Reaction {
+                event_id,
+                key,
+                removing: false,
+            } if event_id == event && key == emoji
+        )
+    })
+}
+
+fn element_bounds(vcx: &mut VisualTestContext, id: String) -> Bounds<Pixels> {
+    vcx.update(|window, _| window.find(id).bounds())
+}
+
+fn press_enter(vcx: &mut VisualTestContext) {
+    let keystroke = Keystroke::parse("enter").unwrap();
+    vcx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    vcx.simulate_event(KeyUpEvent { keystroke });
+    draw_twice(vcx);
+}
+
+fn close_dialog(vcx: &mut VisualTestContext) {
+    vcx.update(koushi_gpui_client::ui::close_dialog);
+    draw_twice(vcx);
 }
 
 #[gpui_kit::test]
@@ -1636,161 +1689,245 @@ fn compact_corner_status_stays_stable_across_reaction_and_receipt_changes(cx: &m
 
 #[gpui_kit::test]
 fn compact_corner_controls_hit_their_own_events(cx: &mut TestAppContext) {
-    let one_reaction = serde_json::json!([{
-        "key": "👍", "count": 1, "reacted_by_me": false,
-        "my_reaction_event_id": null, "sender_preview": [],
-    }]);
-
-    // Continuation row: reaction in the left avatar gutter, reader at right.
-    let e2 = event_id(2);
-    let continuation = || {
-        vec![
-            message(
-                1,
-                serde_json::json!({
-                    "sender": "@alice:example.invalid",
-                    "sender_label": "Alice",
-                    "body": "Group head",
-                }),
-            ),
-            message(
-                2,
-                serde_json::json!({
-                    "sender": "@alice:example.invalid",
-                    "sender_label": "Alice",
-                    "body": "Group continuation",
-                    "reactions": one_reaction,
-                }),
-            ),
-        ]
+    let one = |emoji: &str, count: u32, reactor: &str| {
+        serde_json::json!([{
+            "key": emoji,
+            "count": count,
+            "reacted_by_me": false,
+            "my_reaction_event_id": null,
+            "sender_preview": [{
+                "user_id": format!("@reactor-{}:example.invalid", count),
+                "display_label": reactor,
+            }],
+        }])
     };
-    {
-        let (store, _timeline, _tx, _key, _events, vcx) = open_live_timeline_sized(
-            cx,
-            "hit-continuation-reaction",
-            px(800.),
-            px(600.),
-            density_state(true, &[(&e2, 0)]),
-            continuation(),
-        );
-        let pill = bounds(vcx, "reaction-other-👍");
+    let e1 = event_id(1);
+    let e2 = event_id(2);
+    let e3 = event_id(3);
+    let items = vec![
+        message(
+            1,
+            serde_json::json!({
+                "sender": "@alice:example.invalid",
+                "sender_label": "Alice",
+                "body": "Short group head",
+                "reactions": one("👍", 1, "Head Reactor"),
+            }),
+        ),
+        message(
+            2,
+            serde_json::json!({
+                "sender": "@alice:example.invalid",
+                "sender_label": "Alice",
+                "body": "First continuation",
+                "reactions": one("🎉", 2, "Second Reactor"),
+            }),
+        ),
+        message(
+            3,
+            serde_json::json!({
+                "sender": "@alice:example.invalid",
+                "sender_label": "Alice",
+                "body": "Second continuation",
+                "reactions": one("❤️", 3, "Third Reactor"),
+            }),
+        ),
+    ];
+    let state = density_state_named_readers(
+        "compact",
+        &[
+            (&e1, "Reader One", 0),
+            (&e2, "Reader Two", 0),
+            (&e3, "Reader Three", 0),
+        ],
+    );
+    let (store, _timeline, _tx, _key, _events, vcx) =
+        open_live_timeline_sized(cx, "hit-three-rows", px(800.), px(600.), state, items);
+    let rows: Vec<Bounds<Pixels>> = (1..=3).map(|n| element_bounds(vcx, event_id(n))).collect();
+    for row in &rows {
         assert!(
-            pill.left() < px(60.),
-            "continuation reaction sits in the left gutter: {pill:?}"
-        );
-        let receipts = bounds(vcx, "row-receipts");
-        assert!(
-            receipts.right() <= px(781.) && receipts.left() > px(700.),
-            "reader control sits in the lower-right slot: {receipts:?}"
-        );
-        vcx.simulate_click(pill.center(), Default::default());
-        draw_twice(vcx);
-        assert!(
-            vcx.read(|cx| store.read(cx).has_watched_action("react")),
-            "clicking the continuation reaction pill toggles it"
-        );
-        vcx.simulate_click(receipts.center(), Default::default());
-        draw_twice(vcx);
-        assert!(
-            vcx.debug_bounds("reader-people-pinned").is_some(),
-            "clicking the reader slot opens the readers list"
+            row.left() >= px(0.) && row.right() <= px(800.),
+            "row stays inside the pane: {row:?}"
         );
     }
 
-    // Short group head: avatar occupies the lower-left gutter, so controls use
-    // the reserved lower-right slot. Reaction alone fits as a direct pill.
+    // Short group head: avatar occupies the lower left, so the reaction and
+    // reader controls share the reserved right slot.
+    let head_summary_id = format!("{}:reaction-summary", event_id(1));
+    let head_summary = element_bounds(vcx, head_summary_id.clone());
+    assert!(
+        head_summary.left() >= rows[0].right() - px(48.)
+            && head_summary.right() <= rows[0].right() - px(4.),
+        "short head reaction stays in the 48 px right budget: {head_summary:?}"
+    );
+    let head_receipt = element_bounds(vcx, format!("{}:receipts", event_id(1)));
+    assert!(
+        !rects_overlap(head_summary, head_receipt),
+        "short head controls do not overlap: {head_summary:?}, {head_receipt:?}"
+    );
+    clear_commands(&store, vcx);
+    vcx.update(|window, cx| window.click(head_summary_id, cx));
+    draw_twice(vcx);
+    assert!(vcx.debug_bounds("reaction-list-popover").is_some());
+    let head_pill = bounds(vcx, "reaction-other-👍").center();
+    vcx.simulate_click(head_pill, Default::default());
+    draw_twice(vcx);
+    assert!(
+        sent_reaction(&store, vcx, &e1, "👍"),
+        "short head reaction toggles its own event"
+    );
+    assert!(!sent_reaction(&store, vcx, &e2, "🎉"));
+    vcx.update(|window, cx| window.press("escape", cx));
+    draw_twice(vcx);
+    clear_commands(&store, vcx);
+
+    // Continuations: reaction in the left gutter, reader in the right slot.
+    for (ix, (emoji, reactor, reader, receipt_id)) in [
+        ("🎉", "Second Reactor", "Reader Two", e2.clone()),
+        ("❤️", "Third Reactor", "Reader Three", e3.clone()),
+    ]
+    .into_iter()
+    .enumerate()
     {
-        let (store, _timeline, _tx, _key, _events, vcx) = open_live_timeline_sized(
-            cx,
-            "hit-short-head-reaction",
-            px(800.),
-            px(600.),
-            density_state(true, &[]),
-            vec![message(
-                1,
-                serde_json::json!({
-                    "sender": "@alice:example.invalid",
-                    "sender_label": "Alice",
-                    "body": "Short group head",
-                    "reactions": one_reaction,
-                }),
-            )],
-        );
-        let pill = bounds(vcx, "reaction-other-👍");
+        let row = rows[ix + 1];
+        let pill_selector = if emoji == "🎉" {
+            "reaction-other-🎉"
+        } else {
+            "reaction-other-❤️"
+        };
+        let pill = bounds(vcx, pill_selector);
         assert!(
-            pill.left() > px(700.),
-            "short group head falls back to the right slot: {pill:?}"
+            pill.left() >= row.left() + px(3.)
+                && pill.right() <= row.left() + px(60.)
+                && pill.top() >= row.top()
+                && pill.bottom() <= row.bottom(),
+            "{emoji} reaction sits in the left gutter of its row: {pill:?} in {row:?}"
         );
+        let receipt = element_bounds(vcx, format!("{}:receipts", event_id(ix as u32 + 2)));
+        assert!(
+            receipt.right() <= row.right() - px(3.)
+                && receipt.left() >= row.right() - px(48.)
+                && receipt.top() >= row.top()
+                && receipt.bottom() <= row.bottom(),
+            "reader control sits in the right slot of its row: {receipt:?} in {row:?}"
+        );
+        assert!(
+            !rects_overlap(pill, receipt),
+            "{emoji} reaction and reader do not overlap"
+        );
+
+        clear_commands(&store, vcx);
         vcx.simulate_click(pill.center(), Default::default());
         draw_twice(vcx);
+        let event = event_id(ix as u32 + 2);
         assert!(
-            vcx.read(|cx| store.read(cx).has_watched_action("react")),
-            "clicking the short-head reaction pill toggles it"
+            sent_reaction(&store, vcx, &event, emoji),
+            "clicking {emoji} toggles its own event {event}"
         );
-    }
-
-    // Short group head with both a reaction and a reader: separate controls in
-    // the right slot (or one details button if only one target fits).
-    {
-        let (store, _timeline, _tx, _key, _events, vcx) = open_live_timeline_sized(
-            cx,
-            "hit-short-head-both",
-            px(800.),
-            px(600.),
-            density_state(true, &[(&event_id(1), 0)]),
-            vec![message(
-                1,
-                serde_json::json!({
-                    "sender": "@alice:example.invalid",
-                    "sender_label": "Alice",
-                    "body": "Short group head",
-                    "reactions": one_reaction,
-                }),
-            )],
-        );
-        let receipts = bounds(vcx, "row-receipts");
-        let reaction = vcx
-            .debug_bounds("reaction-summary")
-            .or_else(|| vcx.debug_bounds("reaction-other-👍"))
-            .or_else(|| vcx.debug_bounds("corner-details"))
-            .expect("a reaction control is drawn in the right slot");
-        assert!(
-            !rects_overlap(receipts, reaction),
-            "reaction ({reaction:?}) and reader ({receipts:?}) controls must not overlap"
-        );
-        if let Some(details) = vcx.debug_bounds("corner-details") {
-            vcx.simulate_click(details.center(), Default::default());
-            draw_twice(vcx);
-            assert!(vcx.debug_bounds("corner-details-popover").is_some());
-        } else if let Some(summary) = vcx.debug_bounds("reaction-summary") {
-            vcx.simulate_click(summary.center(), Default::default());
-            draw_twice(vcx);
-            assert!(vcx.debug_bounds("reaction-list-popover").is_some());
+        for (other_ix, other_emoji) in ["🎉", "❤️"].into_iter().enumerate() {
+            let other_event = event_id(other_ix as u32 + 2);
+            if other_event != event {
+                assert!(
+                    !sent_reaction(&store, vcx, &other_event, other_emoji),
+                    "clicking {emoji} must not toggle {other_emoji}"
+                );
+            }
         }
-        let pill = bounds(vcx, "reaction-other-👍");
-        vcx.simulate_click(pill.center(), Default::default());
+
+        // Right-click opens the reactor list for this row's reaction.
+        let at = pill.center();
+        vcx.simulate_mouse_down(at, MouseButton::Right, Default::default());
+        vcx.simulate_mouse_up(at, MouseButton::Right, Default::default());
         draw_twice(vcx);
+        assert!(vcx.debug_bounds("reaction-people-pinned").is_some());
+        let names: Vec<String> = vcx.update(|window, _| {
+            texts(window)
+                .into_iter()
+                .filter(|line| line.visible())
+                .map(|line| line.text().to_owned())
+                .collect()
+        });
         assert!(
-            vcx.read(|cx| store.read(cx).has_watched_action("react")),
-            "the reaction inside the right-slot control toggles it"
+            names.iter().any(|line| line.contains(reactor)),
+            "right-click on {emoji} shows {reactor}, got {names:?}"
         );
+        for other in ["Head Reactor", "Second Reactor", "Third Reactor"] {
+            if other != reactor {
+                assert!(
+                    !names.iter().any(|line| line.contains(other)),
+                    "right-click on {emoji} must not show {other}"
+                );
+            }
+        }
+        close_dialog(vcx);
+
+        // Clicking the reader slot opens the list for this row's own reader.
+        let receipt_center = receipt.center();
+        vcx.simulate_click(receipt_center, Default::default());
+        draw_twice(vcx);
+        assert!(vcx.debug_bounds("reader-people-pinned").is_some());
+        let names: Vec<String> = vcx.update(|window, _| {
+            texts(window)
+                .into_iter()
+                .filter(|line| line.visible())
+                .map(|line| line.text().to_owned())
+                .collect()
+        });
+        assert!(
+            names.iter().any(|line| line.contains(reader)),
+            "reader slot for {receipt_id} shows {reader}, got {names:?}"
+        );
+        for other in ["Reader One", "Reader Two", "Reader Three"] {
+            if other != reader {
+                assert!(
+                    !names.iter().any(|line| line.contains(other)),
+                    "reader slot for {receipt_id} must not show {other}"
+                );
+            }
+        }
+        close_dialog(vcx);
     }
 
-    // Right-click on a direct pill still opens the pinned reactor list.
+    // Tall group head: the avatar ends above the body bottom, so the reaction
+    // uses the left gutter below it. A two-digit count stays directly
+    // actionable and reuses part of the outer left inset.
     {
         let (_store, _timeline, _tx, _key, _events, vcx) = open_live_timeline_sized(
             cx,
-            "hit-continuation-right-click",
+            "hit-tall-head-two-digit",
             px(800.),
             px(600.),
             density_state(true, &[]),
-            continuation(),
+            vec![message(
+                1,
+                serde_json::json!({
+                    "sender": "@alice:example.invalid",
+                    "sender_label": "Alice",
+                    "body": "A tall group head message whose text wraps over several lines so the avatar ends well above the bottom of the message body. ".repeat(3),
+                    "reactions": one("👍", 10, "Ten Reactors"),
+                }),
+            )],
         );
-        let pill = bounds(vcx, "reaction-other-👍").center();
-        vcx.simulate_mouse_down(pill, MouseButton::Right, Default::default());
-        vcx.simulate_mouse_up(pill, MouseButton::Right, Default::default());
-        draw_twice(vcx);
-        assert!(vcx.debug_bounds("reaction-people-pinned").is_some());
+        assert!(
+            vcx.debug_bounds("reaction-summary").is_none(),
+            "a two-digit single reaction stays directly actionable"
+        );
+        let pill = bounds(vcx, "reaction-other-👍");
+        let avatar = bounds(vcx, "row-avatar");
+        let body = bounds(vcx, "row-body");
+        let row = bounds(vcx, "row");
+        assert!(
+            pill.left() >= row.left() + px(3.) && pill.right() <= body.left() - px(3.),
+            "two-digit pill fits the left budget with a gap to the body: {pill:?}, body {body:?}"
+        );
+        assert!(
+            !rects_overlap(pill, avatar),
+            "gutter reaction must not cover the avatar: {pill:?}, avatar {avatar:?}"
+        );
+        assert!(
+            pill.top() >= avatar.bottom(),
+            "gutter reaction sits below the avatar"
+        );
     }
 }
 
@@ -1848,7 +1985,7 @@ fn compact_reaction_overflow_custom_emoji_large_counts_and_keyboard(cx: &mut Tes
     );
 
     // A single visible pill that fits stays directly actionable, and responds
-    // to keyboard activation as a focused button.
+    // to keyboard activation as a focused button without any mouse movement.
     let (store2, _timeline2, _tx2, _key2, _events2, vcx2) = open_live_timeline_sized(
         cx,
         "compact-single-pill-keyboard",
@@ -1868,34 +2005,141 @@ fn compact_reaction_overflow_custom_emoji_large_counts_and_keyboard(cx: &mut Tes
             }),
         )],
     );
-    let pill = bounds(vcx2, "reaction-other-👍").center();
+    assert!(vcx2.debug_bounds("reaction-other-👍").is_some());
     assert!(vcx2.debug_bounds("reaction-summary").is_none());
-    vcx2.simulate_mouse_move(pill, None, Default::default());
-    draw_twice(vcx2);
-    for _ in 0..8 {
+    clear_commands(&store2, vcx2);
+    let mut activated = false;
+    for _ in 0..12 {
         vcx2.update(|window, cx| window.focus_next(cx));
         draw_twice(vcx2);
-        let keystroke = Keystroke::parse("enter").unwrap();
-        vcx2.simulate_event(KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        vcx2.simulate_event(KeyUpEvent { keystroke });
-        draw_twice(vcx2);
-        if vcx2.read(|cx| store2.read(cx).has_watched_action("react")) {
+        press_enter(vcx2);
+        if sent_reaction(&store2, vcx2, &event_id(1), "👍") {
+            activated = true;
             break;
         }
     }
     assert!(
-        vcx2.read(|cx| store2.read(cx).has_watched_action("react")),
+        activated,
         "keyboard activation of the reaction button toggles it"
+    );
+
+    // The compact reaction summary opens its full list from the keyboard.
+    let (_store3, _timeline3, _tx3, _key3, _events3, vcx3) = open_live_timeline_sized(
+        cx,
+        "compact-summary-keyboard",
+        px(800.),
+        px(600.),
+        density_state(true, &[]),
+        vec![message(
+            1,
+            serde_json::json!({
+                "sender": "@alice:example.invalid",
+                "sender_label": "Alice",
+                "body": "Summary keyboard",
+                "reactions": reaction_list(&["👍", "🎉"]),
+            }),
+        )],
+    );
+    assert!(vcx3.debug_bounds("reaction-summary").is_some());
+    let mut summary_opened = false;
+    for _ in 0..12 {
+        vcx3.update(|window, cx| window.focus_next(cx));
+        draw_twice(vcx3);
+        press_enter(vcx3);
+        if vcx3.debug_bounds("reaction-list-popover").is_some() {
+            summary_opened = true;
+            break;
+        }
+    }
+    assert!(
+        summary_opened,
+        "keyboard activation opens the reaction summary list"
+    );
+
+    // The reader control opens the reader list from the keyboard.
+    let (_store4, _timeline4, _tx4, _key4, _events4, vcx4) = open_live_timeline_sized(
+        cx,
+        "compact-receipts-keyboard",
+        px(800.),
+        px(600.),
+        density_state_named_readers("compact", &[(&event_id(1), "Keyboard Reader", 0)]),
+        vec![message(
+            1,
+            serde_json::json!({
+                "sender": "@alice:example.invalid",
+                "sender_label": "Alice",
+                "body": "Receipt keyboard",
+            }),
+        )],
+    );
+    assert!(vcx4.debug_bounds("row-receipts").is_some());
+    let mut readers_opened = false;
+    for _ in 0..12 {
+        vcx4.update(|window, cx| window.focus_next(cx));
+        draw_twice(vcx4);
+        press_enter(vcx4);
+        if vcx4.debug_bounds("reader-people-pinned").is_some() {
+            readers_opened = true;
+            break;
+        }
+    }
+    assert!(readers_opened, "keyboard activation opens the reader list");
+    assert!(
+        vcx4.update(|window, _| {
+            texts(window)
+                .iter()
+                .any(|line| line.visible() && line.text().contains("Keyboard Reader"))
+        }),
+        "the keyboard-opened reader list names the reader"
+    );
+
+    // The single details button (when only one target fits) opens from the
+    // keyboard too.
+    let (_store5, _timeline5, _tx5, _key5, _events5, vcx5) = open_live_timeline_sized(
+        cx,
+        "compact-details-keyboard",
+        px(390.),
+        px(600.),
+        density_state(true, &[(&event_id(1), 3)]),
+        vec![message(
+            1,
+            serde_json::json!({
+                "sender": "@alice:example.invalid",
+                "sender_label": "Alice",
+                "body": "Details keyboard",
+                "reactions": [
+                    {
+                        "key": "👍", "count": 1234, "reacted_by_me": false,
+                        "my_reaction_event_id": null, "sender_preview": [],
+                    },
+                    {
+                        "key": "🎉", "count": 2, "reacted_by_me": false,
+                        "my_reaction_event_id": null, "sender_preview": [],
+                    },
+                ],
+            }),
+        )],
+    );
+    assert!(vcx5.debug_bounds("corner-details").is_some());
+    let mut details_opened = false;
+    for _ in 0..12 {
+        vcx5.update(|window, cx| window.focus_next(cx));
+        draw_twice(vcx5);
+        press_enter(vcx5);
+        if vcx5.debug_bounds("corner-details-popover").is_some() {
+            details_opened = true;
+            break;
+        }
+    }
+    assert!(
+        details_opened,
+        "keyboard activation opens the corner details popover"
     );
 }
 
 #[gpui_kit::test]
 fn compact_narrow_pane_uses_right_slot_and_details_when_needed(cx: &mut TestAppContext) {
-    let e1 = event_id(1);
+    let e2 = event_id(2);
     let continuation = || {
         vec![
             message(
@@ -1920,26 +2164,60 @@ fn compact_narrow_pane_uses_right_slot_and_details_when_needed(cx: &mut TestAppC
             ),
         ]
     };
-    let (_store, _timeline, _tx, _key, _events, vcx) = open_live_timeline_sized(
+    let (store, _timeline, _tx, _key, _events, vcx) = open_live_timeline_sized(
         cx,
         "compact-narrow-both",
         px(390.),
         px(600.),
-        density_state(true, &[(&e1, 0)]),
+        density_state_named_readers("compact", &[(&e2, "Narrow Reader", 0)]),
         continuation(),
     );
-    let receipts = bounds(vcx, "row-receipts");
+    let row = element_bounds(vcx, event_id(2));
+    let receipts = element_bounds(vcx, format!("{}:receipts", event_id(2)));
     let reaction = vcx
         .debug_bounds("reaction-summary")
         .or_else(|| vcx.debug_bounds("reaction-other-👍"))
         .or_else(|| vcx.debug_bounds("corner-details"))
         .expect("reaction control in the narrow right slot");
-    assert!(receipts.right() <= px(371.) && receipts.left() >= px(326.));
-    assert!(reaction.right() <= px(371.) && reaction.left() >= px(326.));
+    for (name, control) in [("reader", receipts), ("reaction", reaction)] {
+        assert!(
+            control.left() >= row.left() && control.right() <= row.right(),
+            "{name} control ({control:?}) lies in its continuation row ({row:?})"
+        );
+        assert!(
+            control.top() >= row.top() && control.bottom() <= row.bottom(),
+            "{name} control ({control:?}) lies vertically in its continuation row ({row:?})"
+        );
+        assert!(
+            control.right() <= row.right() - px(3.) && control.left() >= row.right() - px(48.),
+            "{name} control ({control:?}) uses the 48 px right budget from the row edge"
+        );
+    }
     assert!(!rects_overlap(receipts, reaction));
     vcx.simulate_click(receipts.center(), Default::default());
     draw_twice(vcx);
     assert!(vcx.debug_bounds("reader-people-pinned").is_some());
+    assert!(
+        vcx.update(|window, _| {
+            texts(window)
+                .iter()
+                .any(|line| line.visible() && line.text().contains("Narrow Reader"))
+        }),
+        "the narrow continuation reader list names its own reader"
+    );
+    close_dialog(vcx);
+    clear_commands(&store, vcx);
+    vcx.simulate_click(reaction.center(), Default::default());
+    draw_twice(vcx);
+    if vcx.debug_bounds("reaction-list-popover").is_some() {
+        let pill = bounds(vcx, "reaction-other-👍").center();
+        vcx.simulate_click(pill, Default::default());
+        draw_twice(vcx);
+    }
+    assert!(
+        sent_reaction(&store, vcx, &e2, "👍"),
+        "the narrow continuation reaction toggles its own event"
+    );
 
     // With a large count and reader overflow the two compact controls no
     // longer fit side by side; one details button exposes both lists.
@@ -1970,7 +2248,7 @@ fn compact_narrow_pane_uses_right_slot_and_details_when_needed(cx: &mut TestAppC
     );
     let details = bounds(vcx2, "corner-details");
     assert!(
-        details.right() <= px(371.) && details.left() >= px(326.),
+        details.right() <= px(390. - 3.) && details.left() >= px(390. - 48.),
         "single details button fits the reserved right slot: {details:?}"
     );
     click(vcx2, "corner-details");
@@ -1988,10 +2266,68 @@ fn compact_narrow_pane_uses_right_slot_and_details_when_needed(cx: &mut TestAppC
         }),
         "details popover exposes the reader list too"
     );
+    clear_commands(&store2, vcx2);
     let pill = bounds(vcx2, "reaction-other-👍");
     vcx2.simulate_click(pill.center(), Default::default());
     draw_twice(vcx2);
-    assert!(vcx2.read(|cx| store2.read(cx).has_watched_action("react")));
+    assert!(sent_reaction(&store2, vcx2, &event_id(1), "👍"));
+
+    // An arbitrarily wide reaction key cannot overflow the narrow slot; it
+    // falls back to the fixed-width details button.
+    let (_store3, _timeline3, _tx3, _key3, _events3, vcx3) = open_live_timeline_sized(
+        cx,
+        "compact-narrow-wide-key",
+        px(390.),
+        px(600.),
+        density_state(true, &[(&event_id(1), 3)]),
+        vec![message(
+            1,
+            serde_json::json!({
+                "sender": "@alice:example.invalid",
+                "sender_label": "Alice",
+                "body": "Wide key",
+                "reactions": [{
+                    "key": "🫶🏽🫶🏽🫶🏽🫶🏽🫶🏽", "count": 99, "reacted_by_me": false,
+                    "my_reaction_event_id": null, "sender_preview": [],
+                }],
+            }),
+        )],
+    );
+    let details = bounds(vcx3, "corner-details");
+    assert!(
+        details.left() >= px(390. - 48.) && details.right() <= px(390. - 3.),
+        "wide key falls back to the fixed-width details button in the slot: {details:?}"
+    );
+
+    // A huge reader count is capped so the reader control stays in the slot.
+    let (_store4, _timeline4, _tx4, _key4, _events4, vcx4) = open_live_timeline_sized(
+        cx,
+        "compact-wide-huge-readers",
+        px(800.),
+        px(600.),
+        density_state(true, &[(&event_id(1), 5000)]),
+        vec![message(
+            1,
+            serde_json::json!({
+                "sender": "@alice:example.invalid",
+                "sender_label": "Alice",
+                "body": "Huge reader count",
+            }),
+        )],
+    );
+    let receipts = bounds(vcx4, "row-receipts");
+    assert!(
+        receipts.left() >= px(800. - 48.) && receipts.right() <= px(800. - 3.),
+        "huge reader control stays inside the 48 px right budget: {receipts:?}"
+    );
+    assert!(
+        vcx4.update(|window, _| {
+            texts(window)
+                .iter()
+                .any(|line| line.visible() && line.text() == "99+")
+        }),
+        "huge reader overflow count is capped"
+    );
 }
 
 #[gpui_kit::test]
@@ -2206,9 +2542,25 @@ fn compact_corner_status_keeps_content_kinds_readable_and_stable(cx: &mut TestAp
                 }
             }
             assert!(
-                body_before.right() <= row.right() - px(68.) + px(1.),
-                "{tag}: body keeps the 48px right slot reserve plus outer inset"
+                body_before.right() <= row.right() - px(48.) + px(1.),
+                "{tag}: body keeps the 48px total right budget from the row edge"
             );
+            if name == "thread" {
+                let summary = bounds(vcx, "thread-summary");
+                let receipts = bounds(vcx, "row-receipts");
+                let reaction = vcx
+                    .debug_bounds("reaction-summary")
+                    .or_else(|| vcx.debug_bounds("reaction-other-👍"))
+                    .expect("thread root reaction control");
+                assert!(
+                    receipts.bottom() <= summary.top(),
+                    "{tag}: readers ({receipts:?}) sit above the thread summary ({summary:?})"
+                );
+                assert!(
+                    reaction.bottom() <= summary.top(),
+                    "{tag}: reaction ({reaction:?}) sits above the thread summary ({summary:?})"
+                );
+            }
             if name == "poll" {
                 assert!(vcx.debug_bounds("poll-end").is_none());
                 // Poll option remains clickable through the row body.
@@ -2380,29 +2732,51 @@ fn compact_corners_work_on_partial_rows_and_under_latest_and_unsent_overlays(
 
     // A row cut off by the bottom edge still exposes its upper-right hover
     // controls without intercepting the adjacent row's lower corners.
-    let bottom = (2..=14).find_map(|ix| {
-        let b = vcx.read(|cx| timeline.read(cx).list().bounds_for_item(ix))?;
-        (b.top() < px(600.) && b.bottom() > px(600.)).then_some((ix, b))
-    });
-    if let Some((ix, b)) = bottom {
-        let at = point(b.left() + px(240.), b.top() + px(6.));
-        vcx.simulate_mouse_move(at, None, Default::default());
-        draw_twice(vcx);
-        if let Some(toolbar) = vcx.debug_bounds("row-toolbar") {
-            assert!(
-                toolbar.top() >= px(0.)
-                    && toolbar.top() < px(600.)
-                    && toolbar.left() >= px(0.)
-                    && toolbar.right() <= px(560.),
-                "bottom partial row's hover toolbar stays usable: {toolbar:?} in {b:?}"
-            );
-        }
-        // The reaction control selector for this partially visible row exists
-        // and stays inside the viewport horizontally.
-        if let Some(control) = vcx.debug_bounds(SELECTORS[ix - 2]) {
-            assert!(control.left() >= px(0.) && control.right() <= px(560.));
-        }
-    }
+    let (ix, b) = (3..=14)
+        .find_map(|ix| {
+            let b = vcx
+                .read(|cx| timeline.read(cx).list().bounds_for_item(ix))
+                .expect("row is laid out");
+            (b.top() < px(600.) && b.bottom() > px(600.)).then_some((ix, b))
+        })
+        .expect("a row is partially visible at the bottom edge");
+    let at = point(b.left() + px(240.), b.top() + px(6.));
+    vcx.simulate_mouse_move(at, None, Default::default());
+    draw_twice(vcx);
+    let toolbar = vcx
+        .debug_bounds("row-toolbar")
+        .expect("bottom partial row shows its hover toolbar");
+    assert!(
+        toolbar.top() >= px(0.)
+            && toolbar.top() < px(600.)
+            && toolbar.left() >= px(0.)
+            && toolbar.right() <= px(560.),
+        "bottom partial row's hover toolbar stays usable: {toolbar:?} in {b:?}"
+    );
+    // The reaction control selector for this partially visible row exists and
+    // stays inside the viewport horizontally.
+    let control = bounds(vcx, SELECTORS[ix - 2]);
+    assert!(
+        control.left() >= px(0.) && control.right() <= px(560.),
+        "bottom partial row's corner control stays inside the pane: {control:?}"
+    );
+    // The adjacent row above keeps its lower corner clickable while the
+    // partial row is hovered.
+    let adjacent = bounds(vcx, SELECTORS[ix - 3]);
+    assert!(
+        adjacent.bottom() <= px(600.) && !rects_overlap(toolbar, adjacent),
+        "partial row's toolbar ({toolbar:?}) clears the adjacent row's corner ({adjacent:?})"
+    );
+    clear_commands(&store, vcx);
+    vcx.simulate_click(adjacent.center(), Default::default());
+    draw_twice(vcx);
+    let adjacent_event = event_id(ix as u32);
+    let adjacent_emoji = EMOJIS[ix - 3];
+    assert!(
+        sent_reaction(&store, vcx, &adjacent_event, adjacent_emoji),
+        "adjacent row {adjacent_event} stays clickable under the partial row hover: {}",
+        adjacent_emoji
+    );
 
     // Navigation overlays: Latest button and the unsent-messages bar.
     vcx.update(|window, cx| {
@@ -2485,26 +2859,45 @@ fn compact_corner_placement_is_scoped_to_compact_density(cx: &mut TestAppContext
         .expect("compact reaction control");
     let receipts = bounds(vcx, "row-receipts");
     assert!(reaction.top() > body.top());
-    assert!(receipts.right() <= row.right() - px(20.) + px(1.));
+    assert!(
+        receipts.right() <= row.right() - px(3.),
+        "compact readers use the 48 px budget from the row edge: {receipts:?}"
+    );
     assert!(receipts.bottom() <= row.bottom());
     assert!(reaction.left() > px(700.));
 
-    // Default density keeps the reserved status strip below the body.
-    let (_store, _timeline, _tx, _key, _events, vcx) = open_live_timeline_sized(
-        cx,
-        "placement-default",
-        px(800.),
-        px(600.),
-        density_state(false, &[(&e1, 0)]),
-        items(),
-    );
-    let row = bounds(vcx, "row");
-    let strip = bounds(vcx, "row-strip");
-    let body = bounds(vcx, "row-body");
-    let reaction = bounds(vcx, "reaction-other-👍");
-    let receipts = bounds(vcx, "row-receipts");
-    assert!(strip.top() >= body.bottom());
-    assert!(strip.bottom() <= row.bottom());
-    assert!(reaction.top() >= strip.top() && reaction.bottom() <= strip.bottom());
-    assert!(receipts.top() >= strip.top() && receipts.bottom() <= strip.bottom());
+    // Default and Comfortable densities keep the reserved status strip below
+    // the body.
+    for density in ["default", "comfortable"] {
+        let tag = format!("placement-{density}");
+        let (_store, _timeline, _tx, _key, _events, vcx) = open_live_timeline_sized(
+            cx,
+            &tag,
+            px(800.),
+            px(600.),
+            density_state_named(density, &[(&e1, 0)]),
+            items(),
+        );
+        let row = bounds(vcx, "row");
+        let strip = bounds(vcx, "row-strip");
+        let body = bounds(vcx, "row-body");
+        let reaction = bounds(vcx, "reaction-other-👍");
+        let receipts = bounds(vcx, "row-receipts");
+        assert!(
+            strip.top() >= body.bottom(),
+            "{density}: strip starts below the body"
+        );
+        assert!(
+            strip.bottom() <= row.bottom(),
+            "{density}: strip stays inside the row"
+        );
+        assert!(
+            reaction.top() >= strip.top() && reaction.bottom() <= strip.bottom(),
+            "{density}: reaction stays in the strip"
+        );
+        assert!(
+            receipts.top() >= strip.top() && receipts.bottom() <= strip.bottom(),
+            "{density}: receipts stay in the strip"
+        );
+    }
 }

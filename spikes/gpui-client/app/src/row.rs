@@ -155,6 +155,18 @@ impl Env {
         let Some(toggle) = reaction_toggle(&item.reactions, &emoji) else {
             return;
         };
+        #[cfg(feature = "local-qa")]
+        {
+            let removing = matches!(toggle, ReactionToggle::Remove(_));
+            let (event_id, emoji) = (event_id.clone(), emoji.clone());
+            self.store.update(cx, |store, _| {
+                store.record_command(crate::store::DispatchedCommand::Reaction {
+                    event_id,
+                    key: emoji,
+                    removing,
+                });
+            });
+        }
         self.command("react", cx, move |request_id| match toggle {
             ReactionToggle::Remove(reaction_event_id) => TimelineCommand::RedactReaction {
                 request_id,
@@ -1031,6 +1043,7 @@ fn message_row(
             let geometry = geometry.clone();
             div()
                 .relative()
+                .debug_selector(|| "row-avatar".to_owned())
                 .child(avatar_el)
                 .child(
                     canvas(
@@ -1096,14 +1109,19 @@ fn message_row(
             .children(send_el);
         column = column
             .child(
-                div().relative().child(body_column).child(
-                    canvas(
-                        move |bounds, _, _| geometry.body.set(Some(bounds)),
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                ),
+                div()
+                    .relative()
+                    .w_full()
+                    .min_w_0()
+                    .child(body_column)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| geometry.body.set(Some(bounds)),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    ),
             )
             .children(summary_el);
     } else {
@@ -1131,6 +1149,7 @@ fn message_row(
     div()
         .id(SharedString::from(id.to_owned()))
         .debug_selector(move || selector.to_owned())
+        .test_support()
         .relative()
         .w_full()
         .px(px(20.))

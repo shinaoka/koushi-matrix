@@ -22,18 +22,21 @@ use super::super::{
 use super::{display_key, reaction_glyph, reactors};
 use crate::i18n::{t, tf};
 
-/// Width reserved at the right of every compact message's body: the reader
-/// slot plus the gap to the text. The slot itself is aligned to the existing
-/// outer right inset.
-pub(crate) const COMPACT_RIGHT_RESERVE: f32 = 48.;
-/// The reader slot itself, to the left of the existing outer right inset.
-const RIGHT_SLOT: f32 = 44.;
+/// Extra right padding added to every compact message's body on top of the
+/// row's existing 20 px outer inset: 20 + 28 = 48 px from the row edge, which
+/// holds the 4 px gap and the 40 px reader slot while reusing the inset.
+pub(crate) const COMPACT_RIGHT_RESERVE: f32 = 28.;
+/// The reader slot width, inside the 48 px budget from the row edge
+/// (4 px outer margin + 40 px slot + 4 px gap).
+const RIGHT_SLOT: f32 = 40.;
 const CONTROL_H: f32 = 18.;
-const GUTTER_W: f32 = 32.;
 const NARROW_PANE: f32 = 420.;
 const AVATAR_GAP: f32 = 8.;
 const CONTROL_GAP: f32 = 2.;
-const OUTER_INSET: f32 = 20.;
+/// Gap between a corner control and the message body text.
+const CORNER_GAP: f32 = 4.;
+/// Outer margin of a corner control; reuses part of the row's 20 px inset.
+const CORNER_MARGIN: f32 = 4.;
 
 /// Bounds of the message body and avatar, recorded during prepaint so the
 /// corner controls can align with the body bottom without affecting layout.
@@ -376,6 +379,14 @@ fn receipt_info(item: &TimelineItem, env: &Env, cx: &App) -> Option<ReceiptInfo>
     })
 }
 
+fn receipt_badge_label(hidden: u64) -> SharedString {
+    if hidden > 99 {
+        SharedString::from("99+")
+    } else {
+        SharedString::from(format!("+{hidden}"))
+    }
+}
+
 fn compact_receipt_control(
     info: &ReceiptInfo,
     id: &str,
@@ -441,7 +452,7 @@ fn compact_receipt_control(
         );
     }
     if let Some(count) = badge {
-        let label = SharedString::from(format!("+{count}"));
+        let label = receipt_badge_label(count);
         stack = stack.child(
             div()
                 .flex_none()
@@ -492,6 +503,7 @@ fn details_control(
     info: Option<&ReceiptInfo>,
     id: &str,
     env: &Env,
+    anchor: Anchor,
     cx: &mut App,
 ) -> AnyElement {
     let reactions = if item.reactions.is_empty() || item.is_redacted {
@@ -530,7 +542,7 @@ fn details_control(
     };
     let (item, env, row_id, info) = (item.clone(), env.clone(), id.to_owned(), info.cloned());
     Popover::new(SharedString::from(format!("{id}:corner-details-popover")))
-        .anchor(Anchor::BottomRight)
+        .anchor(anchor)
         .trigger(trigger)
         .content(move |_, window, cx| {
             let mut col = v_flex()
@@ -569,10 +581,14 @@ fn details_control(
                 let click_env = env.clone();
                 let click_event = info.event_id.clone();
                 let click_shown = info.shown.clone();
+                let readers_label = info.tip.clone();
                 let reader_focus = tab_focus(window, cx, format!("{row_id}:details-readers"));
                 col = col.child(
                     div()
                         .id(SharedString::from(format!("{row_id}:details-readers")))
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(readers_label)
                         .track_focus(&reader_focus)
                         .cursor_pointer()
                         .on_click(move |_, window, cx| {
@@ -602,6 +618,72 @@ fn measure(
     cx: &mut App,
 ) -> Size<Pixels> {
     element.layout_as_root(space, window, cx)
+}
+
+fn corner_space() -> Size<AvailableSpace> {
+    size(
+        AvailableSpace::MaxContent,
+        AvailableSpace::Definite(px(CONTROL_H)),
+    )
+}
+
+fn fits(size: Size<Pixels>, budget: f32) -> bool {
+    f32::from(size.width) <= budget + 0.01
+}
+
+/// The reaction corner control that fits `budget`: a direct pill for one
+/// reaction, else the compact summary, else `None` so the caller can fall back
+/// to the fixed-width details button.
+fn reaction_control(
+    item: &TimelineItem,
+    id: &str,
+    env: &Env,
+    anchor: Anchor,
+    budget: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(AnyElement, Size<Pixels>)> {
+    let space = corner_space();
+    if item.reactions.len() == 1 {
+        let mut el = compact_reaction_pill(&item.reactions[0], item, id, env, window, cx);
+        let sz = measure(&mut el, space, window, cx);
+        if fits(sz, budget) {
+            return Some((el, sz));
+        }
+    }
+    let mut el = reaction_summary_control(item, id, env, cx, anchor);
+    let sz = measure(&mut el, space, window, cx);
+    fits(sz, budget).then_some((el, sz))
+}
+
+fn receipt_control(
+    info: &ReceiptInfo,
+    id: &str,
+    env: &Env,
+    budget: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(AnyElement, Size<Pixels>)> {
+    let space = corner_space();
+    let mut el = compact_receipt_control(info, id, env, window, cx);
+    let sz = measure(&mut el, space, window, cx);
+    fits(sz, budget).then_some((el, sz))
+}
+
+fn details_fallback(
+    item: &TimelineItem,
+    info: Option<&ReceiptInfo>,
+    id: &str,
+    env: &Env,
+    anchor: Anchor,
+    budget: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(AnyElement, Size<Pixels>)> {
+    let space = corner_space();
+    let mut el = details_control(item, info, id, env, anchor, cx);
+    let sz = measure(&mut el, space, window, cx);
+    fits(sz, budget).then_some((el, sz))
 }
 
 struct CompactCorners {
@@ -680,97 +762,89 @@ impl Element for CompactCorners {
             && avatar.is_none_or(|avatar| {
                 f32::from(body.bottom()) - CONTROL_H >= f32::from(avatar.bottom()) + AVATAR_GAP
             });
-        let space = size(
-            AvailableSpace::MaxContent,
-            AvailableSpace::Definite(px(CONTROL_H)),
-        );
         let has_reactions = !self.item.reactions.is_empty() && !self.item.is_redacted;
-        let mut readers = self.info.as_ref().map(|info| {
-            let mut el = compact_receipt_control(info, &self.id, &self.env, window, cx);
-            let sz = measure(&mut el, space, window, cx);
-            (el, sz)
-        });
         let row_left = f32::from(bounds.left());
         let row_right = f32::from(bounds.right());
-        let gutter_left = row_left + OUTER_INSET;
-        let right_edge = row_right - OUTER_INSET;
+        let left_edge = row_left + CORNER_MARGIN;
+        let left_budget = (f32::from(body.left()) - CORNER_GAP - left_edge).max(0.);
+        let right_edge = row_right - CORNER_MARGIN;
+        // `body` is the padded body column, so its content ends one
+        // COMPACT_RIGHT_RESERVE inside its right edge.
+        let body_content_right = f32::from(body.right()) - COMPACT_RIGHT_RESERVE;
+        let right_budget = RIGHT_SLOT.min((right_edge - CORNER_GAP - body_content_right).max(0.));
         let body_bottom = f32::from(body.bottom());
         let mut drawn = Vec::new();
 
         if gutter_ok {
             if has_reactions {
-                let mut chosen: Option<(AnyElement, Size<Pixels>)> = None;
-                if self.item.reactions.len() == 1 {
-                    let mut el = compact_reaction_pill(
-                        &self.item.reactions[0],
+                let chosen = reaction_control(
+                    &self.item,
+                    &self.id,
+                    &self.env,
+                    Anchor::BottomLeft,
+                    left_budget,
+                    window,
+                    cx,
+                )
+                .or_else(|| {
+                    details_fallback(
                         &self.item,
+                        self.info.as_ref(),
                         &self.id,
                         &self.env,
+                        Anchor::BottomLeft,
+                        left_budget,
                         window,
                         cx,
-                    );
-                    let sz = measure(&mut el, space, window, cx);
-                    if f32::from(sz.width) <= GUTTER_W {
-                        chosen = Some((el, sz));
-                    }
-                }
-                if chosen.is_none() {
-                    let mut el = reaction_summary_control(
-                        &self.item,
-                        &self.id,
-                        &self.env,
-                        cx,
-                        Anchor::BottomLeft,
-                    );
-                    let sz = measure(&mut el, space, window, cx);
-                    chosen = Some((el, sz));
-                }
+                    )
+                });
                 if let Some((mut el, sz)) = chosen {
                     let y = body_bottom - f32::from(sz.height);
-                    el.prepaint_at(point(px(gutter_left), px(y)), window, cx);
+                    el.prepaint_at(point(px(left_edge), px(y)), window, cx);
                     drawn.push(el);
                 }
             }
-            if let Some((mut el, sz)) = readers.take() {
-                let x = right_edge - f32::from(sz.width);
-                let y = body_bottom - f32::from(sz.height);
-                el.prepaint_at(point(px(x), px(y)), window, cx);
-                drawn.push(el);
-            }
-        } else {
-            match (has_reactions, readers.take()) {
-                (true, Some((mut rd, rd_sz))) => {
-                    let reader_w = f32::from(rd_sz.width);
-                    let mut reaction: Option<(AnyElement, Size<Pixels>)> = None;
-                    if self.item.reactions.len() == 1 {
-                        let mut el = compact_reaction_pill(
-                            &self.item.reactions[0],
+            if let Some(info) = &self.info {
+                let chosen = receipt_control(info, &self.id, &self.env, right_budget, window, cx)
+                    .or_else(|| {
+                        details_fallback(
                             &self.item,
+                            self.info.as_ref(),
                             &self.id,
                             &self.env,
+                            Anchor::BottomRight,
+                            right_budget,
                             window,
                             cx,
-                        );
-                        let sz = measure(&mut el, space, window, cx);
-                        if f32::from(sz.width) + CONTROL_GAP + reader_w <= RIGHT_SLOT {
-                            reaction = Some((el, sz));
-                        }
-                    }
-                    if reaction.is_none() {
-                        let mut el = reaction_summary_control(
+                        )
+                    });
+                if let Some((mut el, sz)) = chosen {
+                    let x = right_edge - f32::from(sz.width);
+                    let y = body_bottom - f32::from(sz.height);
+                    el.prepaint_at(point(px(x), px(y)), window, cx);
+                    drawn.push(el);
+                }
+            }
+        } else {
+            match (has_reactions, self.info.as_ref()) {
+                (true, Some(info)) => {
+                    let reader =
+                        receipt_control(info, &self.id, &self.env, right_budget, window, cx);
+                    let reaction = reader.as_ref().and_then(|(_, rd_sz)| {
+                        let budget = right_budget - CONTROL_GAP - f32::from(rd_sz.width);
+                        reaction_control(
                             &self.item,
                             &self.id,
                             &self.env,
-                            cx,
                             Anchor::BottomRight,
-                        );
-                        let sz = measure(&mut el, space, window, cx);
-                        if f32::from(sz.width) + CONTROL_GAP + reader_w <= RIGHT_SLOT {
-                            reaction = Some((el, sz));
-                        }
-                    }
-                    if let Some((mut rel, rel_sz)) = reaction {
-                        let total_w = f32::from(rel_sz.width) + CONTROL_GAP + reader_w;
+                            budget.max(0.),
+                            window,
+                            cx,
+                        )
+                    });
+                    if let (Some((mut rel, rel_sz)), Some((mut rd, rd_sz))) = (reaction, reader) {
+                        let total_w =
+                            f32::from(rel_sz.width) + CONTROL_GAP + f32::from(rd_sz.width);
                         let start_x = right_edge - total_w;
                         let rel_y = body_bottom - f32::from(rel_sz.height);
                         let rd_y = body_bottom - f32::from(rd_sz.height);
@@ -785,15 +859,16 @@ impl Element for CompactCorners {
                         );
                         drawn.push(rel);
                         drawn.push(rd);
-                    } else {
-                        let mut det = details_control(
-                            &self.item,
-                            self.info.as_ref(),
-                            &self.id,
-                            &self.env,
-                            cx,
-                        );
-                        let sz = measure(&mut det, space, window, cx);
+                    } else if let Some((mut det, sz)) = details_fallback(
+                        &self.item,
+                        self.info.as_ref(),
+                        &self.id,
+                        &self.env,
+                        Anchor::BottomRight,
+                        right_budget,
+                        window,
+                        cx,
+                    ) {
                         let x = right_edge - f32::from(sz.width);
                         let y = body_bottom - f32::from(sz.height);
                         det.prepaint_at(point(px(x), px(y)), window, cx);
@@ -801,32 +876,27 @@ impl Element for CompactCorners {
                     }
                 }
                 (true, None) => {
-                    let mut chosen: Option<(AnyElement, Size<Pixels>)> = None;
-                    if self.item.reactions.len() == 1 {
-                        let mut el = compact_reaction_pill(
-                            &self.item.reactions[0],
+                    let chosen = reaction_control(
+                        &self.item,
+                        &self.id,
+                        &self.env,
+                        Anchor::BottomRight,
+                        right_budget,
+                        window,
+                        cx,
+                    )
+                    .or_else(|| {
+                        details_fallback(
                             &self.item,
+                            self.info.as_ref(),
                             &self.id,
                             &self.env,
+                            Anchor::BottomRight,
+                            right_budget,
                             window,
                             cx,
-                        );
-                        let sz = measure(&mut el, space, window, cx);
-                        if f32::from(sz.width) <= RIGHT_SLOT {
-                            chosen = Some((el, sz));
-                        }
-                    }
-                    if chosen.is_none() {
-                        let mut el = reaction_summary_control(
-                            &self.item,
-                            &self.id,
-                            &self.env,
-                            cx,
-                            Anchor::BottomRight,
-                        );
-                        let sz = measure(&mut el, space, window, cx);
-                        chosen = Some((el, sz));
-                    }
+                        )
+                    });
                     if let Some((mut el, sz)) = chosen {
                         let x = right_edge - f32::from(sz.width);
                         let y = body_bottom - f32::from(sz.height);
@@ -834,11 +904,27 @@ impl Element for CompactCorners {
                         drawn.push(el);
                     }
                 }
-                (false, Some((mut rd, rd_sz))) => {
-                    let x = right_edge - f32::from(rd_sz.width);
-                    let y = body_bottom - f32::from(rd_sz.height);
-                    rd.prepaint_at(point(px(x), px(y)), window, cx);
-                    drawn.push(rd);
+                (false, Some(info)) => {
+                    let chosen =
+                        receipt_control(info, &self.id, &self.env, right_budget, window, cx)
+                            .or_else(|| {
+                                details_fallback(
+                                    &self.item,
+                                    self.info.as_ref(),
+                                    &self.id,
+                                    &self.env,
+                                    Anchor::BottomRight,
+                                    right_budget,
+                                    window,
+                                    cx,
+                                )
+                            });
+                    if let Some((mut el, sz)) = chosen {
+                        let x = right_edge - f32::from(sz.width);
+                        let y = body_bottom - f32::from(sz.height);
+                        el.prepaint_at(point(px(x), px(y)), window, cx);
+                        drawn.push(el);
+                    }
                 }
                 (false, None) => {}
             }
