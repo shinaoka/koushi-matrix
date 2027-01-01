@@ -344,12 +344,24 @@ pub(crate) fn partition_tabs(
 /// Filters `tabs` using the existing hidden-account rule (`!tab.hidden || tab.id == selected_id`)
 /// and returns the selected account's index in the visible slice.
 ///
-/// Switching among non-hidden accounts at a fixed width keeps `visible.len()`
-/// invariant, so `TitleBarLayout` preserves tab widths and row count.
-/// Exception: selecting a hidden account temporarily adds it to the visible set
-/// (which can wrap from one row to two if the extra tab overflows row 1), and
-/// switching away from a hidden account removes it again and collapses back to
-/// one row as soon as the remaining visible tabs fit.
+/// Switching among non-hidden accounts with the same [`TitleToolsMode`] at a
+/// fixed width keeps `visible.len()` and `tools_mode` invariant, so
+/// `TitleBarLayout` preserves tab widths and row count.
+///
+/// Documented exceptions where row count can legitimately change on selection
+/// at a fixed width:
+/// 1. Hidden-account rule: selecting a hidden account temporarily adds it to
+///    the visible set (which can wrap from one row to two if the extra tab
+///    overflows row 1), and switching away from a hidden account removes it
+///    again and collapses back to one row as soon as the remaining visible tabs
+///    fit.
+/// 2. Tools-mode change: switching between a signed-in account rendering full
+///    tools ([`TitleToolsMode::Full`]) and a signed-out/unusable account
+///    rendering only Diagnostics ([`TitleToolsMode::DiagnosticsOnly`]) changes
+///    the trailing row-1 tools budget (for example, at 1000 logical px on macOS
+///    at 1x with three non-hidden accounts, full tools take two rows while
+///    Diagnostics-only collapses to one row, and returning to a signed-in
+///    account wraps back to two rows).
 fn visible_tabs_and_selected<'a>(
     tabs: &'a [AccountTabSummary],
     selected_id: &str,
@@ -470,6 +482,10 @@ pub enum TestTabAction {
     Add,
     Select(AccountTabId),
     Close(AccountTabId),
+    /// A left-button drag started in unobstructed row-1 title-bar space (where
+    /// no child control prevented default) and moved to trigger `TitleBar`'s
+    /// `window.start_window_move()` path.
+    WindowDragMove,
 }
 
 pub struct Shell {
@@ -482,6 +498,8 @@ pub struct Shell {
     test_leading_inset: Option<f32>,
     #[cfg(feature = "local-qa")]
     test_tab_actions: Option<std::sync::Arc<std::sync::Mutex<Vec<TestTabAction>>>>,
+    #[cfg(feature = "local-qa")]
+    test_drag_armed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -551,6 +569,8 @@ impl Shell {
             test_leading_inset: None,
             #[cfg(feature = "local-qa")]
             test_tab_actions: None,
+            #[cfg(feature = "local-qa")]
+            test_drag_armed: false,
             _subscriptions: subscriptions,
         };
         if let Some(tab) = first {
@@ -1502,6 +1522,11 @@ impl Render for Shell {
         let closable = snapshot.tabs.len() > 1;
         let (visible, selected_idx) =
             visible_tabs_and_selected(&snapshot.tabs, &snapshot.selected_tab_id);
+        // Budget only the trailing controls actually rendered on row 1.
+        // Exception to fixed-width selection stability: switching between a
+        // signed-in account (`Full`) and a signed-out/unusable account
+        // (`DiagnosticsOnly`) changes this budget and can collapse/expand the
+        // second row when the remaining tabs fit/overflow row 1.
         let tools_mode = match &self.shown {
             None => TitleToolsMode::None,
             Some(shown) if shown.app.read(cx).has_full_title_tools(cx) => TitleToolsMode::Full,
@@ -1551,6 +1576,48 @@ impl Render for Shell {
             layout,
             cx,
         );
+        let title_row = h_flex()
+            .id("title-bar-row")
+            .test_support()
+            .w(px(bar_width))
+            .h_full()
+            .min_w_0()
+            .pr(px(RIGHT_PADDING))
+            .gap(px(layout.row_gap))
+            .child(self.strip(&row1_tabs, &snapshot.selected_tab_id, closable, layout, cx))
+            .children(tools);
+        #[cfg(feature = "local-qa")]
+        let title_row = title_row
+            .on_mouse_down_out(cx.listener(|this, _, _, _| {
+                this.test_drag_armed = false;
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, _| {
+                    this.test_drag_armed = !window.default_prevented();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.test_drag_armed = false;
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.test_drag_armed = false;
+                    return;
+                }
+                if this.test_drag_armed {
+                    this.test_drag_armed = false;
+                    if let Some(recorder) = &this.test_tab_actions {
+                        recorder
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(TestTabAction::WindowDragMove);
+                    }
+                }
+            }));
         v_flex()
             .size_full()
             .bg(cx.theme().background)
@@ -1562,24 +1629,7 @@ impl Render for Shell {
                     .bg(cx.theme().title_bar)
                     .when(layout.has_second_row(), |this| this.border_b_0())
                     .when(custom_leading, |this| this.pl(px(leading_inset)))
-                    .child(
-                        h_flex()
-                            .id("title-bar-row")
-                            .test_support()
-                            .w(px(bar_width))
-                            .h_full()
-                            .min_w_0()
-                            .pr(px(RIGHT_PADDING))
-                            .gap(px(layout.row_gap))
-                            .child(self.strip(
-                                &row1_tabs,
-                                &snapshot.selected_tab_id,
-                                closable,
-                                layout,
-                                cx,
-                            ))
-                            .children(tools),
-                    ),
+                    .child(title_row),
             )
             .children(overflow_row)
             .children(self.notification_notice(cx))
@@ -1800,7 +1850,7 @@ mod title_bar_layout_tests {
         ] {
             for mode in [TitleToolsMode::Full, TitleToolsMode::DiagnosticsOnly] {
                 for scale in [1.0_f32, 1.15, 1.3, 1.5] {
-                    for tabs in [1_usize, 2, 3, 4, 5, 7, 10] {
+                    for tabs in 1..=10 {
                         let mut prev: Option<TitleBarLayout> = None;
                         for width in 360..=1500 {
                             let row1 = (width as f32 - row1_chrome).max(0.);
@@ -1873,6 +1923,26 @@ mod title_bar_layout_tests {
         );
         assert_eq!(signed_out_1066.row_count(), 1);
         assert_eq!(signed_out_1066.row1_count, 3);
+
+        // Tools-mode selection-stability exception: at 1000px macOS 1x with 3 non-hidden
+        // accounts, Full tools wrap to 2 rows while DiagnosticsOnly fits on 1 row, and
+        // switching back to Full wraps back to 2 rows.
+        let avail_1000 = 1000. - macos_chrome;
+        let full_1000 =
+            TitleBarLayout::compute_for_tools(avail_1000, avail_1000, 1.0, 3, TitleToolsMode::Full);
+        let diag_1000 = TitleBarLayout::compute_for_tools(
+            avail_1000,
+            avail_1000,
+            1.0,
+            3,
+            TitleToolsMode::DiagnosticsOnly,
+        );
+        assert_eq!(full_1000.row_count(), 2);
+        assert_eq!(diag_1000.row_count(), 1);
+        assert_eq!(diag_1000.row1_count, 3);
+        let back_full_1000 =
+            TitleBarLayout::compute_for_tools(avail_1000, avail_1000, 1.0, 3, TitleToolsMode::Full);
+        assert_eq!(back_full_1000, full_1000);
     }
 
     #[core::prelude::v1::test]

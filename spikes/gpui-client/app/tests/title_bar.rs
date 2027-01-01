@@ -1980,6 +1980,137 @@ fn two_row_reserves_draggable_row1_space_and_keeps_controls_non_dragging(cx: &mu
         window.close_all_dialogs(cx);
     });
     draw(&mut cx);
+    assert!(
+        !case
+            .tab_actions
+            .lock()
+            .unwrap()
+            .contains(&TestTabAction::WindowDragMove),
+        "non-drag clicks and control drifts must never trigger WindowDragMove"
+    );
+
+    // Dragging inside the unobstructed empty row-1 gap arms the title-bar drag region
+    // (`!window.default_prevented()`) and reaches `TitleBar`'s `window.start_window_move()`
+    // on the pointer move. On GPUI 0.3's headless `TestWindow`, `start_window_move()` is
+    // `unimplemented!()`, so we catch that exact panic around the drag move (without
+    // `#[should_panic]`) and verify both the recorded drag-region transition and the
+    // `start_window_move()` invocation.
+    let moved = point(empty_spot.x + px(4.), empty_spot.y);
+    cx.simulate_mouse_down(empty_spot, MouseButton::Left, Modifiers::default());
+    let drag_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cx.simulate_mouse_move(moved, Some(MouseButton::Left), Modifiers::default());
+    }));
+    let drag_moves = case
+        .tab_actions
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|action| **action == TestTabAction::WindowDragMove)
+        .count();
+    assert_eq!(
+        drag_moves, 1,
+        "dragging the empty row-1 gap must invoke the unobstructed drag-region handler"
+    );
+    let panic_payload = drag_result.expect_err(
+        "dragging the empty row-1 gap must reach TitleBar's window.start_window_move()",
+    );
+    let panic_msg = panic_payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic_payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("");
+    assert!(
+        panic_msg.contains("not implemented"),
+        "expected TestWindow::start_window_move() unimplemented panic, got: {panic_msg:?}"
+    );
+}
+
+#[gpui::test]
+fn switching_between_signed_in_and_signed_out_accounts_at_fixed_width_updates_rows_both_ways(
+    cx: &mut TestAppContext,
+) {
+    // Tools-mode selection-stability exception: at 1000 logical px on macOS at 1x with
+    // three non-hidden accounts, signed-in accounts render full search/scope/Settings/Diagnostics
+    // tools (requiring 2 rows), whereas a signed-out account renders only Diagnostics (fitting
+    // all 3 tabs on 1 row). Switching among signed-in accounts keeps 2 rows and tab widths
+    // stable; switching to the signed-out account collapses to 1 row, and switching back wraps
+    // back to 2 rows.
+    let (case, mut cx) = TitleBarCase::open(cx, 1000., 520., Some(MACOS_LEADING_INSET));
+    let controls_w = cx.update(|window, _| rendered_window_controls_width(window));
+    let width = 1000. + controls_w;
+    cx.simulate_resize(size(px(width), px(520.)));
+    draw(&mut cx);
+
+    let mut tabs = three_ja_tabs();
+    tabs[2].status = AccountTabStatus::SignedOut;
+
+    // 1. Signed-in tab-1 -> 2 rows.
+    case.set_tabs(tabs.clone(), "tab-1", &mut cx);
+    case.set_state(true, "ja", "定例会議ルーム", &mut cx);
+    assert_all_title_bar_controls_fit(&mut cx, width, MACOS_LEADING_INSET, "tools-switch-in-1");
+    let signed_in_widths = cx.update(|window, _| {
+        assert!(window.try_find("account-tabs-overflow-row").is_some());
+        [1, 2, 3].map(|i| {
+            window
+                .find(format!("account-tab-tab-{i}"))
+                .bounds()
+                .size
+                .width
+        })
+    });
+
+    // 2. Switch to signed-in tab-2 (same Full tools mode) -> stays 2 rows with identical widths.
+    case.set_tabs(tabs.clone(), "tab-2", &mut cx);
+    assert_all_title_bar_controls_fit(&mut cx, width, MACOS_LEADING_INSET, "tools-switch-in-2");
+    cx.update(|window, _| {
+        assert!(window.try_find("account-tabs-overflow-row").is_some());
+        let widths = [1, 2, 3].map(|i| {
+            window
+                .find(format!("account-tab-tab-{i}"))
+                .bounds()
+                .size
+                .width
+        });
+        assert_eq!(widths, signed_in_widths);
+    });
+
+    // 3. Switch to signed-out tab-3 (DiagnosticsOnly) -> collapses cleanly to 1 row.
+    case.set_tabs(tabs.clone(), "tab-3", &mut cx);
+    case.set_state(false, "ja", "", &mut cx);
+    assert_signed_out_title_bar_controls_fit(
+        &mut cx,
+        width,
+        MACOS_LEADING_INSET,
+        "tools-switch-out-3",
+    );
+    cx.update(|window, _| {
+        let envelope = title_bar_envelope(window, width, MACOS_LEADING_INSET, "tools-switch-out-3");
+        assert_tab_rows_layout(
+            window,
+            &envelope,
+            width,
+            MACOS_LEADING_INSET,
+            "tools-switch-out-3",
+        );
+        assert!(
+            window.try_find("account-tabs-overflow-row").is_none(),
+            "signed-out 3 tabs at 1000px macOS must collapse to 1 row"
+        );
+        assert_eq!(window.find("title-bar").bounds().size.height, px(44.));
+        assert_eq!(window.find("account-tab-tab-3").selected(), Some(true));
+    });
+
+    // 4. Switch back to signed-in tab-1 (Full tools) -> expands cleanly back to 2 rows.
+    case.set_tabs(tabs, "tab-1", &mut cx);
+    case.set_state(true, "ja", "定例会議ルーム", &mut cx);
+    assert_all_title_bar_controls_fit(&mut cx, width, MACOS_LEADING_INSET, "tools-switch-back-1");
+    cx.update(|window, _| {
+        assert!(
+            window.try_find("account-tabs-overflow-row").is_some(),
+            "returning to signed-in account at 1000px macOS must return to 2 rows"
+        );
+        assert_eq!(window.find("account-tab-tab-1").selected(), Some(true));
+    });
 }
 
 #[gpui::test]
