@@ -573,6 +573,12 @@ async fn a_gap_that_a_timeline_repaired_is_read_from_the_store() {
     assert!(!room.attempt().await.completed);
     let row = room.row(room.room_id);
     assert_eq!(row.retries_for(CrawlRetryReason::ServerFailed), 1);
+    assert_eq!(row.retries_for(CrawlRetryReason::StoreFailed), 0);
+    assert_eq!(row.last_retry, Some(CrawlRetryReason::ServerFailed));
+    assert_eq!(
+        (row.server.server_requests, row.server.server_failures),
+        (1, 1)
+    );
     assert_eq!(row.gap, CrawlGapState::Unknown, "no answer, no knowledge");
     drop(failing);
 
@@ -610,6 +616,89 @@ async fn a_gap_that_a_timeline_repaired_is_read_from_the_store() {
     assert_eq!(row.room.new_events - before.new_events, 1);
     let crawler = row.crawler.unwrap();
     assert_eq!(crawler.server.server_requests, 1, "the one that failed");
+}
+
+/// A timeline takes the connection after the answer for the gap is stored and
+/// before the crawl has read it. The next turn goes on from the position above
+/// the old gap, so it reads the answer, and does not ask for that gap again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_preempted_after_the_gap_was_resolved_loses_nothing() {
+    for (room_id, end, state) in [
+        (
+            room_id!("!gap-preempt-closed:example.invalid"),
+            None,
+            CrawlGapState::Closed,
+        ),
+        (
+            room_id!("!gap-preempt-advanced:example.invalid"),
+            Some("further"),
+            CrawlGapState::Advanced,
+        ),
+    ] {
+        let mut room = GapRoom::new(room_id, 20, 10).await;
+        let boundary = OwnedEventId::try_from("$hist-newest:example.invalid").unwrap();
+        let mut first = vec![event_id("missing", 1)];
+        if end.is_some() {
+            room.answer("further", &[event_id("missing", 0), boundary], None)
+                .await;
+        } else {
+            first.extend([event_id("missing", 0), boundary]);
+        }
+        room.answer("gap", &first, end).await;
+        let requests_before = room.requests().await as u64;
+        room.actor.queue_due_catch_up().await;
+        let at_gap = loop {
+            let result = room.turn().await.unwrap();
+            room.actor.handle_crawl_result_for_test(result).await;
+            let next = room.actor.pop_crawl_checkpoint_for_test().unwrap();
+            if next.history_source == CrawlHistorySource::Network {
+                break next;
+            }
+            let result = HistoryCrawlPageResult::Preempted { checkpoint: next };
+            room.actor.handle_crawl_result_for_test(result).await;
+        };
+
+        // The walk down to the gap ended with a read from the same position.
+        crate::search_crawler::take_started_store_read_for_test(&at_gap);
+        let scheduler = room.actor.account_work.clone();
+        let mut page = Box::pin(crate::search_crawler::run_history_crawl_page(
+            room.session.clone(),
+            scheduler.clone(),
+            at_gap.clone(),
+        ));
+        while !crate::search_crawler::take_started_store_read_for_test(&at_gap) {
+            assert!(futures_util::poll!(&mut page).is_pending());
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let mut timeline =
+            Box::pin(scheduler.acquire(crate::account_work::AccountWorkKind::ExplicitPagination));
+        assert!(futures_util::poll!(&mut timeline).is_pending());
+        let result = page.await;
+        drop(timeline.await);
+        let HistoryCrawlPageResult::Preempted { checkpoint } = &result else {
+            panic!("the timeline goes first");
+        };
+        assert!(checkpoint.persisted_cursor == at_gap.persisted_cursor);
+        assert_eq!(checkpoint.processed, at_gap.processed);
+        let row = room.row(room_id);
+        assert_eq!(row.gap, state, "the answer arrived before the preemption");
+        assert_eq!(row.interrupted_requests, 0);
+        assert_eq!(row.retries_for(CrawlRetryReason::Preempted), 1);
+        room.actor.handle_crawl_result_for_test(result).await;
+
+        while let Some(result) = room.turn().await {
+            room.actor.handle_crawl_result_for_test(result).await;
+        }
+        let requests = 1 + u64::from(end.is_some());
+        let row = room.row(room_id);
+        assert_eq!(row.coverage, CrawlCoverage::Complete);
+        assert_eq!(room.requests().await as u64 - requests_before, requests);
+        assert_eq!(row.server.attempts, requests, "no gap is asked for twice");
+        assert_eq!(row.indexed_items, 12, "the crawl read the answer");
+        for query in ["missing00000", "missing00001", "newer00000"] {
+            assert!(room.finds(query).await, "{query} is searchable");
+        }
+    }
 }
 
 /// The stored history is replaced after the crawl found a gap in it.

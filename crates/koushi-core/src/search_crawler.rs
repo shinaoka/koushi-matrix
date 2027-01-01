@@ -410,6 +410,24 @@ fn note_crawler_cursor_read(
     }
 }
 
+/// Forget that a page started to read the store from `checkpoint`'s position,
+/// and tell whether one did.
+#[cfg(test)]
+pub(crate) fn take_started_store_read_for_test(checkpoint: &HistoryCrawlCheckpoint) -> bool {
+    let key = cursor_read_key(
+        &checkpoint.room_id,
+        checkpoint.persisted_cursor,
+        checkpoint.persisted_cursor_anchor_event_id.as_deref(),
+    );
+    let Some(ledger) = RECENT_CURSOR_READS_LEDGER.get() else {
+        return false;
+    };
+    let mut recent = ledger.lock().unwrap_or_else(|poison| poison.into_inner());
+    let before = recent.len();
+    recent.retain(|read| *read != key);
+    recent.len() != before
+}
+
 /// Deterministic repeat-detection entry point over a local ring and ledger.
 #[cfg(test)]
 pub(crate) fn note_crawler_cursor_read_in_for_test(
@@ -459,7 +477,7 @@ pub(crate) fn spawn_history_crawl_page(
     executor::spawn(run_history_crawl_page(session, account_work, checkpoint))
 }
 
-async fn run_history_crawl_page(
+pub(crate) async fn run_history_crawl_page(
     session: Arc<koushi_sdk::MatrixClientSession>,
     account_work: AccountWorkScheduler,
     checkpoint: HistoryCrawlCheckpoint,
