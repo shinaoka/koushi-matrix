@@ -83,10 +83,7 @@ fn strip_width_for_tabs(count: usize, tab_width: f32) -> f32 {
     if count == 0 {
         ADD_ACCOUNT_WIDTH
     } else {
-        count as f32 * tab_width
-            + (count - 1) as f32 * TAB_GAP
-            + TAB_GAP
-            + ADD_ACCOUNT_WIDTH
+        count as f32 * tab_width + (count - 1) as f32 * TAB_GAP + TAB_GAP + ADD_ACCOUNT_WIDTH
     }
 }
 
@@ -118,9 +115,9 @@ impl TitleBarLayout {
             WIDE_TAB_MAX_WIDTH
         };
         let usable = (available - row_gap).max(0.);
-        let strip_desired =
-            (strip_width_for_tabs(visible_tabs.max(1), preferred_tab_width) + extra_drag)
-                .min(usable);
+        let strip_desired = (strip_width_for_tabs(visible_tabs.max(1), preferred_tab_width)
+            + extra_drag)
+            .min(usable);
         let strip_min = if visible_tabs <= 1 {
             (strip_width_for_tabs(1, preferred_tab_width) + extra_drag).min(usable * 0.48)
         } else {
@@ -1163,14 +1160,18 @@ fn tab_accessible_label(tab: &AccountTabSummary) -> SharedString {
     text.into()
 }
 
-fn overflow_account_item(tab: &AccountTabSummary, cx: &App) -> impl IntoElement {
+fn overflow_account_item(tab: &AccountTabSummary, cx: &mut App) -> AnyElement {
     let label = tab_label(tab);
     let identity = tab
         .account_key
         .as_deref()
         .filter(|key| *key != label.as_ref())
         .map(str::to_owned)
-        .or_else(|| tab.homeserver.as_deref().map(|hs| server_name(hs).to_owned()));
+        .or_else(|| {
+            tab.homeserver
+                .as_deref()
+                .map(|hs| server_name(hs).to_owned())
+        });
     let picture = avatar::known(
         tab.avatar_source_ref.as_deref(),
         &label,
@@ -1210,6 +1211,7 @@ fn overflow_account_item(tab: &AccountTabSummary, cx: &App) -> impl IntoElement 
                 })),
         )
         .children(signals)
+        .into_any_element()
 }
 
 /// The signals at the end of a tab: counts, or what the account is waiting for.
@@ -1390,10 +1392,16 @@ impl Render for Shell {
             layout.row1_count,
             layout.row2_count,
         );
-        let row1_tabs: Vec<AccountTabSummary> =
-            partition.row1.iter().map(|&ix| visible[ix].clone()).collect();
-        let row2_tabs: Vec<AccountTabSummary> =
-            partition.row2.iter().map(|&ix| visible[ix].clone()).collect();
+        let row1_tabs: Vec<AccountTabSummary> = partition
+            .row1
+            .iter()
+            .map(|&ix| visible[ix].clone())
+            .collect();
+        let row2_tabs: Vec<AccountTabSummary> = partition
+            .row2
+            .iter()
+            .map(|&ix| visible[ix].clone())
+            .collect();
         let overflow_tabs: Vec<AccountTabSummary> = partition
             .overflow
             .iter()
@@ -1551,11 +1559,31 @@ mod title_bar_layout_tests {
     #[core::prelude::v1::test]
     fn layout_budget_reserves_strip_and_trailing_controls_across_widths_and_zoom() {
         for (label, row1_chrome, row2_chrome) in [
-            ("macos", MACOS_LEADING_INSET + RIGHT_PADDING, MACOS_LEADING_INSET + RIGHT_PADDING),
-            ("linux-csd", DEFAULT_LEADING_INSET + 102. + RIGHT_PADDING, DEFAULT_LEADING_INSET + RIGHT_PADDING),
-            ("linux-csd-untiled", 42. + DEFAULT_LEADING_INSET + 102. + RIGHT_PADDING, 42. + DEFAULT_LEADING_INSET + RIGHT_PADDING),
-            ("linux-ssd", DEFAULT_LEADING_INSET + RIGHT_PADDING, DEFAULT_LEADING_INSET + RIGHT_PADDING),
-            ("windows", DEFAULT_LEADING_INSET + 102. + RIGHT_PADDING, DEFAULT_LEADING_INSET + RIGHT_PADDING),
+            (
+                "macos",
+                MACOS_LEADING_INSET + RIGHT_PADDING,
+                MACOS_LEADING_INSET + RIGHT_PADDING,
+            ),
+            (
+                "linux-csd",
+                DEFAULT_LEADING_INSET + 102. + RIGHT_PADDING,
+                DEFAULT_LEADING_INSET + RIGHT_PADDING,
+            ),
+            (
+                "linux-csd-untiled",
+                42. + DEFAULT_LEADING_INSET + 102. + RIGHT_PADDING,
+                42. + DEFAULT_LEADING_INSET + RIGHT_PADDING,
+            ),
+            (
+                "linux-ssd",
+                DEFAULT_LEADING_INSET + RIGHT_PADDING,
+                DEFAULT_LEADING_INSET + RIGHT_PADDING,
+            ),
+            (
+                "windows",
+                DEFAULT_LEADING_INSET + 102. + RIGHT_PADDING,
+                DEFAULT_LEADING_INSET + RIGHT_PADDING,
+            ),
         ] {
             for scale in [1.0_f32, 1.3, 1.5] {
                 for tabs in [1_usize, 3, 5, 10] {
@@ -1613,7 +1641,11 @@ mod title_bar_layout_tests {
             for scale in [1.0_f32, 1.5] {
                 let avail = width - macos_chrome;
                 let layout = TitleBarLayout::compute(avail, avail, scale, 1);
-                assert_eq!(layout.row_count(), 1, "width={width} scale={scale}: {layout:?}");
+                assert_eq!(
+                    layout.row_count(),
+                    1,
+                    "width={width} scale={scale}: {layout:?}"
+                );
                 assert_eq!(layout.row1_count, 1);
                 assert_eq!(layout.row2_count, 0);
                 assert_eq!(layout.overflow_count, 0);
@@ -1684,7 +1716,11 @@ mod title_bar_layout_tests {
         assert_eq!(part_g.row1, vec![0, 1]);
         assert_eq!(part_g.row2, vec![2, 5]);
         assert_eq!(part_g.overflow, vec![3, 4]);
-        let row2_ids: Vec<&str> = part_g.row2.iter().map(|&ix| visible_g[ix].id.as_str()).collect();
+        let row2_ids: Vec<&str> = part_g
+            .row2
+            .iter()
+            .map(|&ix| visible_g[ix].id.as_str())
+            .collect();
         let overflow_ids: Vec<&str> = part_g
             .overflow
             .iter()

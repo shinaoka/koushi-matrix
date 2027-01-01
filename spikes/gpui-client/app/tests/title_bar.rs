@@ -562,7 +562,7 @@ fn assert_tab_rows_layout(
     let mut row2_tabs: Vec<(String, Bounds<Pixels>)> = Vec::new();
     for idx in 1..=12 {
         let id = format!("account-tab-tab-{idx}");
-        let Some(snap) = window.try_find(id.as_str()) else {
+        let Some(snap) = window.try_find(id.clone()) else {
             continue;
         };
         assert!(snap.visible(), "{label}: {id} is not visible at {width}");
@@ -1569,6 +1569,16 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
         assert_eq!(more.label(), Some("More accounts (4)"));
     });
 
+    // Verify row 2 uses the width below search and tools (extends into the x-range of title-search/tools).
+    cx.update(|window, _| {
+        let search = window.find("title-search").bounds();
+        let more = window.find("more-accounts").bounds();
+        assert!(
+            more.right() > search.left(),
+            "expected row 2 controls ({more:?}) to use width below search/tools ({search:?})"
+        );
+    });
+
     // Open the overflow menu by pointer click and inspect its items, identity, and indicators.
     cx.update(|window, cx| window.click("more-accounts", cx));
     draw(&mut cx);
@@ -1581,7 +1591,7 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
         for expected in ["tab-5", "tab-6", "tab-7", "tab-8"] {
             assert!(
                 window
-                    .try_find(format!("more-account-item-{expected}").as_str())
+                    .try_find(format!("more-account-item-{expected}"))
                     .is_some(),
                 "missing overflow menu item for {expected}"
             );
@@ -1609,7 +1619,10 @@ fn overflow_menu_pointer_and_keyboard_selection_exchanges_selected_and_respects_
         assert!(window.try_find("account-tab-tab-4").is_none());
         assert!(window.try_find("account-tab-tab-1").is_some());
         assert!(window.try_find("account-tab-tab-2").is_some());
-        assert_eq!(window.find("more-accounts").label(), Some("More accounts (4)"));
+        assert_eq!(
+            window.find("more-accounts").label(),
+            Some("More accounts (4)")
+        );
     });
 
     // Keyboard selection: Tab to more-accounts, press Enter, Down, Enter -> selects first overflow item (tab-4,
@@ -1827,4 +1840,40 @@ fn narrow_zoom_and_platform_insets_keep_overflow_header_in_bounds(cx: &mut TestA
         window.press("escape", cx);
     });
     draw(&mut cx);
+}
+
+#[gpui::test]
+fn platform_insets_keep_eight_account_overflow_header_in_bounds(cx: &mut TestAppContext) {
+    let (case, mut cx) = TitleBarCase::open(cx, 640., 420., None);
+    case.set_tabs(eight_synthetic_tabs(), "tab-8", &mut cx);
+    case.set_state(true, "en", "Incident Channel", &mut cx);
+    let min_x = if cfg!(target_os = "macos") {
+        MACOS_LEADING_INSET
+    } else {
+        12.
+    };
+    #[cfg(target_os = "linux")]
+    {
+        let window_handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_decorations_change(
+            window_handle,
+            Decorations::Client {
+                tiling: Tiling::default(),
+            },
+        );
+        draw(&mut cx);
+    }
+    for width in [640., 800., 1066., 640.] {
+        cx.simulate_resize(size(px(width), px(420.)));
+        draw(&mut cx);
+        assert_all_title_bar_controls_fit(
+            &mut cx,
+            width,
+            min_x,
+            &format!("eight-tabs-platform-{width}"),
+        );
+        cx.update(|window, _| {
+            assert_eq!(window.find("account-tab-tab-8").selected(), Some(true));
+        });
+    }
 }
