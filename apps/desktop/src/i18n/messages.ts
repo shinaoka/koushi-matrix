@@ -2060,6 +2060,7 @@ export type MessageId =
   | "sync.reasonInternal"
   | "sync.reasonNetworkError"
   | "sync.reasonNetworkOffline"
+  | "sync.reasonStalled"
   | "sync.reasonStore"
   | "sync.reconnecting"
   | "sync.reconnectingWithReason"
@@ -4962,6 +4963,7 @@ const en: Catalog = {
   "sync.reasonInternal": "Internal error",
   "sync.reasonNetworkError": "Network issue",
   "sync.reasonNetworkOffline": "Network offline",
+  "sync.reasonStalled": "Sync keeps failing; retrying less often",
   "sync.reasonStore": "Local store issue",
   "sync.reconnecting": "Reconnecting",
   "sync.reconnectingWithReason": "Sync reconnecting: {reason}",
@@ -7749,6 +7751,7 @@ const ja: Catalog = {
   "sync.reasonInternal": "内部エラー",
   "sync.reasonNetworkError": "ネットワーク問題",
   "sync.reasonNetworkOffline": "ネットワーク未接続",
+  "sync.reasonStalled": "同期の失敗が続いているため、間隔を空けて再試行しています",
   "sync.reasonStore": "ローカル保存に問題",
   "sync.reconnecting": "再接続中",
   "sync.reconnectingWithReason": "同期を再接続中: {reason}",

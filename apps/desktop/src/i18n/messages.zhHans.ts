@@ -2070,6 +2070,7 @@ export const zhHans: Catalog = {
   "sync.reasonInternal": "内部错误",
   "sync.reasonNetworkError": "网络问题",
   "sync.reasonNetworkOffline": "网络离线",
+  "sync.reasonStalled": "同步持续失败，正在延长重试间隔",
   "sync.reasonStore": "本地存储问题",
   "sync.reconnecting": "正在重新连接",
   "sync.reconnectingWithReason": "同步正在重新连接：{reason}",

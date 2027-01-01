@@ -644,7 +644,7 @@ export function UserSettingsPanel({
                       {alert.retryable ? (
                         <button
                           type="button"
-                          disabled={runtimeAlertRetrying}
+                          disabled={alert.kind === "secureBackup" ? runtimeAlertRetrying : settingsBusy}
                           onClick={() => onRetryRuntimeAlert(alert.kind)}
                         >
                           {alert.kind === "secureBackup" ? t("gate.secureBackupRetry") : t("sessionStatus.retry")}

@@ -1,6 +1,6 @@
 use koushi_state::{
-    AppAction, AppEffect, AppState, SessionInfo, SessionState, SyncLifecycleStatus, SyncState,
-    UiEvent, reduce,
+    AppAction, AppEffect, AppState, SYNC_REASON_STALLED, SessionInfo, SessionState,
+    SyncLifecycleStatus, SyncState, UiEvent, reduce,
 };
 
 fn session_info() -> SessionInfo {
@@ -194,4 +194,57 @@ fn issue860_running_before_promotion_is_swallowed_but_fresh_projection_recovers(
     );
     assert!(effects.contains(&AppEffect::SyncConnectivityChanged { proven: true }));
     assert_eq!(state.sync, SyncState::Running);
+}
+
+/// #2894: offline → stalled → failed → retried. Each stage changes the state
+/// once, connectivity is lost once and regained once, and only the stages that
+/// need the user offer a retry. A failed status starts nothing by itself.
+#[test]
+fn stalled_sync_offers_a_retry_without_repeated_ui_events() {
+    let reconnecting = |reason: &str| SyncLifecycleStatus::Reconnecting {
+        reason: reason.to_owned(),
+    };
+    let failed = |reason: &str| SyncLifecycleStatus::Failed {
+        reason: reason.to_owned(),
+    };
+    let ui_event = AppEffect::EmitUiEvent(UiEvent::RoomListChanged);
+    let mut state = ready_state(SyncState::Running);
+    let mut generation = 0;
+    let mut project = |state: &mut AppState, status| {
+        generation += 1;
+        reduce(state, AppAction::SyncStatusChanged { generation, status })
+    };
+
+    assert_eq!(
+        project(&mut state, reconnecting("network_offline")),
+        [
+            ui_event.clone(),
+            AppEffect::SyncConnectivityChanged { proven: false }
+        ]
+    );
+    assert!(!state.sync.offers_retry(), "the SDK heals this by itself");
+
+    assert_eq!(
+        project(&mut state, reconnecting(SYNC_REASON_STALLED)),
+        std::slice::from_ref(&ui_event)
+    );
+    assert!(state.sync.offers_retry());
+    assert!(project(&mut state, reconnecting(SYNC_REASON_STALLED)).is_empty());
+
+    assert_eq!(
+        project(&mut state, failed("sync_failed_internal")),
+        [ui_event]
+    );
+    assert!(state.sync.offers_retry());
+
+    project(&mut state, SyncLifecycleStatus::Starting);
+    assert!(!state.sync.offers_retry(), "the retry is under way");
+    assert!(
+        project(&mut state, SyncLifecycleStatus::Running)
+            .contains(&AppEffect::SyncConnectivityChanged { proven: true })
+    );
+    assert!(!state.sync.offers_retry());
+
+    project(&mut state, failed("sync_failed_auth"));
+    assert!(!state.sync.offers_retry(), "a sign-in is needed instead");
 }

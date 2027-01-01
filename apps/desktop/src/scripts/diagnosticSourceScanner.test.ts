@@ -1120,9 +1120,15 @@ fn production_after_tests() {
     });
   });
 
-  test("application runtime has no diagnostic stderr mirror or trace environment gate", () => {
-    expect(runtimeDiagnosticStderrFindings(runtimeRustSources())).toEqual([]);
-  });
+  // Scans every runtime source: about 3 s on a fast machine, so the default 5 s
+  // is too close on CI. The timeout guards against a hang.
+  test(
+    "application runtime has no diagnostic stderr mirror or trace environment gate",
+    { timeout: 30_000 },
+    () => {
+      expect(runtimeDiagnosticStderrFindings(runtimeRustSources())).toEqual([]);
+    }
+  );
 
   test("runtime stderr scanner ignores comments and strings but catches real syntax", () => {
     const fixture = `// eprintln!("comment")

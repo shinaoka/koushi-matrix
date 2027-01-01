@@ -39,6 +39,26 @@ enum SyncFault {
     /// Drop sliding-sync connections until the SDK's `/versions` check, then
     /// heal (ordinary offline recovery).
     OfflineThenHeal,
+    /// #2894: fail every request of one connection while `/versions` and the
+    /// other connection stay healthy.
+    Failing {
+        connection: &'static str,
+        failure: RequestFailure,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RequestFailure {
+    /// `400 M_BAD_JSON`: a retry of the same request cannot succeed.
+    Refused,
+    /// Like `Refused`, and the other connection commits a new position each
+    /// time.
+    RefusedWhileOtherAdvances,
+    /// The connection is dropped: a transport error, known to be transient.
+    Dropped,
+    /// Like `Refused`, but every other request is answered with the position
+    /// it came from: a commit without an advance.
+    RefusedAfterUnchangedPosition,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -141,6 +161,11 @@ struct FixtureState {
     resumed_from: Vec<usize>,
     whoami_calls: u32,
     unauthorized_sync_responses: u32,
+    /// Arrival time and position of every request failed by
+    /// [`SyncFault::Failing`].
+    failed_requests: Vec<(Instant, Option<String>)>,
+    /// Answers of [`RequestFailure::RefusedAfterUnchangedPosition`].
+    unchanged_answers: usize,
     closed: bool,
 }
 
@@ -165,6 +190,8 @@ impl Fixture {
                 resumed_from: Vec::new(),
                 whoami_calls: 0,
                 unauthorized_sync_responses: 0,
+                failed_requests: Vec::new(),
+                unchanged_answers: 0,
                 closed: false,
             }),
             Condvar::new(),
@@ -360,10 +387,44 @@ fn serve(mut stream: TcpStream, shared: &Arc<(Mutex<FixtureState>, Condvar)>) {
                     );
                     return;
                 }
-                SyncFault::None if conn == "encryption" && state.hold_encryption => {
+                SyncFault::Failing {
+                    connection,
+                    failure,
+                } if connection == conn => {
+                    if failure == RequestFailure::RefusedAfterUnchangedPosition
+                        && state.unchanged_answers == state.failed_requests.len()
+                        && let Some(pos) = &pos
+                    {
+                        state.unchanged_answers += 1;
+                        drop(state);
+                        let mut body = healthy_answer(conn, pos);
+                        if let Some(txn_id) = txn_id {
+                            body["txn_id"] = txn_id;
+                        }
+                        respond(&mut stream, "200 OK", &body.to_string());
+                        return;
+                    }
+                    state.failed_requests.push((Instant::now(), pos));
+                    if failure == RequestFailure::RefusedWhileOtherAdvances {
+                        state.epoch += 1;
+                    }
+                    condvar.notify_all();
+                    drop(state);
+                    if failure != RequestFailure::Dropped {
+                        respond(
+                            &mut stream,
+                            "400 Bad Request",
+                            r#"{"errcode":"M_BAD_JSON","error":"synthetic"}"#,
+                        );
+                    }
+                    return;
+                }
+                SyncFault::None | SyncFault::Failing { .. }
+                    if conn == "encryption" && state.hold_encryption =>
+                {
                     state = condvar.wait(state).unwrap();
                 }
-                SyncFault::None => {
+                SyncFault::None | SyncFault::Failing { .. } => {
                     let epoch = state.epoch;
                     let script = state.room_list_answers;
                     if conn == "room-list"
@@ -397,16 +458,7 @@ fn serve(mut stream: TcpStream, shared: &Arc<(Mutex<FixtureState>, Condvar)>) {
                     if pos.as_deref() != Some(format!("{prefix}{epoch}").as_str()) {
                         state.served.insert(conn, epoch);
                         drop(state);
-                        let mut body = if conn == "encryption" {
-                            serde_json::json!({"pos": format!("{prefix}{epoch}"), "extensions": {}})
-                        } else {
-                            serde_json::json!({
-                                "pos": format!("{prefix}{epoch}"),
-                                "lists": {"all_rooms": {"count": 0}},
-                                "rooms": {},
-                                "extensions": {}
-                            })
-                        };
+                        let mut body = healthy_answer(conn, &format!("{prefix}{epoch}"));
                         if let Some(txn_id) = txn_id {
                             body["txn_id"] = txn_id;
                         }
@@ -437,6 +489,20 @@ fn serve(mut stream: TcpStream, shared: &Arc<(Mutex<FixtureState>, Condvar)>) {
     );
 }
 
+/// An answer without content that moves `conn` to `pos`.
+fn healthy_answer(conn: &str, pos: &str) -> serde_json::Value {
+    if conn == "encryption" {
+        serde_json::json!({"pos": pos, "extensions": {}})
+    } else {
+        serde_json::json!({
+            "pos": pos,
+            "lists": {"all_rooms": {"count": 0}},
+            "rooms": {},
+            "extensions": {}
+        })
+    }
+}
+
 struct Harness {
     fixture: Fixture,
     handle: Option<SyncActorHandle>,
@@ -445,6 +511,7 @@ struct Harness {
     account_rx: mpsc::Receiver<crate::account::AccountMessage>,
     session: Arc<MatrixClientSession>,
     owner: SyncDiagnosticsOwner,
+    diagnostics: SlidingSyncDiagnostics,
     /// Response sequence of every room-list reconciliation the fake room
     /// actor received. The observer projects any first-response `Running`
     /// before it requests that reconciliation, so a received sequence marks a
@@ -546,7 +613,7 @@ async fn harness_with(hold_first_reconcile: bool) -> Harness {
         timeline_tx,
         Arc::new(AtomicU64::new(0)),
         koushi_sdk::new_encryption_sync_permit_owner(),
-        diagnostics,
+        diagnostics.clone(),
         None,
         Some(account_tx),
     );
@@ -558,6 +625,7 @@ async fn harness_with(hold_first_reconcile: bool) -> Harness {
         account_rx,
         session,
         owner,
+        diagnostics,
         reconciles,
     }
 }
@@ -601,8 +669,15 @@ impl Harness {
         context: &str,
         want: impl Fn(&SyncLifecycleStatus) -> bool,
     ) -> Vec<SyncLifecycleStatus> {
+        let deadline = executor::Instant::now() + STATUS_DEADLINE;
         let mut seen = Vec::new();
         loop {
+            // A status that keeps flipping must fail the test, not hang it.
+            assert!(
+                executor::Instant::now() < deadline,
+                "{context}: not reached after {} statuses",
+                seen.len()
+            );
             let status = self.next_status(context).await;
             let done = want(&status);
             seen.push(status);
@@ -759,6 +834,90 @@ impl Harness {
                 }
             })
             .collect()
+    }
+
+    /// This actor's `stalled_restart` records, as
+    /// `(origin, failures, decision, pause in ms)`.
+    fn stalled_records(
+        &self,
+        since: koushi_diagnostics::test_support::DetailCursor,
+    ) -> Vec<(&'static str, u64, &'static str, u64)> {
+        use koushi_diagnostics::DiagnosticValue as Value;
+
+        koushi_diagnostics::test_support::detail_records_since(since)
+            .iter()
+            .filter(|record| {
+                record.event.source == "core.sync" && record.event.stage == "stalled_restart"
+            })
+            .filter_map(|record| {
+                let value = |key: &str| {
+                    record
+                        .event
+                        .fields
+                        .iter()
+                        .find(|field| field.key == key)
+                        .map(|field| field.value.clone())
+                };
+                if value("sync_owner") != Some(Value::Count(self.owner.get())) {
+                    return None;
+                }
+                match (
+                    value("origin"),
+                    value("failures_without_progress"),
+                    value("decision"),
+                    value("pause_ms"),
+                ) {
+                    (
+                        Some(Value::Token(origin)),
+                        Some(Value::Count(failures)),
+                        Some(Value::Token(decision)),
+                        Some(Value::Milliseconds(pause)),
+                    ) => Some((origin, failures, decision, pause)),
+                    other => panic!("incomplete stalled_restart record: {other:?}"),
+                }
+            })
+            .collect()
+    }
+
+    fn fail_requests(&self, connection: &'static str, failure: RequestFailure) {
+        self.fixture.update(|state| {
+            state.sync_fault = SyncFault::Failing {
+                connection,
+                failure,
+            };
+        });
+    }
+
+    /// Answer every request again, each connection with a new position.
+    fn heal(&self) {
+        self.fixture.update(|state| {
+            state.sync_fault = SyncFault::None;
+            state.epoch += 1;
+        });
+    }
+
+    /// Wait until a restart is paused at the cap, so that no attempt is under
+    /// way. An attempt that meets the heal halfway can take the healthy
+    /// connection's only new answer and then fail; the fixture would hold that
+    /// connection's next long poll forever.
+    async fn reach_a_long_pause(&self) {
+        let pause = restart_budget::stalled_restart_pause(u32::MAX);
+        let seen = self.fixture.read(|state| state.failed_requests.len());
+        // The sixth failure is the first with a pause at the cap.
+        let wanted = (seen + 1).max(6);
+        assert!(
+            self.fixture
+                .wait(move |state| state.failed_requests.len() >= wanted)
+                .await
+        );
+        executor::sleep(pause / 4).await;
+    }
+
+    async fn restart(&self) {
+        self.command(SyncCommand::Restart {
+            request_id: request_id(2),
+        })
+        .await;
     }
 
     async fn shutdown(mut self) {
@@ -1120,6 +1279,345 @@ async fn ordinary_offline_recovery_stays_under_sdk_supervision() {
     assert_eq!(harness.fixture.read(|state| state.whoami_calls), 0);
     assert!(harness.recovery_records(since).is_empty());
     harness.no_account_message();
+    harness.shutdown().await;
+}
+
+fn is_running(status: &SyncLifecycleStatus) -> bool {
+    matches!(status, SyncLifecycleStatus::Running)
+}
+
+fn is_stalled(status: &SyncLifecycleStatus) -> bool {
+    matches!(
+        status,
+        SyncLifecycleStatus::Reconnecting { reason } if reason == koushi_state::SYNC_REASON_STALLED
+    )
+}
+
+fn is_failed(status: &SyncLifecycleStatus) -> bool {
+    matches!(status, SyncLifecycleStatus::Failed { .. })
+}
+
+/// The records of one stall of `origin` that ends in `give_up`.
+fn full_stall_records(origin: &'static str) -> Vec<(&'static str, u64, &'static str, u64)> {
+    let restarts = restart_budget::MAX_STALLED_RESTARTS;
+    let mut records = vec![(origin, 1, "leave_to_sdk", 0)];
+    records.extend((1..=restarts).map(|attempt| {
+        (
+            origin,
+            u64::from(attempt) + 1,
+            "pause",
+            restart_budget::stalled_restart_pause(attempt).as_millis() as u64,
+        )
+    }));
+    records.push((origin, u64::from(restarts) + 2, "give_up", 0));
+    records
+}
+
+/// RED for #2894: the same room-list request fails again and again while
+/// `/versions` is healthy. The restarts are paused for longer and longer, they
+/// end, the user sees two changes in all, and a retry resumes the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_failure_without_progress_backs_off_ends_and_can_be_retried() {
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
+    let mut harness = harness().await;
+    harness.start_running().await;
+    let since = koushi_diagnostics::test_support::detail_cursor();
+
+    harness.fail_requests("room-list", RequestFailure::Refused);
+    let seen = harness.wait_status("restarts exhausted", is_failed).await;
+    assert_eq!(
+        seen,
+        [
+            SyncLifecycleStatus::Reconnecting {
+                reason: "network_offline".to_owned()
+            },
+            SyncLifecycleStatus::Reconnecting {
+                reason: koushi_state::SYNC_REASON_STALLED.to_owned()
+            },
+            SyncLifecycleStatus::Failed {
+                reason: "sync_failed_http".to_owned()
+            },
+        ],
+        "one state change per stage, not one per attempt"
+    );
+    assert_eq!(
+        harness.stalled_records(since),
+        full_stall_records("room_list")
+    );
+    let requests = harness.fixture.read(|state| state.failed_requests.clone());
+    assert_eq!(
+        requests.len(),
+        restart_budget::MAX_STALLED_RESTARTS as usize + 2,
+        "the first failure, the SDK's own restart and the paused ones"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|(_, pos)| pos.is_some() && *pos == requests[0].1),
+        "every attempt resumes from the same position: {requests:?}"
+    );
+    for (attempt, pair) in (1..).zip(requests[1..].windows(2)) {
+        let pause = restart_budget::stalled_restart_pause(attempt);
+        let gap = pair[1].0.duration_since(pair[0].0);
+        assert!(
+            gap >= pause,
+            "restart {attempt}: {gap:?} is under {pause:?}"
+        );
+    }
+    assert_eq!(harness.fixture.read(|state| state.whoami_calls), 0);
+    harness.no_account_message();
+
+    // The retry action.
+    harness.heal();
+    harness.restart().await;
+    harness
+        .wait_status("retry after the failure", is_running)
+        .await;
+    assert!(
+        harness.drain_statuses().is_empty(),
+        "the resumed run is stable"
+    );
+    harness.shutdown().await;
+}
+
+/// The encryption connection fails while the room list keeps committing. Those
+/// commits are not progress of the failing connection: they neither reset its
+/// count nor flip the status back to `Running` on every attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn room_list_progress_does_not_hide_a_failing_encryption_connection() {
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
+    let mut harness = harness().await;
+    harness.start_running().await;
+    // Both connections answered: the failure is a loss, not a slow start.
+    assert!(
+        harness
+            .fixture
+            .wait(|state| state.served.contains_key("encryption"))
+            .await
+    );
+    let since = koushi_diagnostics::test_support::detail_cursor();
+
+    harness.fail_requests("encryption", RequestFailure::RefusedWhileOtherAdvances);
+    harness.wait_status("encryption stalled", is_stalled).await;
+    let seen = harness.wait_status("restarts exhausted", is_failed).await;
+    assert_eq!(seen.len(), 1, "nothing between stalled and failed");
+    assert_eq!(
+        harness.stalled_records(since),
+        full_stall_records("encryption")
+    );
+    let (epoch, room_list_served) = harness
+        .fixture
+        .read(|state| (state.epoch, state.served.get("room-list").copied()));
+    assert!(
+        room_list_served.is_some_and(|served| served > 2),
+        "the room list did advance meanwhile: {room_list_served:?} of {epoch}"
+    );
+    let snapshot = harness.diagnostics.snapshot();
+    assert_eq!(snapshot.lifecycle, crate::SlidingSyncLifecycle::Failed);
+    assert!(!snapshot.connectivity_proven);
+    assert!(snapshot.server_reachable, "a refusal is an answer");
+    assert_eq!(
+        snapshot.consecutive_failure_count,
+        u64::from(restart_budget::MAX_STALLED_RESTARTS) + 2
+    );
+    harness.shutdown().await;
+}
+
+/// The same stall healing by itself: diagnostics return to `Running` when the
+/// encryption connection completes the proof pair after the room list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diagnostics_follow_a_proof_that_encryption_completes() {
+    let mut harness = harness().await;
+    harness.start_running().await;
+    harness.fail_requests("encryption", RequestFailure::RefusedWhileOtherAdvances);
+    harness.wait_status("encryption stalled", is_stalled).await;
+    assert!(!harness.diagnostics.snapshot().connectivity_proven);
+
+    // Hold encryption: the attempt after the pause commits only the room list.
+    harness.reach_a_long_pause().await;
+    while harness.reconciles.try_recv().is_ok() {}
+    harness.fixture.update(|state| state.hold_encryption = true);
+    harness.heal();
+    harness
+        .next_reconcile("room list commits during the stall")
+        .await;
+    // The observer handles the answer to that reconciliation.
+    executor::sleep(restart_budget::stalled_restart_pause(u32::MAX)).await;
+    let snapshot = harness.diagnostics.snapshot();
+    assert_eq!(
+        snapshot.lifecycle,
+        crate::SlidingSyncLifecycle::Reconnecting
+    );
+    assert!(!snapshot.connectivity_proven);
+    assert!(snapshot.consecutive_failure_count >= 6);
+    assert!(harness.drain_statuses().is_empty(), "still stalled");
+
+    harness
+        .fixture
+        .update(|state| state.hold_encryption = false);
+    harness.wait_status("both answered", is_running).await;
+    let snapshot = harness.diagnostics.snapshot();
+    assert_eq!(snapshot.lifecycle, crate::SlidingSyncLifecycle::Running);
+    assert!(snapshot.connectivity_proven);
+    assert_eq!(snapshot.consecutive_failure_count, 0);
+    harness.shutdown().await;
+}
+
+/// A 200 that leaves the position where it was is not progress: the restarts
+/// stay bounded on either connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn answers_without_a_position_advance_do_not_refill_the_budget() {
+    for connection in ["encryption", "room-list"] {
+        let mut harness = harness().await;
+        harness.start_running().await;
+        assert!(
+            harness
+                .fixture
+                .wait(move |state| state.served.contains_key(connection))
+                .await
+        );
+        harness.fail_requests(connection, RequestFailure::RefusedAfterUnchangedPosition);
+        let seen = harness.wait_status(connection, is_failed).await;
+        assert_eq!(
+            harness.fixture.read(|state| state.failed_requests.len()),
+            restart_budget::MAX_STALLED_RESTARTS as usize + 2,
+            "{connection}: {seen:?}"
+        );
+        harness.shutdown().await;
+    }
+}
+
+/// A committed position gives the next stall its full budget again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_position_advance_resets_the_restart_budget() {
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
+    let mut harness = harness().await;
+    harness.start_running().await;
+
+    harness.fail_requests("room-list", RequestFailure::Dropped);
+    harness.wait_status("first stall", is_stalled).await;
+    harness.reach_a_long_pause().await;
+    harness.heal();
+    let seen = harness
+        .wait_status("recovered without a retry", is_running)
+        .await;
+    assert_eq!(seen.len(), 1, "no status while the attempts went on");
+
+    let since = koushi_diagnostics::test_support::detail_cursor();
+    harness.fail_requests("room-list", RequestFailure::Refused);
+    let seen = harness.wait_status("second stall ends", is_failed).await;
+    assert_eq!(seen.len(), 3, "reported as a new loss: {seen:?}");
+    assert_eq!(
+        harness.stalled_records(since),
+        full_stall_records("room_list")
+    );
+    harness.shutdown().await;
+}
+
+/// A transient failure is never given up, so a long outage of the sync
+/// endpoint heals by itself, at the capped pause.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transient_failure_outlasts_the_budget_and_heals() {
+    let _diagnostic_lock = koushi_diagnostics::test_support::lock_async().await;
+    let mut harness = harness().await;
+    harness.start_running().await;
+    let since = koushi_diagnostics::test_support::detail_cursor();
+
+    harness.fail_requests("room-list", RequestFailure::Dropped);
+    let beyond_budget = restart_budget::MAX_STALLED_RESTARTS as usize + 4;
+    assert!(
+        harness
+            .fixture
+            .wait(move |state| state.failed_requests.len() >= beyond_budget)
+            .await
+    );
+    let records = harness.stalled_records(since);
+    assert!(
+        records
+            .iter()
+            .all(|(_, _, decision, _)| *decision != "give_up"),
+        "{records:?}"
+    );
+    harness.reach_a_long_pause().await;
+    harness.heal();
+    let seen = harness.wait_status("healed", is_running).await;
+    assert_eq!(
+        seen.iter().filter(|status| is_stalled(status)).count(),
+        1,
+        "stalled is reported once: {seen:?}"
+    );
+    harness.no_account_message();
+    harness.shutdown().await;
+}
+
+/// The retry action works during a pause too: it replaces the waiting run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_during_a_pause_replaces_the_waiting_run() {
+    let mut harness = harness().await;
+    harness.start_running().await;
+    harness.fail_requests("room-list", RequestFailure::Dropped);
+    harness.wait_status("stalled", is_stalled).await;
+
+    harness.restart().await;
+    harness
+        .wait_status("old run stopped", |status| {
+            matches!(status, SyncLifecycleStatus::Stopped)
+        })
+        .await;
+    // Only now: healed earlier, the waiting run could recover by itself.
+    harness.heal();
+    let seen = harness.wait_status("new run", is_running).await;
+    assert_eq!(seen[0], SyncLifecycleStatus::Starting);
+    harness.shutdown().await;
+}
+
+/// Sign-out and explicit stop: a pause is cancelled and nothing restarts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_during_a_stall_ends_the_restarts() {
+    let mut harness = harness().await;
+    harness.start_running().await;
+    harness.fail_requests("room-list", RequestFailure::Dropped);
+    harness.wait_status("stalled", is_stalled).await;
+
+    harness
+        .command(SyncCommand::Stop {
+            request_id: request_id(2),
+        })
+        .await;
+    harness
+        .wait_status("stopped", |status| {
+            matches!(status, SyncLifecycleStatus::Stopped)
+        })
+        .await;
+    let requests = harness.fixture.read(|state| state.failed_requests.len());
+    // Longer than any pause: a surviving restart would show up.
+    executor::sleep(restart_budget::stalled_restart_pause(u32::MAX) * 3).await;
+    assert_eq!(
+        harness.fixture.read(|state| state.failed_requests.len()),
+        requests
+    );
+    assert!(harness.drain_statuses().is_empty());
+    harness.shutdown().await;
+}
+
+/// #2569 is unchanged during a stall: a rejected token ends it at once through
+/// the session probe and the account's lock flow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_token_during_a_stall_still_locks_the_session() {
+    let mut harness = harness().await;
+    harness.start_running().await;
+    harness.fail_requests("room-list", RequestFailure::Dropped);
+    harness.wait_status("stalled", is_stalled).await;
+
+    harness.fixture.update(|state| {
+        state.sync_fault = SyncFault::Unauthorized { soft_logout: false };
+        state.whoami = WhoamiFault::Unauthorized { soft_logout: false };
+    });
+    harness
+        .wait_status("token rejected during the stall", is_auth_failure)
+        .await;
+    assert!(!harness.credentials_rejected().await);
+    assert_eq!(harness.fixture.read(|state| state.whoami_calls), 1);
     harness.shutdown().await;
 }
 

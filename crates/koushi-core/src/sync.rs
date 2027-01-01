@@ -150,6 +150,11 @@ enum SyncActorControl {
         run_generation: u64,
         reason: &'static str,
     },
+    /// #2894: sync keeps failing without progress while the server answers, so
+    /// restarts are paused between attempts. Sent once per stall.
+    Stalled {
+        run_generation: u64,
+    },
     Recovered {
         run_generation: u64,
     },
@@ -499,6 +504,27 @@ impl SyncActor {
                 self.emit(CoreEvent::Sync(SyncEvent::Reconnecting));
                 self.project_sync_status(SyncLifecycleStatus::Reconnecting {
                     reason: reason.to_owned(),
+                })
+                .await;
+            }
+            SyncActorControl::Stalled { run_generation }
+                if accepts_control(
+                    self.lifecycle,
+                    self.run_generation,
+                    run_generation,
+                    &[
+                        SyncLifecycle::Starting,
+                        SyncLifecycle::Running,
+                        SyncLifecycle::Reconnecting,
+                    ],
+                ) =>
+            {
+                if self.lifecycle != SyncLifecycle::Reconnecting {
+                    self.lifecycle = SyncLifecycle::Reconnecting;
+                    self.emit(CoreEvent::Sync(SyncEvent::Reconnecting));
+                }
+                self.project_sync_status(SyncLifecycleStatus::Reconnecting {
+                    reason: koushi_state::SYNC_REASON_STALLED.to_owned(),
                 })
                 .await;
             }
@@ -1425,6 +1451,76 @@ use error_recovery::{
     decide_error_recovery,
 };
 
+mod restart_budget;
+use restart_budget::{RestartBudget, StalledRestart, decide_stalled_restart, stalled_failure_kind};
+
+/// Pause before the replacement of a worker that ended without an error.
+const TERMINATED_RESTART_PAUSE: Duration = Duration::from_millis(250);
+
+/// #2894: pause between two `/versions` checks that failed, as in the SDK's
+/// own offline mode. Each check already retries with a backoff.
+const SERVER_CHECK_RETRY_PAUSE: Duration = Duration::from_secs(1);
+
+/// #2894: wait until the server answers `/versions`, like the SDK's offline
+/// mode, which the observer has stopped. `false` when the run is stopped.
+async fn wait_until_server_answers(
+    client: &matrix_sdk::Client,
+    observer_stop: &SyncObserverStop,
+) -> bool {
+    let answered = async {
+        loop {
+            let config = matrix_sdk::config::RequestConfig::default()
+                .retry_limit(5)
+                .skip_auth();
+            if client.fetch_server_versions(Some(config)).await.is_ok() {
+                return;
+            }
+            executor::sleep(SERVER_CHECK_RETRY_PAUSE).await;
+        }
+    };
+    if observer_stop.is_requested() {
+        return false;
+    }
+    tokio::select! {
+        biased;
+        _ = observer_stop.notify.notified() => false,
+        () = answered => !observer_stop.is_requested(),
+    }
+}
+
+/// One record per failure without progress, with fixed tokens and counts only.
+fn record_stalled_restart(
+    owner: SyncDiagnosticsOwner,
+    run_generation: u64,
+    origin: SlidingSyncFailureOrigin,
+    failures: u32,
+    decision: StalledRestart,
+) {
+    let origin = match origin {
+        SlidingSyncFailureOrigin::None => "none",
+        SlidingSyncFailureOrigin::RoomList => "room_list",
+        SlidingSyncFailureOrigin::Encryption => "encryption",
+        SlidingSyncFailureOrigin::Supervisor => "supervisor",
+    };
+    trace_sync!(
+        owner,
+        "stalled_restart",
+        [
+            DiagnosticField::count("backend_generation", run_generation),
+            DiagnosticField::token("origin", origin),
+            DiagnosticField::count("failures_without_progress", u64::from(failures)),
+            DiagnosticField::token("decision", decision.token()),
+            DiagnosticField::milliseconds("pause_ms", decision.pause().as_millis()),
+        ],
+        "backend_generation={} origin={} failures_without_progress={} decision={} pause_ms={}",
+        run_generation,
+        origin,
+        failures,
+        decision.token(),
+        decision.pause().as_millis()
+    );
+}
+
 /// #2569: bound on the independent session probe. A probe that does not answer
 /// proves nothing, so it counts as `Unavailable`.
 const SESSION_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1549,6 +1645,12 @@ async fn observe_sync_service(
     // #2569: supervised restarts after a terminal SDK `Error` since this run
     // last proved recovery.
     let mut error_recovery_attempts: u32 = 0;
+    // #2894: failures without progress, and whether this loss was already
+    // reported to the user as stalled.
+    let mut restart_budget = RestartBudget::default();
+    let mut stalled = false;
+    // Whether the restart in progress waited for an answer of the server.
+    let mut restart_after_answer = false;
 
     // #1737: bind the TimelineManager before the room observer (the existing
     // order), then start both immediately instead of waiting for the first
@@ -1804,6 +1906,11 @@ async fn observe_sync_service(
                     reconnecting = false;
                     replacement_recovery = None;
                     error_recovery_attempts = 0;
+                    restart_budget.replacement_proven();
+                    stalled = false;
+                    // #2894: only the full proof. During an encryption stall
+                    // the room list commits on every attempt.
+                    diagnostics.response_committed(run_generation, true);
                     let owner = diagnostics.owner();
                     record_handoff_step(
                         owner,
@@ -1841,7 +1948,6 @@ async fn observe_sync_service(
                         );
                     }
                 }
-                diagnostics.response_committed(run_generation, true);
             }
             Signal::Stopped => return SyncTaskOutcome::Stopped,
             Signal::Closed(reason) => {
@@ -1912,6 +2018,9 @@ async fn observe_sync_service(
                         reconnecting = false;
                         replacement_recovery = None;
                         error_recovery_attempts = 0;
+                        restart_budget.replacement_proven();
+                        stalled = false;
+                        diagnostics.response_committed(run_generation, true);
                         koushi_sdk::record_encryption_sync_lifecycle(
                             koushi_sdk::EncryptionSyncLifecycleOwner::Steady,
                             snapshot,
@@ -1958,6 +2067,9 @@ async fn observe_sync_service(
             Signal::State(state) => {
                 if matches!(state, matrix_sdk_ui::sync_service::State::Running) {
                     first_response.advance(FirstResponsePhase::SyncRunning);
+                    if reconnecting {
+                        diagnostics.workers_restarted(restart_after_answer);
+                    }
                 }
                 if matches!(
                     state,
@@ -1998,15 +2110,99 @@ async fn observe_sync_service(
                     reconnecting
                 );
                 match state {
-                    matrix_sdk_ui::sync_service::State::Offline(error) if !reconnecting => {
-                        diagnostics.sync_offline(classify_sync_service_error(&error));
-                        reconnecting = true;
-                        let _ = control_tx
-                            .send(SyncActorControl::Reconnecting {
-                                run_generation,
-                                reason: "network_offline",
-                            })
-                            .await;
+                    matrix_sdk_ui::sync_service::State::Offline(error) => {
+                        let diagnostic = classify_sync_service_error(&error);
+                        diagnostics.sync_offline(diagnostic);
+                        // The SDK leaves offline mode, and the observer
+                        // restarts below, only after `/versions` answered.
+                        restart_after_answer = true;
+                        if !reconnecting {
+                            reconnecting = true;
+                            let _ = control_tx
+                                .send(SyncActorControl::Reconnecting {
+                                    run_generation,
+                                    reason: "network_offline",
+                                })
+                                .await;
+                        }
+                        // #2894: the SDK restarts as soon as `/versions`
+                        // answers, however often sync itself fails.
+                        let failures = restart_budget.failed(
+                            diagnostic.origin,
+                            sync_service.position_advances().await,
+                            Instant::now(),
+                        );
+                        diagnostics.failures_without_progress(failures);
+                        let decision = decide_stalled_restart(failures, diagnostic.retryability);
+                        record_stalled_restart(
+                            diagnostics.owner(),
+                            run_generation,
+                            diagnostic.origin,
+                            failures,
+                            decision,
+                        );
+                        if decision == StalledRestart::LeaveToSdk {
+                            continue;
+                        }
+                        // Take the restart over from the SDK's offline mode,
+                        // also to end it: no request may follow the last one.
+                        if executor::timeout(SYNC_SERVICE_STOP_TIMEOUT, sync_service.stop())
+                            .await
+                            .is_err()
+                        {
+                            diagnostics.gave_up();
+                            return internal_observer_failure_at(
+                                diagnostics.owner(),
+                                "stalled_service_stop_timeout",
+                                connected,
+                            );
+                        }
+                        // The SDK may have restarted before the stop reached
+                        // it. An end it cannot leave by itself keeps its own
+                        // handling (#2569). `Terminated` would only restart,
+                        // so it does not prolong a run that gives up.
+                        let stopped = state_sub.next_now();
+                        let keeps_own_handling =
+                            matches!(stopped, matrix_sdk_ui::sync_service::State::Error(_))
+                                || (decision != StalledRestart::GiveUp
+                                    && matches!(
+                                        stopped,
+                                        matrix_sdk_ui::sync_service::State::Terminated
+                                    ));
+                        if keeps_own_handling {
+                            pending_state = Some(stopped);
+                            continue;
+                        }
+                        let StalledRestart::Pause(pause) = decision else {
+                            diagnostics.gave_up();
+                            return SyncTaskOutcome::Failed {
+                                kind: stalled_failure_kind(&diagnostic),
+                                ever_connected: connected,
+                            };
+                        };
+                        if !stalled {
+                            stalled = true;
+                            let _ = control_tx
+                                .send(SyncActorControl::Stalled { run_generation })
+                                .await;
+                        }
+                        // `Running` now needs both connections to answer:
+                        // the one that keeps failing may not be the room list.
+                        replacement_recovery = Some(ReplacementRecoveryProof::new(
+                            encryption_readiness.borrow().generation,
+                            last_committed_sequence
+                                .max(committed_all_rooms_response.get().sequence()),
+                        ));
+                        if !replacement_restart_backoff(&observer_stop, pause).await
+                            || !Box::pin(wait_until_server_answers(
+                                &session.client(),
+                                &observer_stop,
+                            ))
+                            .await
+                        {
+                            return SyncTaskOutcome::Stopped;
+                        }
+                        sync_service.start().await;
                     }
                     // #2569: the SDK publishes `Error` after stopping both
                     // workers and never retries on its own, so it is handled
@@ -2055,6 +2251,8 @@ async fn observe_sync_service(
                             RecoveryDecision::Restart { attempt, backoff } => {
                                 // `reconnecting` was set before the probe.
                                 error_recovery_attempts = attempt;
+                                // A restart needs a usable session probe.
+                                restart_after_answer = true;
                                 // Retire the dead workers' evidence: recovery
                                 // needs a fresh room-list response and a new
                                 // encryption generation that received one.
@@ -2100,6 +2298,41 @@ async fn observe_sync_service(
                             koushi_sdk::EncryptionSyncLifecycleStage::Terminated,
                             Duration::ZERO,
                         );
+                        // #2894: a worker that keeps ending before both
+                        // connections answered is the same endless restart.
+                        let failures = restart_budget.failed(
+                            SlidingSyncFailureOrigin::None,
+                            sync_service.position_advances().await,
+                            Instant::now(),
+                        );
+                        diagnostics.sync_offline(SlidingSyncFailureDiagnostic {
+                            origin: SlidingSyncFailureOrigin::Supervisor,
+                            kind: SlidingSyncFailureKind::Internal,
+                            stage: SlidingSyncFailureStage::Supervisor,
+                            ..SlidingSyncFailureDiagnostic::default()
+                        });
+                        diagnostics.failures_without_progress(failures);
+                        restart_after_answer = false;
+                        let decision = decide_stalled_restart(
+                            failures,
+                            SlidingSyncFailureRetryability::Unknown,
+                        );
+                        record_stalled_restart(
+                            diagnostics.owner(),
+                            run_generation,
+                            SlidingSyncFailureOrigin::None,
+                            failures,
+                            decision,
+                        );
+                        if decision == StalledRestart::GiveUp {
+                            diagnostics.gave_up();
+                            return internal_observer_failure_at(
+                                diagnostics.owner(),
+                                "sync_owner_terminated_repeatedly",
+                                connected,
+                            );
+                        }
+                        let newly_lost = !reconnecting;
                         reconnecting = true;
                         let room_response_baseline = last_committed_sequence
                             .max(committed_all_rooms_response.get().sequence());
@@ -2107,15 +2340,22 @@ async fn observe_sync_service(
                             lost.generation,
                             room_response_baseline,
                         ));
-                        let _ = control_tx
-                            .send(SyncActorControl::Reconnecting {
-                                run_generation,
-                                reason: "sync_owner_terminated",
-                            })
-                            .await;
-                        if !replacement_restart_backoff(&observer_stop, Duration::from_millis(250))
-                            .await
-                        {
+                        if newly_lost {
+                            let _ = control_tx
+                                .send(SyncActorControl::Reconnecting {
+                                    run_generation,
+                                    reason: "sync_owner_terminated",
+                                })
+                                .await;
+                        }
+                        if !stalled && decision != StalledRestart::LeaveToSdk {
+                            stalled = true;
+                            let _ = control_tx
+                                .send(SyncActorControl::Stalled { run_generation })
+                                .await;
+                        }
+                        let pause = decision.pause().max(TERMINATED_RESTART_PAUSE);
+                        if !replacement_restart_backoff(&observer_stop, pause).await {
                             return SyncTaskOutcome::Stopped;
                         }
                         sync_service.start().await;
