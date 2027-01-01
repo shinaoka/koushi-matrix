@@ -175,6 +175,8 @@ export type SyncPresentation = {
   detail: string | null;
   ariaLabel: string;
   restartable: boolean;
+  /** Whether sync needs the user's "retry now" (`restart_sync`). */
+  offersRetry: boolean;
 };
 
 // ===== Constants =====
@@ -248,7 +250,8 @@ export function syncStatePresentation(
           label: t("sync.starting"),
           detail: null,
           ariaLabel: t("sync.starting"),
-          restartable: false
+          restartable: false,
+          offersRetry: false
         };
       case "running":
         return {
@@ -256,7 +259,8 @@ export function syncStatePresentation(
           label: t("sync.running"),
           detail: null,
           ariaLabel: t("sync.running"),
-          restartable: false
+          restartable: false,
+          offersRetry: false
         };
       case "stopped":
       default:
@@ -265,7 +269,8 @@ export function syncStatePresentation(
           label: t("sync.stopped"),
           detail: null,
           ariaLabel: t("sync.stopped"),
-          restartable: true
+          restartable: true,
+          offersRetry: false
         };
     }
   }
@@ -279,7 +284,9 @@ export function syncStatePresentation(
       ariaLabel: detail
         ? t("sync.reconnectingWithReason", { reason: detail })
         : t("sync.reconnecting"),
-      restartable: sync.reconnecting !== "sync_failed_auth"
+      restartable: sync.reconnecting !== "sync_failed_auth",
+      // Mirrors `SyncState::offers_retry`: other reconnects heal by themselves.
+      offersRetry: sync.reconnecting === "sync_stalled"
     };
   }
 
@@ -289,7 +296,8 @@ export function syncStatePresentation(
     label: t("sync.failed"),
     detail,
     ariaLabel: detail ? t("sync.failedWithReason", { reason: detail }) : t("sync.failed"),
-    restartable: sync.failed !== "sync_failed_auth"
+    restartable: sync.failed !== "sync_failed_auth",
+    offersRetry: sync.failed !== "sync_failed_auth"
   };
 }
 
@@ -299,6 +307,8 @@ function syncReasonLabel(reason: string | null | undefined): string | null {
       return t("sync.reasonNetworkOffline");
     case "network_error":
       return t("sync.reasonNetworkError");
+    case "sync_stalled":
+      return t("sync.reasonStalled");
     case "sync_failed_http":
       return t("sync.reasonHttp");
     case "sync_failed_auth":
