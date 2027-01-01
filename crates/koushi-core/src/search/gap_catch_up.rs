@@ -940,7 +940,7 @@ async fn receipts_for_inactive_threads_are_counted_and_reported_without_content(
                         factory(room.room_id)
                             .read_receipts()
                             .add(
-                                &event_id("newer", 0),
+                                event_id("newer", 0),
                                 own,
                                 ReceiptType::Read,
                                 ReceiptThread::Unthreaded,
