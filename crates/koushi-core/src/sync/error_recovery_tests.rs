@@ -655,8 +655,15 @@ impl Harness {
         context: &str,
         want: impl Fn(&SyncLifecycleStatus) -> bool,
     ) -> Vec<SyncLifecycleStatus> {
+        let deadline = executor::Instant::now() + STATUS_DEADLINE;
         let mut seen = Vec::new();
         loop {
+            // A status that keeps flipping must fail the test, not hang it.
+            assert!(
+                executor::Instant::now() < deadline,
+                "{context}: not reached after {} statuses",
+                seen.len()
+            );
             let status = self.next_status(context).await;
             let done = want(&status);
             seen.push(status);

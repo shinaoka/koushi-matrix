@@ -226,7 +226,7 @@ fn stalled_sync_offers_a_retry_without_repeated_ui_events() {
 
     assert_eq!(
         project(&mut state, reconnecting(SYNC_REASON_STALLED)),
-        [ui_event.clone()]
+        std::slice::from_ref(&ui_event)
     );
     assert!(state.sync.offers_retry());
     assert!(project(&mut state, reconnecting(SYNC_REASON_STALLED)).is_empty());
