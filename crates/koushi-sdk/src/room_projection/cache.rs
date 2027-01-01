@@ -552,6 +552,14 @@ impl RoomListProjectionState {
             let needs_order = facts.contains(&RoomListFact::SpaceOrder);
 
             if needs_full {
+                // Capture the signature before the projection awaits. The room
+                // can change while the projection is reading it (sync updates
+                // land on the SDK room asynchronously); a signature read after
+                // the awaits could then be newer than the projected summary
+                // and make the cache believe the stale summary is current.
+                // Keeping the pre-projection signature means any concurrent
+                // change is still detected by the next entries wake.
+                let projected_signature = room_signature(&room);
                 let mode = if needs_mode
                     || !is_space && !self.rooms.contains_key(&room_id)
                     || is_space && !self.spaces.contains_key(&room_id)
@@ -583,7 +591,7 @@ impl RoomListProjectionState {
                 if is_space {
                     let (space, complete_members) =
                         project_space_full(&room, &room_id, &mut counters).await;
-                    let mut signature = room_signature(&room);
+                    let mut signature = projected_signature;
                     if !needs_access && let Some(previous) = cached_signature.as_ref() {
                         signature.update_access_from(previous);
                     }
@@ -608,7 +616,7 @@ impl RoomListProjectionState {
                             &mut counters,
                         )
                         .await;
-                    let mut signature = room_signature(&room);
+                    let mut signature = projected_signature;
                     if !needs_access && let Some(previous) = cached_signature.as_ref() {
                         signature.update_access_from(previous);
                     }

@@ -5668,6 +5668,29 @@ pub(super) async fn wait_for_edit_diff(
     edited_body: &str,
     label: &str,
 ) -> Result<(), String> {
+    wait_for_edit_diff_inner(conn, key, Some(request_id), event_id, edited_body, label).await
+}
+
+/// Wait for another session's timeline to observe an edit, confirming the
+/// server committed the edit before the scenario moves on to a later stage.
+pub(super) async fn wait_for_remote_edit_diff(
+    conn: &mut CoreConnection,
+    key: &TimelineKey,
+    event_id: &str,
+    edited_body: &str,
+    label: &str,
+) -> Result<(), String> {
+    wait_for_edit_diff_inner(conn, key, None, event_id, edited_body, label).await
+}
+
+async fn wait_for_edit_diff_inner(
+    conn: &mut CoreConnection,
+    key: &TimelineKey,
+    request_id: Option<koushi_protocol::ids::RequestId>,
+    event_id: &str,
+    edited_body: &str,
+    label: &str,
+) -> Result<(), String> {
     let deadline = QaEventDeadline::after(Duration::from_secs(60));
     let mut seen = EditDiffTally::new();
     loop {
@@ -5697,7 +5720,7 @@ pub(super) async fn wait_for_edit_diff(
             CoreEvent::OperationFailed {
                 request_id: ev_id,
                 failure,
-            } if ev_id == request_id => {
+            } if Some(ev_id) == request_id => {
                 return Err(format!("{label}: edit operation failed: {failure:?}"));
             }
             _ => continue,
@@ -5713,6 +5736,27 @@ pub(super) async fn wait_for_redact_diff(
     conn: &mut CoreConnection,
     key: &TimelineKey,
     request_id: koushi_protocol::ids::RequestId,
+    label: &str,
+) -> Result<(), String> {
+    wait_for_redact_diff_inner(conn, key, Some(request_id), label).await
+}
+
+/// Wait for another session's timeline to observe a redaction, confirming the
+/// server committed the redaction before the scenario moves on to a later
+/// stage. A pending own redaction can land after a later message from someone
+/// else and act as an implicit read receipt for that message.
+pub(super) async fn wait_for_remote_redact_diff(
+    conn: &mut CoreConnection,
+    key: &TimelineKey,
+    label: &str,
+) -> Result<(), String> {
+    wait_for_redact_diff_inner(conn, key, None, label).await
+}
+
+async fn wait_for_redact_diff_inner(
+    conn: &mut CoreConnection,
+    key: &TimelineKey,
+    request_id: Option<koushi_protocol::ids::RequestId>,
     label: &str,
 ) -> Result<(), String> {
     let deadline = QaEventDeadline::after(Duration::from_secs(60));
@@ -5745,7 +5789,7 @@ pub(super) async fn wait_for_redact_diff(
             CoreEvent::OperationFailed {
                 request_id: ev_id,
                 failure,
-            } if ev_id == request_id => {
+            } if Some(ev_id) == request_id => {
                 return Err(format!("{label}: redact operation failed: {failure:?}"));
             }
             _ => continue,
