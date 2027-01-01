@@ -2082,27 +2082,25 @@ export function checkCoreSearchStartupDelay() {
 
 export function checkCoreSearchPageSingleFetch() {
   const rule = "core.search.page_single_fetch";
-  const body = coreItemBody("search_crawler.rs", "async fn run_history_crawl_page");
+  const body = coreItemBody("search_crawler.rs", "async fn run_crawl_turn");
   const failures = [];
-  const fetchesOnePage = body?.includes("result = room.messages(options)")
-    || /event_cache\s*\.pagination\(\)[\s\S]*run_backwards_once\(/.test(body ?? "");
-  if (!fetchesOnePage) failures.push(sourceContractFailure(rule, "crawler page does not fetch one paginated history page"));
+  // One request site, for the gap taken from the checkpoint at the start, and
+  // no pagination of the room (#2724).
+  const fetchSites = body?.match(/resolve_persisted_gap\(/g)?.length ?? 0;
+  if (fetchSites !== 1 || !body?.includes("gap_to_resolve.take()")) failures.push(sourceContractFailure(rule, "crawler page does not ask the server about one gap once"));
+  if (/run_backwards|\.messages\(/.test(body ?? "")) failures.push(sourceContractFailure(rule, "crawler page paginates the room"));
   if (body?.includes("loop {")) failures.push(sourceContractFailure(rule, "crawler page loops through room history"));
   return failures;
 }
 
 export function checkCoreSearchPageWorkKind() {
   const rule = "core.search.page_work_kind";
-  const body = coreItemBody("search_crawler.rs", "async fn run_history_crawl_page");
+  const body = coreItemBody("search_crawler.rs", "async fn run_crawl_turn");
   const acquire = body?.indexOf(".acquire_crawl_page(") ?? -1;
-  const fetches = [
-    body?.indexOf("result = room.messages(options)") ?? -1,
-    body?.indexOf(".event_cache()") ?? -1,
-  ].filter((index) => index >= 0);
-  const pageFetch = fetches.length > 0 ? Math.min(...fetches) : -1;
+  const pageFetch = body?.indexOf("resolve_persisted_gap(") ?? -1;
   return acquire >= 0 && pageFetch >= 0 && acquire < pageFetch
     ? []
-    : [sourceContractFailure(rule, "crawler page acquires search-crawl work after its paginated history fetch")];
+    : [sourceContractFailure(rule, "crawler page acquires search-crawl work after its history fetch")];
 }
 
 export function checkCoreSearchPageStartupTrace() {
