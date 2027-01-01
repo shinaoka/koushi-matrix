@@ -2522,3 +2522,23 @@ two tests that hung use the helper so far.
 Upstream report for `LukeMathWalker/wiremock-rs` (not posted): the destructors
 should not poll tokio's budgeted locks under a foreign executor. Wrapping the
 future in `tokio::task::unconstrained` before `block_on` is enough.
+
+## 2026-12-31 (#1714): limited-sync shrink drops unread counts of unloaded events
+
+On Tuwunel every sync response arrives with `timeline.limited = true` and a
+gap, so `RoomEventCacheState::handle_sync` calls
+`shrink_to_last_reloaded_chunk` after each batch. That unloads every resident
+chunk before the last one, without marking the unread counts partial as the
+#2614 trim/unload paths do. The next sync recomputes the counts from the smaller
+resident window, so an unread message pushed out of the last chunk (for example
+by the 125 hidden `m.room.server_acl` updates in `hidden_state_acl`) silently
+turns an unread count of 1 into 0.
+
+The fork branch `koushi/1714-limited-sync-unread-partial` (commit `88d53d8a0`,
+based on the pinned `80e3489e0`) sets `unread_counts_partial = true` before the
+limited-sync shrink, so the next sync carries the previous counts over instead
+of recomputing them without the unloaded events. Local `hidden_state_acl` on
+Tuwunel then passes repeatedly where it failed intermittently before.
+
+Upstreaming intent: propose the one-line state fix upstream and drop the fork
+commit once an equivalent fix lands. The upstream report has not been opened.

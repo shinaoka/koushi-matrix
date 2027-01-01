@@ -55,9 +55,10 @@ use super::scenario_timeline::{
     run_live_signals_stage, run_media_stage, run_scheduled_send_stage, run_send_queue_stage,
     run_timeline_reconnect_scenario, run_timeline_stress_replay_stage, run_timeline_stress_stage,
     thread_initial_items_need_paginate_backfill, unsubscribe_timeline_for_qa, wait_for_edit_diff,
-    wait_for_redact_diff, wait_for_room_thread_summary_and_chip_unread,
-    wait_for_room_timeline_thread_summary, wait_for_thread_panel_and_room_summary,
-    wait_for_thread_reply_item, wait_for_timeline_navigation,
+    wait_for_redact_diff, wait_for_remote_edit_diff, wait_for_remote_redact_diff,
+    wait_for_room_thread_summary_and_chip_unread, wait_for_room_timeline_thread_summary,
+    wait_for_thread_panel_and_room_summary, wait_for_thread_reply_item,
+    wait_for_timeline_navigation,
 };
 use super::scenario_user_verification::run_user_verification_stage;
 use super::viewport_observation::{
@@ -1036,6 +1037,14 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             "edit msg1",
         )
         .await?;
+        wait_for_remote_edit_diff(
+            &mut conn_b,
+            &key_b,
+            &event1_id,
+            "Phase 5 QA message 1 EDITED",
+            "B observes edit msg1",
+        )
+        .await?;
         println!("edit_msg1=ok");
 
         // A redacts message 2 — assert removal or redacted-state diff.
@@ -1050,6 +1059,7 @@ pub(super) async fn run_async(config: QaConfig, scenario: QaScenario) -> Result<
             .map_err(|e| format!("submit redact msg2: {e}"))?;
 
         wait_for_redact_diff(&mut conn_a, &key_a, redact2_id, "redact msg2").await?;
+        wait_for_remote_redact_diff(&mut conn_b, &key_b, "B observes redact msg2").await?;
         println!("redact_msg2=ok");
 
         run_hide_redacted_stage(&mut conn_a, &key_a).await?;
