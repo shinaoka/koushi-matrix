@@ -5,6 +5,7 @@ edition = "2024"
 license.workspace = true
 
 [dependencies]
+koushi-core-projection = { path = "../koushi-core-projection" }
 koushi-diagnostics = { path = "../koushi-diagnostics" }
 koushi-protocol = { path = "../koushi-protocol" }
 koushi-sdk = { path = "../koushi-sdk" }

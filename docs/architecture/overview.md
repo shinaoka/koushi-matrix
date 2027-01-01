@@ -70,6 +70,7 @@ koushi-protocol                     neutral command/event/state-update DTOs
         |  typed runtime boundary
 koushi-core                         the ONLY production runtime owner
         |  actors own SDK handles, tasks, policy, projection
+koushi-core-projection             pure projection rules, re-exported by Core
 koushi-sdk                         thin matrix-rust-sdk adapter
 koushi-store                       credential + encrypted-file persistence
 koushi-state                        pure reducer + snapshot DTOs
@@ -261,6 +262,10 @@ Crate responsibilities:
   event requests, and for the local fallback timer that routes due Local-handle
   items back through the normal outbound send queue; the GUI never owns
   delayed-send timers or Matrix delayed-event API calls.
+- `koushi-core-projection` — pure rules that turn Core's state into what
+  consumers receive; today the state delta. It depends only on `koushi-state`
+  and `koushi-protocol`, never on `koushi-core`, which re-exports it. See
+  [State and event projection](#state-and-event-projection).
 - `koushi-store` — native persistence leaf for credential backend selection,
   the encrypted credential-vault file, and the shared encrypted-file envelope.
   It depends on app-owned identity/key/state types and diagnostics but has no
@@ -382,7 +387,8 @@ contracts. Paths are relative to `crates/` unless they start with `spikes/` or
 Three pure rules stand between Core's state and every consumer. They are
 synchronous, perform no I/O, and use no SDK, Tokio, GPUI or Tauri type.
 
-- **State delta.** `build_state_delta` (`koushi-core/src/state_delta.rs`)
+- **State delta.** `build_state_delta`
+  (`koushi-core-projection/src/state_delta.rs`, re-exported by `koushi-core`)
   compares the last published `AppState` with the current one and returns a
   `StateDelta` holding only the changed slices, or `None`. It also recomputes
   derived slices such as the sidebar. `audit_app_state_delta_slices`
@@ -413,8 +419,10 @@ the `ListOp` values that the GPUI list has to mirror.
 
 ### Proposed projection packages (#2899)
 
-Status: proposed. Neither package exists yet, and the paths above stay correct
-until the move that changes them, which updates this document in the same PR.
+Status: in progress. `koushi-core-projection` exists and holds the state delta;
+event projection, the visibility rule and `koushi-gpui-timeline` are still
+proposed. The paths above are the current ones, and each later move updates them
+in the same PR.
 [#2899](https://github.com/shinaoka/koushi-matrix/issues/2899) holds the
 measurements and acceptance criteria.
 
@@ -454,10 +462,11 @@ Rules for the moves:
   `CoreConnection` and stay in Core. The app keeps the tests that need Core's
   link extraction or formula rendering.
 - The dependency checks (`scripts/check-domain-crate-platform-deps.mjs`,
-  `scripts/check-leaf-crate-boundaries.mjs`) gain the new packages, and
+  `scripts/check-leaf-crate-boundaries.mjs`) cover `koushi-core-projection` and
+  gain the native package with its move.
   `checkCoreIntegrationNoLegacyModeVocabulary` in
-  `scripts/check-rust-test-structure.mjs` follows `state_delta.rs` to its new
-  path.
+  `scripts/check-rust-test-structure.mjs` reads `state_delta.rs` from the new
+  package.
 
 Order: state delta first, then event projection with the visibility rule, then
 the native timeline model, then formatting and link parsing. Each is its own PR.

@@ -66,7 +66,6 @@ pub mod session_check_diagnostics;
 pub mod settings;
 mod sliding_sync_diagnostics;
 pub(crate) mod startup_trace;
-pub mod state_delta;
 pub mod store;
 pub mod sync;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -92,6 +91,8 @@ pub use direct_operations::{
     DirectRetryKey, DirectThreadPaneOutcome, DirectThreadReplyOutcome, FetchedAttachment,
     RoomMessagesFailure, StagedAssistantDraft,
 };
+// #2899: pure projections live in their own crate; the original paths stay valid.
+pub use koushi_core_projection::state_delta;
 pub use koushi_protocol::command::*;
 pub use koushi_protocol::event::*;
 pub use koushi_protocol::failure::*;

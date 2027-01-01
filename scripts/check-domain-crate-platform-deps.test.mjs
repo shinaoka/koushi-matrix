@@ -5,6 +5,7 @@ import { test } from "node:test";
 
 import {
   BANNED_PLATFORM_DEPS,
+  BANNED_PROJECTION_DEPS,
   scanManifest
 } from "./check-domain-crate-platform-deps.mjs";
 
@@ -37,4 +38,22 @@ serde = "1"
 koushi-state = { path = "../koushi-state" }
 `;
   assert.deepEqual(scanManifest(manifest, BANNED_PLATFORM_DEPS), []);
+});
+
+test("the projection crate may not depend on Core, an SDK, a runtime or a toolkit", () => {
+  const manifest = `
+[dependencies]
+koushi-protocol = { path = "../koushi-protocol" }
+koushi-state = { path = "../koushi-state" }
+koushi-core = { path = "../koushi-core" }
+matrix-sdk = { workspace = true }
+
+[dev-dependencies]
+tokio = "1"
+gpui = "0.2"
+`;
+  assert.deepEqual(
+    scanManifest(manifest, BANNED_PROJECTION_DEPS).map(({ dep }) => dep),
+    ["koushi-core", "matrix-sdk", "tokio", "gpui"]
+  );
 });

@@ -3,8 +3,9 @@
  * check-domain-crate-platform-deps.mjs
  *
  * Verifies that pure/domain crates do NOT directly depend on platform/OS
- * crates. The public koushi-protocol crate additionally forbids Matrix SDK,
- * Tauri, and async-runtime dependencies.
+ * crates. The public koushi-protocol crate and koushi-core-projection
+ * additionally forbid Matrix SDK, Tauri, and async-runtime dependencies;
+ * koushi-core-projection also forbids GPUI and koushi-core itself.
  *
  * Coverage: ALL dependency tables are scanned to prevent a platform crate from
  * sneaking in through a target-specific or build dep:
@@ -86,7 +87,16 @@ const BANNED_PROTOCOL_DEPS = [
   "tauri-build",
 ];
 
-// State/key/protocol are sync and pure. Core confines Tokio to its
+// #2899: the projection rules are consumed by Core and must not point back to it.
+export const BANNED_PROJECTION_DEPS = [
+  ...BANNED_PROTOCOL_DEPS,
+  "gpui",
+  "koushi-core",
+  "koushi-sdk",
+  "koushi-store",
+];
+
+// State/key/protocol/projection are sync and pure. Core confines Tokio to its
 // executor/channel plumbing but may not directly regain an OS/platform crate.
 const DOMAIN_CRATES = [
   { name: "koushi-state", banned: BANNED_PLATFORM_DEPS },
@@ -96,6 +106,7 @@ const DOMAIN_CRATES = [
   },
   { name: "koushi-key", banned: BANNED_PLATFORM_DEPS },
   { name: "koushi-protocol", banned: BANNED_PROTOCOL_DEPS },
+  { name: "koushi-core-projection", banned: BANNED_PROJECTION_DEPS },
 ];
 
 /**

@@ -1518,6 +1518,11 @@ function coreItemBody(relativePath, marker) {
   return rustItemBody(coreSource(relativePath), marker);
 }
 
+function coreProjectionSource(relativePath) {
+  const fileName = `crates/koushi-core-projection/src/${relativePath}`;
+  return productionOnly(readRustSource(fileName), fileName);
+}
+
 function protocolSource(relativePath) {
   const fileName = `crates/koushi-protocol/src/${relativePath}`;
   return productionOnly(readRustSource(fileName), fileName);
@@ -4223,7 +4228,8 @@ export function checkCoreIntegrationNoLegacyModeVocabulary() {
   const rule = "core.integration.no_legacy_mode_vocabulary";
   const source = [
     protocolSource("event.rs"),
-    ...["state_delta.rs", "sync.rs", "room.rs"].map(coreSource)
+    coreProjectionSource("state_delta.rs"),
+    ...["sync.rs", "room.rs"].map(coreSource)
   ].join("\n");
   const failures = [];
   for (const marker of ["SyncBackendKind", "LegacySync", "ModeChanged", "SyncMode", "sync_mode", "RoomListSource::Legacy", "RoomListSource::SyncService"]) if (source.includes(marker)) failures.push(sourceContractFailure(rule, `legacy sync vocabulary remains: ${marker}`));

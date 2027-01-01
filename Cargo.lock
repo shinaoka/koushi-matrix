@@ -3313,6 +3313,7 @@ dependencies = [
  "getrandom 0.3.4",
  "image",
  "jiff 0.2.37",
+ "koushi-core-projection",
  "koushi-diagnostics",
  "koushi-key",
  "koushi-media",
@@ -3339,6 +3340,15 @@ dependencies = [
  "url",
  "vodozemac",
  "wiremock",
+]
+
+[[package]]
+name = "koushi-core-projection"
+version = "0.1.0"
+dependencies = [
+ "koushi-protocol",
+ "koushi-state",
+ "serde_json",
 ]
 
 [[package]]
