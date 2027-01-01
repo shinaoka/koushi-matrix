@@ -8190,7 +8190,7 @@ stateDiagram-v2
 - Persist failures do not roll back the in-memory product state. They clear the
   pending save and record a recoverable error so the UI can surface retry/status
   later without inventing product semantics.
-- Density defaults to Comfortable; sidebar category defaults to Rooms; collapse
+- Density defaults to Compact; sidebar category defaults to Rooms; collapse
   flags default open; recent emoji is a stable distinct MRU capped at 24. Legacy
   settings JSON backfills all four defaults before projection.
 - `SidebarScopeSettings` holds the per-scope Rooms, DMs, and Low priority

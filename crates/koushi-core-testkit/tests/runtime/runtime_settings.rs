@@ -62,7 +62,7 @@ async fn legacy_settings_import_persists_once_and_ignores_replay() {
             request_id,
             patch: SettingsPatch {
                 appearance: Some(AppearanceSettings {
-                    density: DisplayDensity::Compact,
+                    density: DisplayDensity::Comfortable,
                     ..AppearanceSettings::default()
                 }),
                 ..SettingsPatch::default()
@@ -73,7 +73,7 @@ async fn legacy_settings_import_persists_once_and_ignores_replay() {
 
     assert_eq!(
         connection.snapshot().settings.values.appearance.density,
-        DisplayDensity::Compact
+        DisplayDensity::Comfortable
     );
     assert!(
         connection
@@ -89,7 +89,7 @@ async fn legacy_settings_import_persists_once_and_ignores_replay() {
             request_id: replay_id,
             patch: SettingsPatch {
                 appearance: Some(AppearanceSettings {
-                    density: DisplayDensity::Comfortable,
+                    density: DisplayDensity::Default,
                     ..AppearanceSettings::default()
                 }),
                 ..SettingsPatch::default()
@@ -101,7 +101,7 @@ async fn legacy_settings_import_persists_once_and_ignores_replay() {
     let persisted = SettingsStore::new(data_dir.path())
         .load()
         .expect("load imported settings");
-    assert_eq!(persisted.appearance.density, DisplayDensity::Compact);
+    assert_eq!(persisted.appearance.density, DisplayDensity::Comfortable);
     assert!(persisted.legacy_frontend_preferences_imported);
 }
 

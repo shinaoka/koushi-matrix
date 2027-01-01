@@ -349,12 +349,12 @@ fn appearance_patch_accepts_density_without_replacing_theme() {
     values.apply_patch(SettingsPatch {
         appearance: Some(AppearanceSettings {
             theme: theme.clone(),
-            density: DisplayDensity::Compact,
+            density: DisplayDensity::Comfortable,
         }),
         ..SettingsPatch::default()
     });
     assert_eq!(values.appearance.theme, theme);
-    assert_eq!(values.appearance.density, DisplayDensity::Compact);
+    assert_eq!(values.appearance.density, DisplayDensity::Comfortable);
 }
 
 /// Issue #960: `raw_name` is additive. A snapshot written before the field

@@ -477,9 +477,9 @@ fn compact_is_selected_on_first_launch_and_choice_survives_restart(cx: &mut Test
                 [Some(true), Some(false), Some(false)],
             ),
             (
-                "density-2",
-                DisplayDensity::Comfortable,
-                [Some(false), Some(false), Some(true)],
+                "density-1",
+                DisplayDensity::Default,
+                [Some(false), Some(true), Some(false)],
             ),
         ] {
             vcx.update(|window, cx| window.click(id, cx));
@@ -495,12 +495,35 @@ fn compact_is_selected_on_first_launch_and_choice_survives_restart(cx: &mut Test
         let (store, vcx) = open_density_dialog(cx, &dir);
         assert_eq!(
             vcx.read(|cx| store.read(cx).state().settings.values.appearance.density),
+            DisplayDensity::Default
+        );
+        assert_eq!(
+            density_selected(vcx),
+            [Some(false), Some(true), Some(false)],
+            "a restart restores the chosen Default density"
+        );
+        vcx.update(|window, cx| window.click("density-2", cx));
+        wait_for_density(vcx, &store, DisplayDensity::Comfortable);
+        settle(vcx);
+        assert_eq!(
+            density_selected(vcx),
+            [Some(false), Some(false), Some(true)],
+            "choosing Comfortable after restart selects it"
+        );
+        vcx.update(|_, cx| store.update(cx, |store, _| store.shutdown()));
+        vcx.update(|window, _| window.remove_window());
+    }
+
+    {
+        let (store, vcx) = open_density_dialog(cx, &dir);
+        assert_eq!(
+            vcx.read(|cx| store.read(cx).state().settings.values.appearance.density),
             DisplayDensity::Comfortable
         );
         assert_eq!(
             density_selected(vcx),
             [Some(false), Some(false), Some(true)],
-            "a restart restores the chosen density"
+            "a restart restores the chosen Comfortable density"
         );
     }
 }
