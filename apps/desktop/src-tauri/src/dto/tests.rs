@@ -232,7 +232,7 @@ fn frontend_snapshot_serializes_to_the_typescript_contract() {
     );
     assert_eq!(
         value["state"]["domain"]["settings"]["values"]["appearance"]["density"],
-        json!("comfortable")
+        json!("compact")
     );
     assert_eq!(
         value["state"]["domain"]["settings"]["values"]["sidebar"]["category"],

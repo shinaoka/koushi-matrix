@@ -170,7 +170,7 @@ async fn failed_account_settings_load_does_not_commit_legacy_import_marker() {
             request_id: connection.next_request_id(),
             patch: SettingsPatch {
                 appearance: Some(AppearanceSettings {
-                    density: DisplayDensity::Compact,
+                    density: DisplayDensity::Comfortable,
                     ..AppearanceSettings::default()
                 }),
                 notifications: Some(NotificationSettings::default()),
@@ -184,7 +184,7 @@ async fn failed_account_settings_load_does_not_commit_legacy_import_marker() {
         .load()
         .expect("load shared settings");
     assert!(!persisted.legacy_frontend_preferences_imported);
-    assert_eq!(persisted.appearance.density, DisplayDensity::Comfortable);
+    assert_eq!(persisted.appearance.density, DisplayDensity::Compact);
     assert_eq!(
         std::fs::read(&account_settings_file).expect("account settings remain untouched"),
         b"corrupt account settings"
