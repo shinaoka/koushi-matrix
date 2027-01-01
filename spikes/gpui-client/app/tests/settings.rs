@@ -19,13 +19,13 @@ use koushi_gpui_bridge::{
     state::{
         AppState, AuthSecret, DisplayDensity, SecureBackupFailureDetail, SecureBackupFailureStage,
         SecureBackupFailureTransport, SecureBackupGateFailureKind, SecureBackupGateState,
-        SessionAuthenticationMethod, SessionInfo, SessionState,
+        SessionAuthenticationMethod, SessionInfo, SessionState, SyncState,
     },
 };
 use koushi_gpui_client::{
     i18n::t,
     settings::{Page, SettingsDialog},
-    store::Store,
+    store::{DispatchedCommand, Store},
 };
 use koushi_key::InMemoryCredentialBackend;
 
@@ -711,6 +711,102 @@ fn the_sessions_page_renders_not_checked_server_hint_backup_not_ready_and_runtim
     }
     assert!(!painted(&shown, "ownSessions.none"), "{shown:?}");
     assert!(!painted(&shown, "sessionStatus.backupReady"), "{shown:?}");
+}
+
+/// #2894: the sync warning offers a retry exactly when Core does, and neither
+/// button offers a restart that a new sign-in must replace.
+#[gpui::test]
+fn the_sync_warning_offers_a_retry_that_restarts_sync(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
+    let reconnecting = |reason: &str| SyncState::Reconnecting {
+        reason: reason.into(),
+    };
+    let failed = |reason: &str| SyncState::Failed {
+        reason: reason.into(),
+    };
+    for (tag, sync, reason, retry, restart) in [
+        (
+            "sync-offline",
+            reconnecting("network_offline"),
+            "sync.reasonNetworkOffline",
+            false,
+            true,
+        ),
+        (
+            "sync-stalled",
+            reconnecting("sync_stalled"),
+            "sync.reasonStalled",
+            true,
+            true,
+        ),
+        (
+            "sync-failed",
+            failed("sync_failed_internal"),
+            "sync.reasonInternal",
+            true,
+            true,
+        ),
+        (
+            "sync-auth",
+            failed("sync_failed_auth"),
+            "sync.reasonAuth",
+            false,
+            false,
+        ),
+    ] {
+        let mut state = AppState::default();
+        state.session = SessionState::Ready(SessionInfo {
+            homeserver: "https://example.invalid".into(),
+            user_id: "@member:example.invalid".into(),
+            device_id: "DEVICE".into(),
+            authentication_method: SessionAuthenticationMethod::Password,
+        });
+        state.sync = sync;
+        let dir =
+            std::env::temp_dir().join(format!("koushi-gpui-settings-{tag}-{}", std::process::id()));
+        let (bridge, rx) = Bridge::start(dir).unwrap();
+        drop(rx);
+        let msgs = futures::stream::iter(vec![BridgeMsg::State(Arc::new(state))]);
+        let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+        // The page without its dialog, which would scroll the warning away.
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                koushi_gpui_client::settings::SessionsPage::new(store.clone(), window, cx)
+            });
+            Root::new(view, window, cx)
+        });
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(1600.)));
+        settle(cx);
+        let shown: Vec<String> = cx.update(|window, _| {
+            texts(window)
+                .iter()
+                .map(|line| line.text().to_string())
+                .collect()
+        });
+        let reason = t(reason);
+        assert!(
+            shown.iter().any(|line| line.contains(reason.as_ref())),
+            "{tag}: {shown:?}"
+        );
+        assert_eq!(exists(cx, "runtime-alert-retry-sync"), retry, "{tag}");
+        assert_eq!(exists(cx, "restart-sync"), restart, "{tag}");
+        if !retry {
+            continue;
+        }
+        store.update(cx, |store, _| store.clear_dispatched_commands());
+        cx.update(|window, cx| window.click("runtime-alert-retry-sync", cx));
+        cx.run_until_parked();
+        let commands = store.read_with(cx, |store, _| store.dispatched_commands().to_vec());
+        assert!(
+            matches!(
+                commands.as_slice(),
+                [DispatchedCommand::Other(command)] if command.starts_with("Sync(Restart")
+            ),
+            "{tag}: {commands:?}"
+        );
+    }
 }
 
 #[gpui::test]

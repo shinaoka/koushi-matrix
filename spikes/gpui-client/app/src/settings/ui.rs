@@ -24,11 +24,7 @@ pub fn send(
     action: impl Into<SharedString>,
     build: impl FnOnce(RequestId) -> CoreCommand,
 ) -> RequestId {
-    store.update(cx, |store, _| {
-        let request = store.bridge().send(build);
-        store.watch(request, action);
-        request
-    })
+    store.update(cx, |store, _| store.send_watched(action, build))
 }
 
 /// A labelled switch with an optional explanation under it.

@@ -8,8 +8,23 @@ import {
   formatTime,
   graphemeCount,
   hasScheduledSendPersistenceFailure,
-  roomAccessTooltipLabel
+  roomAccessTooltipLabel,
+  syncStatePresentation
 } from "./uiShared";
+
+describe("sync retry offer (#2894)", () => {
+  it("offers a retry for a stalled or failed sync only", () => {
+    expect(syncStatePresentation({ reconnecting: "sync_stalled" })).toMatchObject({
+      state: "reconnecting",
+      detail: t("sync.reasonStalled"),
+      offersRetry: true
+    });
+    expect(syncStatePresentation({ failed: "sync_failed_internal" }).offersRetry).toBe(true);
+    expect(syncStatePresentation({ failed: "sync_failed_auth" }).offersRetry).toBe(false);
+    expect(syncStatePresentation({ reconnecting: "network_offline" }).offersRetry).toBe(false);
+    expect(syncStatePresentation("running").offersRetry).toBe(false);
+  });
+});
 
 describe("scheduled-send persistence failure (#1159)", () => {
   it("matches only Core's local-save failure code", () => {

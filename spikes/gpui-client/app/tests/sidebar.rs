@@ -13,9 +13,12 @@ use gpui_kit::{
 };
 use koushi_gpui_bridge::{
     Bridge, BridgeMsg,
-    state::{AppState, RoomSummary, SIDEBAR_HOME_SCOPE_KEY},
+    state::{AppState, RoomSummary, SIDEBAR_HOME_SCOPE_KEY, SyncState},
 };
-use koushi_gpui_client::{sidebar::Sidebar, store::Store};
+use koushi_gpui_client::{
+    sidebar::Sidebar,
+    store::{DispatchedCommand, Store},
+};
 
 const WIDTH: f32 = 240.;
 const LONG: &str = "A room name that is far too long for the narrow column it has to be shown in";
@@ -191,6 +194,66 @@ fn an_unfolded_section_folds_from_its_header(cx: &mut TestAppContext) {
         .into();
     assert!(fold.left() >= title.right() && fold.left() - title.right() < px(16.));
     assert!(fold.right() < add.left() && fold.top() < title.bottom());
+}
+
+/// #2894: sync that keeps failing says so once and offers a retry, both while
+/// the restarts are paused and after they ended; the retry restarts sync.
+#[gpui::test]
+fn stalled_and_failed_sync_offer_a_retry_that_restarts_sync(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    // Core wakes tasks from threads of its own.
+    cx.executor().allow_parking();
+    let dir = std::env::temp_dir().join(format!("koushi-gpui-sync-retry-{}", std::process::id()));
+    let (bridge, rx) = Bridge::start(dir).unwrap();
+    drop(rx);
+    let (states, msgs) = futures::channel::mpsc::unbounded();
+    let store = cx.new(|cx| Store::new(bridge, msgs, cx));
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let sidebar = cx.new(|cx| Sidebar::new(store.clone(), window, cx));
+        let column = cx.new(|_| Column(sidebar));
+        Root::new(column, window, cx)
+    });
+    let reconnecting = |reason: &str| SyncState::Reconnecting {
+        reason: reason.into(),
+    };
+    let failed = |reason: &str| SyncState::Failed {
+        reason: reason.into(),
+    };
+    for (sync, retry) in [
+        (SyncState::Running, false),
+        (reconnecting("network_offline"), false),
+        (reconnecting("sync_stalled"), true),
+        (failed("sync_failed_internal"), true),
+        (failed("sync_failed_auth"), false),
+    ] {
+        let mut state = AppState::default();
+        state.sync = sync.clone();
+        states
+            .unbounded_send(BridgeMsg::State(Arc::new(state)))
+            .unwrap();
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+        }
+        let button = cx.update(|window, _| window.try_find("sync-retry").map(|it| it.bounds()));
+        assert_eq!(button.is_some(), retry, "{sync:?}");
+        let Some(button) = button else { continue };
+        assert!(button.right() <= px(WIDTH), "{sync:?}: {button:?}");
+
+        store.update(cx, |store, _| store.clear_dispatched_commands());
+        cx.update(|window, cx| window.click("sync-retry", cx));
+        cx.run_until_parked();
+        let commands = store.read_with(cx, |store, _| store.dispatched_commands().to_vec());
+        assert!(
+            matches!(
+                commands.as_slice(),
+                [DispatchedCommand::Other(command)] if command.starts_with("Sync(Restart")
+            ),
+            "{sync:?}: {commands:?}"
+        );
+    }
 }
 
 /// The menu offers the person only where there is exactly one.

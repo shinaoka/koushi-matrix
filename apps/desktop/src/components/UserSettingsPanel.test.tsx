@@ -611,7 +611,7 @@ describe("UserSettingsPanel", () => {
     const onRefreshCurrentSessionStatus = vi.fn();
     const onRestartSync = vi.fn();
     const onRetryRuntimeAlert = vi.fn();
-    render(
+    const view = (runtimeAlertRetrying: boolean, settingsBusy = false) => (
       <UserSettingsPanel
         initialCategory="sessions"
         currentSession={{
@@ -645,7 +645,15 @@ describe("UserSettingsPanel", () => {
           title: "Backup retry available",
           detail: "The runtime could not inspect backup state.",
           retryable: true
+        }, {
+          kind: "sync",
+          severity: "warning",
+          title: t("sessionStatus.sync"),
+          detail: t("sync.reasonStalled"),
+          retryable: true
         }]}
+        runtimeAlertRetrying={runtimeAlertRetrying}
+        settingsBusy={settingsBusy}
         canRestartSync
         onRefreshCurrentSessionStatus={onRefreshCurrentSessionStatus}
         onRestartSync={onRestartSync}
@@ -655,6 +663,7 @@ describe("UserSettingsPanel", () => {
         {...handlers}
       />
     );
+    const { rerender } = render(view(false));
 
     expect(screen.getByText("Koushi on macOS")).toBeTruthy();
     expect(screen.getByText(t("sessionStatus.authPassword"))).toBeTruthy();
@@ -666,6 +675,14 @@ describe("UserSettingsPanel", () => {
     expect(onRestartSync).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: t("gate.secureBackupRetry") }));
     expect(onRetryRuntimeAlert).toHaveBeenCalledWith("secureBackup");
+    // #2894: a backup recheck waits for sync, so it must not block the sync retry.
+    rerender(view(true));
+    fireEvent.click(screen.getByRole("button", { name: t("sessionStatus.retry") }));
+    expect(onRetryRuntimeAlert).toHaveBeenLastCalledWith("sync");
+    // A restart in flight disables it, like the restart button.
+    rerender(view(false, true));
+    const syncRetry = screen.getByRole("button", { name: t("sessionStatus.retry") });
+    expect((syncRetry as HTMLButtonElement).disabled).toBe(true);
   });
 
   // #2537: the device ID copy must not turn a denied clipboard into an unhandled
