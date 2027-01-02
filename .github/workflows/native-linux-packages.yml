@@ -56,13 +56,14 @@ jobs:
             cpio rpm
       - name: Build official client
         working-directory: spikes/gpui-client
-        run: cargo build --release --locked -p koushi-gpui-client --features official
+        run: cargo build --profile trial --locked -p koushi-gpui-client --features official
       - name: Build assistant programs
         run: cargo build --release --locked -p koushi-mcp --bins
       - name: Package and verify Linux archives
         run: |
           curl -fsSL --retry 3 -o runtime-x86_64 \
             https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          cp target/trial/koushi-gpui-client target/release/
           spikes/gpui-client/scripts/release-linux.sh target/release runtime-x86_64 release-assets
       - name: Build and verify the pacman package with Arch base-devel
         env:

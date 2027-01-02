@@ -7015,7 +7015,6 @@ dependencies = [
  "pbkdf2",
  "rand 0.10.4",
  "ruma",
- "serde",
  "sha2 0.11.3",
  "stable_deref_trait",
  "tantivy",

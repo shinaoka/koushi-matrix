@@ -28,3 +28,10 @@ lto = "thin"
 
 [profile.release.build-override]
 strip = "none"
+
+# Local trial installs and CI packaging use the release feature set and checks.
+# Apply one level to the client, our path dependencies and third-party crates.
+[profile.trial]
+inherits = "release"
+opt-level = 1
+lto = "off"

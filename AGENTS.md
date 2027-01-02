@@ -37,6 +37,10 @@ only through the task table below.
 
 ## Rust builds
 
+- Use Cargo's `trial` profile for local GPUI test installs. Run from
+  `spikes/gpui-client` to select its Rust toolchain. See
+  [local GPUI builds](docs/agents/environment.md#local-gpui-builds).
+
 - Run Rust build commands through kache with `KACHE_EXPLAIN_MISS=1` so a cache
   miss records dependency-level digests for `kache why-miss`, for example
   `KACHE_EXPLAIN_MISS=1 cargo build`. Keep it scoped to the invocation; see
