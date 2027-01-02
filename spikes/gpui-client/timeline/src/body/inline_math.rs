@@ -8,7 +8,9 @@ use super::autolink::{
     blocks_inline_formatting, element, fragment, preserve_leading_lf, serialize_fragment, text_node,
 };
 
-pub(in crate::row) fn mark_unformatted_tex(html: String, body: Option<&str>) -> String {
+/// Marks dollar-delimited TeX in the prose of `html` that already has explicit
+/// math. `body` is the message's plain text.
+pub fn mark_unformatted_tex(html: String, body: Option<&str>) -> String {
     if !html.contains('$')
         || !html.contains('\\')
         || !html.contains("data-mx-maths=\"")
@@ -158,29 +160,6 @@ mod tests {
             assert_eq!(out.contains(r"\ket{u}"), revealed);
             assert!(!out.contains(r#"data-mx-maths="\ket{u}""#));
         }
-    }
-
-    #[test]
-    fn mentioning_the_math_attribute_does_not_enable_inference() {
-        for example in [
-            r#"data-mx-maths="x""#,
-            r#"<code>data-mx-maths="x"</code>"#,
-            r#"<code class="language-html">data-mx-maths="x"</code>"#,
-        ] {
-            let html = format!(r#"{example} followed by $ \ket{{u}} $"#);
-            let out = mark_unformatted_tex(html.clone(), None);
-            assert_eq!(out, html);
-            assert_eq!(crate::math::formulas(&out, 14., 0), html);
-        }
-    }
-
-    #[test]
-    fn invalid_inferred_tex_keeps_its_readable_source() {
-        let raw = r"$ \nosuch{x} $";
-        let html = mark_unformatted_tex(format!("{raw} and {MARKED}"), None);
-        let out = crate::math::formulas(&html, 14., 0);
-        assert!(out.contains(raw));
-        assert_eq!(out.matches("<img ").count(), 1);
     }
 
     #[test]

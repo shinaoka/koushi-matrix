@@ -4,7 +4,6 @@ pub mod actions;
 pub use actions::{SourceDialog, megolm_rotation_reason_id};
 mod advisory;
 pub(crate) mod bars;
-pub(crate) mod body;
 mod controls;
 pub(crate) mod file_text;
 pub(crate) mod header;
@@ -21,6 +20,8 @@ mod remote_gif;
 mod status;
 pub(crate) mod text;
 pub(crate) mod toolbar;
+
+pub(crate) use koushi_gpui_timeline::body;
 
 #[allow(unused_imports)] // for the composer's preview and the document viewer
 pub(crate) use text::message_text;

@@ -82,7 +82,7 @@ The native client (spikes/gpui-client, a separate Cargo workspace) replaces the
 top two layers with its own three crates over the same koushi-protocol / koushi-core:
 koushi-gpui-client (app)                    GPUI rendering and interaction
 koushi-gpui-bridge (bridge)                 async runtime + typed transport
-koushi-gpui-timeline (timeline)             pure timeline rules, re-exported by the bridge
+koushi-gpui-timeline (timeline)             pure timeline and message-text rules
 
 koushi-qa (non-default) consumes koushi-protocol + Core test hooks for the
 headless and real-homeserver QA binaries; it is not in the production stack.
@@ -330,8 +330,9 @@ Crate responsibilities:
   cleanup in the same effect/controller; product retry and session lifecycle
   remain Rust-owned.
 - `spikes/gpui-client/timeline` (`koushi-gpui-timeline`) — pure timeline rules of
-  the native client (`TimelineModel`, `ListOp`), re-exported by the bridge. It
-  must not depend on the bridge, the app, GPUI, Tokio or Core.
+  the native client: `TimelineModel` and `ListOp`, re-exported by the bridge, and
+  message-body formatting and Matrix link parsing, which the app uses directly.
+  It must not depend on the bridge, the app, GPUI, Tokio or Core.
 - `spikes/gpui-client/bridge` (`koushi-gpui-bridge`) — headless half of the
   native client. It owns the Tokio runtime, submits typed commands and turns
   Core events into `BridgeMsg` values for a single-threaded UI.
@@ -423,25 +424,23 @@ forwards timeline events unchanged; `TimelineModel` in
 re-exported by the bridge) applies them to its rows and returns the `ListOp`
 values that the GPUI list has to mirror.
 
-### Proposed projection packages (#2899)
+### Projection packages (#2899)
 
-Status: in progress. `koushi-core-projection` holds the state delta, event
+Status: all moves are made. `koushi-core-projection` holds the state delta, event
 projection and the visibility rule. `koushi-gpui-timeline` holds `TimelineModel`
-and `ListOp`; message-body formatting and link parsing are still to move. The
-paths above are the current ones, and each later move updates them in the
-same PR.
+and `ListOp`, message-body formatting and link parsing.
 [#2899](https://github.com/shinaoka/koushi-matrix/issues/2899) holds the
 measurements and acceptance criteria.
 
 These projections are pure, but their tests link into the test binaries of Core,
-the bridge and the app. The proposal gives them two small packages that build and
+the bridge and the app. Two small packages hold them instead, which build and
 test without Matrix SDK, Tokio, GPUI or Tauri. Behavior, DTOs, public paths and
-stored data do not change.
+stored data did not change.
 
 | Package | Workspace | Koushi dependencies | Receives | Stays where it is |
 | --- | --- | --- | --- | --- |
 | `koushi-core-projection` | root | `koushi-state`, `koushi-protocol` | `state_delta`; `event_projection` together with `timeline_item_is_hidden` and the content checks it calls (`timeline_visibility`) | Core: generations, publication, connection lifetimes, SDK conversion, actors |
-| `koushi-gpui-timeline` | `spikes/gpui-client` | `koushi-state`, `koushi-protocol` | `TimelineModel` and `ListOp`; then message-body formatting (`app/src/row/body.rs` and its submodules) and link parsing (`parse` in `app/src/row/links.rs`) | App: rendering, navigation, command dispatch, formula drawing. Bridge: runtime and transport |
+| `koushi-gpui-timeline` | `spikes/gpui-client` | `koushi-state`, `koushi-protocol` | `timeline`: `TimelineModel` and `ListOp`; `body`: message-body formatting; `links`: `Link` and `parse` | App: rendering, navigation, command dispatch, formula drawing. Bridge: runtime and transport |
 
 ```text
 koushi-gpui-client --> koushi-gpui-timeline --> koushi-protocol, koushi-state
@@ -461,12 +460,11 @@ Rules for the moves:
   calls the rule, so moving it alone would have made the new package depend on
   Core; moving both removed the mutual dependency between Core's
   `event_projection` and `timeline` modules.
-- The new packages never depend on `koushi-core`. `app/src/row/body/autolink.rs`
-  calls Core's `extract_formatted_link_ranges` through the bridge today. After
-  the move the app calls it and passes the ranges in. They are UTF-16 offsets
-  into one exact string, so the app must compute them from the HTML that
-  `typeset` (`app/src/row/text.rs`) has after mention pills and formulas are
-  applied.
+- The new packages never depend on `koushi-core`. The app calls Core's
+  `extract_formatted_link_ranges` through the bridge and passes the ranges to
+  `link_formatted_html`. They are UTF-16 offsets into the text of one exact
+  string, so the app computes them from the HTML that `typeset`
+  (`app/src/row/text.rs`) has after mention pills and formulas are applied.
 - Tests move with the code they check. The three tests in
   `koushi-core/src/event_projection/sender_label_patch_tests.rs` need a
   `CoreConnection` and stay in Core. The app keeps the tests that need Core's

@@ -6146,7 +6146,6 @@ dependencies = [
  "futures",
  "gpui-kit",
  "hayro",
- "html5ever 0.27.0",
  "icu_datetime",
  "icu_locale_core",
  "image",
@@ -6154,11 +6153,11 @@ dependencies = [
  "keyring",
  "koushi-gpui-bridge",
  "koushi-gpui-client",
+ "koushi-gpui-timeline",
  "koushi-key",
  "koushi-state",
  "ksni",
  "libc",
- "markup5ever_rcdom",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-av-foundation",
@@ -6190,8 +6189,10 @@ dependencies = [
 name = "koushi-gpui-timeline"
 version = "0.43.0-beta.10"
 dependencies = [
+ "html5ever 0.27.0",
  "koushi-protocol",
  "koushi-state",
+ "markup5ever_rcdom",
  "serde_json",
 ]
 

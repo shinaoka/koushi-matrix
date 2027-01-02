@@ -6,11 +6,15 @@ use html5ever::{
     Attribute, QualName, local_name, namespace_url, ns, parse_fragment, serialize,
     tendril::TendrilSink,
 };
-use koushi_gpui_bridge::{extract_formatted_link_ranges, protocol::TimelineLinkRange};
+use koushi_protocol::TimelineLinkRange;
 use markup5ever_rcdom::{Handle, Node, NodeData, RcDom, SerializableHandle};
 
-pub(in crate::row) fn formatted(html: &str) -> String {
-    let mut ranges = extract_formatted_link_ranges(html).into_iter().peekable();
+/// Makes the bare links of `html` clickable. `ranges` are Core's link ranges for
+/// exactly this `html`, in order: UTF-16 offsets into its text without the tags.
+/// A range that does not fit, lies in code or an anchor, or has a scheme that may
+/// not be opened leaves its text as it is.
+pub fn link_formatted_html(html: &str, ranges: &[TimelineLinkRange]) -> String {
+    let mut ranges = ranges.iter().peekable();
     if ranges.peek().is_none() {
         return html.to_owned();
     }
@@ -74,9 +78,9 @@ pub(super) fn blocks_inline_formatting(tag: &str) -> bool {
     matches!(tag, "a" | "code" | "pre" | "script" | "style" | "textarea")
 }
 
-fn insert_links(
+fn insert_links<'a>(
     parent: &Handle,
-    ranges: &mut Peekable<impl Iterator<Item = TimelineLinkRange>>,
+    ranges: &mut Peekable<impl Iterator<Item = &'a TimelineLinkRange>>,
     offset: &mut usize,
     blocked: bool,
     changed: &mut bool,
@@ -162,5 +166,56 @@ pub(super) fn preserve_leading_lf(node: &Handle, children: &[Handle]) {
         // TextView parses this string again, and HTML drops the first LF here.
         let text = format!("\n{}", contents.borrow());
         *contents.borrow_mut() = text.as_str().into();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The range of `url` in `text`, the formatted body without its tags.
+    fn range(text: &str, url: &str) -> TimelineLinkRange {
+        let start = text[..text.find(url).unwrap()].encode_utf16().count();
+        TimelineLinkRange {
+            start_utf16: start,
+            end_utf16: start + url.encode_utf16().count(),
+            url: url.to_owned(),
+        }
+    }
+
+    #[test]
+    fn utf16_ranges_find_links_after_wide_characters_and_across_elements() {
+        let (one, two) = ("https://example.invalid/1", "https://example.invalid/2");
+        let html = format!("<p>😀 {one} é<em>漢字 {two}</em></p>");
+        let text = format!("😀 {one} é漢字 {two}");
+        let ranges = [range(&text, one), range(&text, two)];
+        assert_eq!(ranges[0].start_utf16, 3);
+        assert_eq!(
+            link_formatted_html(&html, &ranges),
+            format!(
+                r#"<p>😀 <a href="{one}">{one}</a> é<em>漢字 <a href="{two}">{two}</a></em></p>"#
+            )
+        );
+        // Offsets that belong to another string link nothing.
+        let mut shifted = range(&text, one);
+        shifted.start_utf16 += 1;
+        shifted.end_utf16 += 1;
+        assert_eq!(link_formatted_html(&html, &[shifted]), html);
+    }
+
+    #[test]
+    fn code_spans_and_blocked_schemes_stay_text() {
+        let (code, script, open) = (
+            "https://example.invalid/code",
+            "javascript:alert(1)",
+            "https://example.invalid/open",
+        );
+        let text = format!("{code} {script} {open}");
+        let ranges = [code, script, open].map(|url| range(&text, url));
+        let blocked = format!("<code>{code}</code> {script}");
+        assert_eq!(
+            link_formatted_html(&format!("{blocked} {open}"), &ranges),
+            format!(r#"{blocked} <a href="{open}">{open}</a>"#)
+        );
     }
 }
