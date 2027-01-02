@@ -11,9 +11,13 @@ use gpui_kit::{
     },
     *,
 };
+use koushi_gpui_bridge::extract_formatted_link_ranges;
 
 use super::{actions, body, links};
 use crate::{i18n::t, math, store::Store};
+
+#[cfg(test)]
+mod tests;
 
 pub(crate) fn hex(colour: Hsla) -> u32 {
     let rgba: Rgba = colour.into();
@@ -34,6 +38,12 @@ pub(crate) fn message_text(
 ) -> TextView {
     let html = body::sanitize_html(html, reveal_spoilers);
     typeset(id, html, false, size, store, cx)
+}
+
+/// `html` with its bare links clickable. Core's ranges count in the text of this
+/// very string, so nothing may change it in between.
+fn with_bare_links(html: &str) -> String {
+    body::link_formatted_html(html, &extract_formatted_link_ranges(html))
 }
 
 /// Typeset prepared HTML. Only the formatted timeline body needs bare links
@@ -57,7 +67,7 @@ pub(crate) fn typeset(
     let html = body::mention_pills(&html, crate::theme::tokens(cx).pill);
     let html = math::formulas(&html, size, hex(theme.foreground));
     let html = if autolink {
-        body::link_formatted_html(&html)
+        with_bare_links(&html)
     } else {
         html
     };

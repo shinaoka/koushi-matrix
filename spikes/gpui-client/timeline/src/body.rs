@@ -1,16 +1,18 @@
-//! Message text: plain bodies and untrusted HTML, both drawn by `TextView`.
+//! Message text as HTML: plain bodies and untrusted formatted bodies, both made
+//! safe to draw. The app draws the result.
 
 use std::collections::HashSet;
 
-use koushi_gpui_bridge::protocol::{TimelineLinkRange, TimelineSpoilerSpan};
+use koushi_protocol::{TimelineLinkRange, TimelineSpoilerSpan};
 use markup5ever_rcdom::{Handle, NodeData};
 
 mod autolink;
 mod inline_math;
-pub(super) use autolink::formatted as link_formatted_html;
-pub(super) use inline_math::mark_unformatted_tex;
+pub use autolink::link_formatted_html;
+pub use inline_math::mark_unformatted_tex;
 
-const SPOILER_MASK: &str = "\u{2588}\u{2588}\u{2588}\u{2588}";
+/// Stands in for a spoiler until the reader opens it.
+pub const SPOILER_MASK: &str = "\u{2588}\u{2588}\u{2588}\u{2588}";
 
 pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -141,7 +143,9 @@ fn prepared_html(html: &str) -> String {
     images_as_text(&remove_between(html, "<mx-reply>", "</mx-reply>"))
 }
 
-pub(super) fn formatted_html(
+/// [`sanitize_html`] with each spoiler masked unless its index is in `revealed`.
+/// `controls` receives every reachable spoiler's index and whether it is open.
+pub fn formatted_html(
     html: &str,
     revealed: &HashSet<usize>,
     controls: &mut Vec<(usize, bool)>,
@@ -191,11 +195,9 @@ pub(super) fn formatted_html(
     autolink::serialize_fragment(root)
 }
 
-/// Each `<img>` replaced by its `alt` text when it is a custom emoji, and by
-/// nothing otherwise. The text stays escaped as the sender wrote it.
 /// Links to people and rooms, the way Matrix writes a mention, get a pill
 /// background behind their text.
-pub(crate) fn mention_pills(html: &str, colour: u32) -> String {
+pub fn mention_pills(html: &str, colour: u32) -> String {
     const OPEN: &str = "<a href=\"https://matrix.to/#/";
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
@@ -217,8 +219,10 @@ pub(crate) fn mention_pills(html: &str, colour: u32) -> String {
 }
 
 /// The address a custom emoji's picture is asked for by in message HTML.
-pub(crate) const EMOJI_SCHEME: &str = "koushi-emoji:";
+pub const EMOJI_SCHEME: &str = "koushi-emoji:";
 
+/// Each `<img>` replaced by its `alt` text when it is a custom emoji, and by
+/// nothing otherwise. The text stays escaped as the sender wrote it.
 fn images_as_text(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len());
@@ -273,10 +277,10 @@ pub fn is_emoji_only(text: &str) -> bool {
 }
 
 #[cfg(test)]
-mod image_tests {
+mod tests {
     use super::*;
 
-    #[core::prelude::v1::test]
+    #[test]
     fn revealing_one_formatted_spoiler_keeps_nested_and_sibling_spoilers_closed() {
         let html = "<span data-mx-spoiler>first <span data-mx-spoiler>nested</span></span> \
                     <span data-mx-spoiler>last</span>";
@@ -298,58 +302,7 @@ mod image_tests {
         );
     }
 
-    #[core::prelude::v1::test]
-    fn bare_https_links_in_plain_and_formatted_bodies() {
-        let url = "https://example.invalid/docs/123";
-        let text = format!("{url} See details");
-        let expected = format!(r#"<a href="{url}">{url}</a> See details"#);
-        let links = [TimelineLinkRange {
-            start_utf16: 0,
-            end_utf16: url.len(),
-            url: url.to_owned(),
-        }];
-        assert_eq!(
-            plain_html(&text, &links, &[], &HashSet::new(), &mut Vec::new()),
-            expected
-        );
-
-        let quote = "<blockquote><p>Quoted text</p></blockquote>";
-        let existing =
-            r#"<a href="https://example.invalid/target">https://example.invalid/label</a>"#;
-        assert_eq!(
-            link_formatted_html(&sanitize_html(
-                &format!("{quote}<p>{text} {existing}</p>"),
-                false,
-            )),
-            format!("{quote}<p>{expected} {existing}</p>"),
-        );
-    }
-
-    #[core::prelude::v1::test]
-    fn formatted_links_preserve_quote_code_and_spoilers() {
-        let url = "https://example.invalid/?a=1&amp;b=2";
-        let code = "<pre>\n\nhttps://example.invalid/code</pre>";
-        let split = "<p>https://example.invalid/<em>docs</em></p>";
-        let spoiler = "https://example.invalid/hidden";
-        let html = format!(
-            "{code}{split}<blockquote>😀 {url} see details</blockquote><p><span data-mx-spoiler>{spoiler}</span></p>"
-        );
-        let linked_quote = format!(
-            "{code}{split}<blockquote>😀 <a href=\"{url}\">{url}</a> see details</blockquote>"
-        );
-        assert_eq!(
-            link_formatted_html(&sanitize_html(&html, false)),
-            format!("{linked_quote}<p><span>{}</span></p>", super::SPOILER_MASK),
-        );
-        assert_eq!(
-            link_formatted_html(&sanitize_html(&html, true)),
-            format!(
-                "{linked_quote}<p><span data-mx-spoiler=\"\"><a href=\"{spoiler}\">{spoiler}</a></span></p>"
-            ),
-        );
-    }
-
-    #[core::prelude::v1::test]
+    #[test]
     fn custom_emoji_become_inline_pictures_and_other_images_vanish() {
         let html = r#"hi <img data-mx-emoticon src="mxc://x/y" alt=":party:" height="32"> and <img src="https://e.invalid/a.png" alt="tracker">!"#;
         let out = sanitize_html(html, true);
@@ -363,7 +316,7 @@ mod image_tests {
         assert_eq!(sanitize_html(no_source, true), ":party:");
     }
 
-    #[core::prelude::v1::test]
+    #[test]
     fn mentions_get_a_pill_and_other_links_do_not() {
         let html = r#"<a href="https://matrix.to/#/@a:x">Ann</a> and <a href="https://e.invalid/">site</a>"#;
         let out = mention_pills(html, 0x112233);
