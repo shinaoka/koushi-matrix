@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.42.7] - 2027-01-02
+
+### Fixed
+
+- Sync no longer retries a terminal error forever: restarts without progress are bounded with growing pauses and end in a giving-up state. A Retry button is offered while sync is stalled or after a non-authentication failure; an authentication failure needs a new sign-in (#2911).
+- A sync response whose receipts or typing notice name an unknown room no longer stops sync, and a receipt that arrives before its room is kept until the room arrives (#2911).
+- Sync diagnostics now name the SDK error variant and stay accurate during a stalled sync (#2911).
+
 ## [0.42.6] - 2026-12-26
 
 ### Fixed
