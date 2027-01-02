@@ -4,11 +4,6 @@
 
 use std::{rc::Rc, sync::Arc, time::Duration};
 
-mod compact;
-pub(crate) use compact::{
-    COMPACT_RIGHT_RESERVE, CompactGeometry, compact_corners, compact_pin_badge,
-};
-
 use gpui_kit::{
     base::TestTextExt as _,
     component::{ActiveTheme as _, h_flex, hover_card::HoverCard, tooltip::Tooltip, v_flex},
@@ -27,7 +22,7 @@ use crate::{
 };
 
 /// A reaction key as text: a custom emoji has no glyph to name.
-pub(super) fn display_key(key: &str) -> String {
+fn display_key(key: &str) -> String {
     if key.starts_with("mxc://") {
         String::from("emoji")
     } else {
@@ -36,7 +31,7 @@ pub(super) fn display_key(key: &str) -> String {
 }
 
 /// Who reacted with `group`'s emoji, as far as Core lists them.
-pub(super) fn reactors(env: &Env, group: &ReactionGroup, cx: &App) -> Vec<Person> {
+fn reactors(env: &Env, group: &ReactionGroup, cx: &App) -> Vec<Person> {
     let me = actions::own_user_id(env.store.read(cx).state());
     group
         .sender_preview
@@ -50,27 +45,6 @@ pub(super) fn reactors(env: &Env, group: &ReactionGroup, cx: &App) -> Vec<Person
         .collect()
 }
 
-/// One reaction key's visible glyph: the emoji text or its custom image.
-pub(super) fn reaction_glyph(key: &str, size: f32, env: &Env, cx: &mut App) -> AnyElement {
-    let theme = cx.theme().clone();
-    // A custom emoji reacts with its content URI.
-    if key.starts_with("mxc://") {
-        match avatar::emoji_image(&env.store, key, cx) {
-            Some(picture) => img(ImageSource::Render(picture))
-                .size(px(size))
-                .object_fit(ObjectFit::Contain)
-                .into_any_element(),
-            None => div()
-                .size(px(size))
-                .rounded_sm()
-                .bg(theme.muted)
-                .into_any_element(),
-        }
-    } else {
-        div().child(key.to_owned()).into_any_element()
-    }
-}
-
 fn reaction_pill(
     group: &ReactionGroup,
     item: &TimelineItem,
@@ -81,7 +55,22 @@ fn reaction_pill(
     let theme = cx.theme().clone();
     let tokens = crate::theme::tokens(cx);
     let (env, item, emoji) = (env.clone(), item.clone(), group.key.clone());
-    let glyph = reaction_glyph(&group.key, 16., &env, cx);
+    // A custom emoji reacts with its content URI.
+    let glyph = if group.key.starts_with("mxc://") {
+        match avatar::emoji_image(&env.store, &group.key, cx) {
+            Some(picture) => img(ImageSource::Render(picture))
+                .size(px(16.))
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => div()
+                .size(px(16.))
+                .rounded_sm()
+                .bg(theme.muted)
+                .into_any_element(),
+        }
+    } else {
+        div().child(group.key.clone()).into_any_element()
+    };
     let own = group.reacted_by_me;
     h_flex()
         .id(SharedString::from(format!("{id}:chip:{}", group.key)))
@@ -96,7 +85,6 @@ fn reaction_pill(
         .test_support()
         .role(Role::Button)
         .aria_label(SharedString::from(format!("{} {}", group.key, group.count)))
-        .tab_index(0)
         .h(px(STRIP))
         .px(px(8.))
         .gap(px(5.))
@@ -190,28 +178,42 @@ fn reactions(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<A
     )
 }
 
+pub(crate) type Receipts =
+    std::collections::BTreeMap<String, koushi_state::LiveEventReceiptSummary>;
+
+pub(crate) fn receipt_map<'a>(
+    rooms: &'a koushi_state::SharedMap<String, koushi_state::RoomLiveSignals>,
+    key: &koushi_gpui_bridge::protocol::TimelineKey,
+) -> Option<&'a Receipts> {
+    use koushi_gpui_bridge::protocol::TimelineKind;
+    let signals = rooms.get(key.room_id())?;
+    match &key.kind {
+        TimelineKind::Room { .. } => Some(&signals.receipts_by_event),
+        TimelineKind::Thread { root_event_id, .. } => {
+            signals.thread_receipts_by_event.get(root_event_id)
+        }
+        TimelineKind::Focused {
+            event_id: target, ..
+        } => signals.focused_receipts_by_event.get(target),
+    }
+}
+
+pub(crate) fn receipt_summary<'a>(
+    map: Option<&'a Receipts>,
+    event_id: &str,
+) -> Option<&'a koushi_state::LiveEventReceiptSummary> {
+    map?.get(event_id)
+        .filter(|s| !s.readers.is_empty() || s.overflow_count > 0)
+}
+
 /// Who has read up to this message, as Core's live signals list them: the
 /// readers Core names, then how many more there are.
 fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<AnyElement> {
-    use koushi_gpui_bridge::protocol::TimelineKind;
+    let state = Arc::clone(env.store.read(cx).state());
     let TimelineItemId::Event { event_id } = &item.id else {
         return None;
     };
-    let state = Arc::clone(env.store.read(cx).state());
-    let signals = state.live_signals.rooms.get(env.key.room_id())?;
-    let summary = match &env.key.kind {
-        TimelineKind::Room { .. } => signals.receipts_by_event.get(event_id),
-        TimelineKind::Thread { root_event_id, .. } => signals
-            .thread_receipts_by_event
-            .get(root_event_id)?
-            .get(event_id),
-        TimelineKind::Focused {
-            event_id: target, ..
-        } => signals.focused_receipts_by_event.get(target)?.get(event_id),
-    }?;
-    if summary.readers.is_empty() && summary.overflow_count == 0 {
-        return None;
-    }
+    let summary = receipt_summary(receipt_map(&state.live_signals.rooms, &env.key), event_id)?;
     let theme = cx.theme().clone();
     let total = summary.total_count;
     let shown: Rc<[Person]> = summary.readers.iter().map(Person::from_receipt).collect();
@@ -246,11 +248,9 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
         .collect();
     let stack = h_flex()
         .id(SharedString::from(format!("{id}:receipts")))
-        .debug_selector(|| "row-receipts".to_owned())
         .test_support()
         .role(Role::Button)
         .aria_label(tip)
-        .tab_index(0)
         .flex_none()
         .h(px(22.))
         .items_center()
@@ -322,7 +322,7 @@ fn receipts(item: &TimelineItem, id: &str, env: &Env, cx: &mut App) -> Option<An
     )
 }
 
-pub(crate) fn pinned(item: &TimelineItem, env: &Env, cx: &App) -> bool {
+fn pinned(item: &TimelineItem, env: &Env, cx: &App) -> bool {
     let TimelineItemId::Event { event_id } = &item.id else {
         return false;
     };

@@ -161,6 +161,7 @@ pub struct TimelineView {
     /// from that cache, so a new or changed profile repaints the rows.
     profiles_seen:
         koushi_gpui_bridge::state::SharedMap<String, koushi_gpui_bridge::state::UserProfile>,
+    signals_seen: koushi_state::SharedMap<String, koushi_state::RoomLiveSignals>,
     /// Live sender presence map last observed, so presence dots update promptly.
     presence_seen:
         koushi_gpui_bridge::state::SharedMap<String, koushi_gpui_bridge::state::PresenceKind>,
@@ -254,6 +255,7 @@ impl TimelineView {
             )
         };
         let this = Self {
+            signals_seen: store.read(cx).state().live_signals.rooms.clone(),
             store,
             media,
             model: TimelineModel::new(key),
@@ -392,7 +394,14 @@ impl TimelineView {
             notify = true;
         }
         self.sync_read_marker(cx);
-        if seen == self.chrome_seen && !send_admitted_changed {
+        // Receipts arrive through state snapshots, independently of item diffs.
+        // Only adding/removing the readers can change the strip height.
+        let rooms = &state.live_signals.rooms;
+        let previous = std::mem::replace(&mut self.signals_seen, rooms.clone());
+        let old_map = row::receipt_map(&previous, &self.model.key);
+        let new_map = row::receipt_map(rooms, &self.model.key);
+        let signals_changed = !previous.shares_snapshot(rooms) && old_map != new_map;
+        if seen == self.chrome_seen && !send_admitted_changed && !signals_changed {
             if notify {
                 cx.notify();
             }
@@ -407,6 +416,13 @@ impl TimelineView {
             .iter()
             .enumerate()
             .filter(|(ix, item)| {
+                if signals_changed && let TimelineItemId::Event { event_id } = &item.id {
+                    let old = row::receipt_summary(old_map, event_id);
+                    let new = row::receipt_summary(new_map, event_id);
+                    if old.is_some() != new.is_some() {
+                        return true;
+                    }
+                }
                 (history_changed && item.unable_to_decrypt.is_some())
                     || (send_admitted_changed
                         && matches!(item.id, TimelineItemId::Transaction { .. }))
@@ -1191,7 +1207,6 @@ impl Render for TimelineView {
                         .occlude()
                         .child(
                             Button::new("jump-to-latest")
-                                .debug_selector(|| "jump-to-latest".to_owned())
                                 .small()
                                 .icon(IconName::ArrowDown)
                                 .label(label)
