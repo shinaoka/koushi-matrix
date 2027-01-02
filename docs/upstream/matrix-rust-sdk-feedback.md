@@ -2634,7 +2634,7 @@ proposed upstream once it has proved itself here. Nothing has been opened.
 [evidence/2903-sdk-fork-delta.md](evidence/2903-sdk-fork-delta.md) has the
 revisions, the numbers, and the consumer, tests and retirement check of each
 group. `scripts/sdk-fork-delta.mjs` reproduces the numbers. The pin is the tip
-`6b7e0b702` of the fork branch `koushi/2903-remove-redundant`, eight commits on
+`318128ce5` of the fork branch `koushi/2903-remove-redundant`, nine commits on
 top of `cce4ab7fd`, with no upstream sync and no behaviour change.
 
 - **Measure against both merge bases.** The fork and upstream have two, and

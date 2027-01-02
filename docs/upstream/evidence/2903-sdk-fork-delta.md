@@ -11,7 +11,7 @@ removal had to be dropped, and nothing those two added is touched.
 | --- | --- |
 | Upstream `main` | `760b18645c2f97d95d2c878ecf7e2cdea8ce04bc` |
 | Old pin | `cce4ab7fd5cd089f4c08bca4a676f2aa53255866` |
-| New pin | `6b7e0b7029d1e8415444a00824d9ea7f3e4e15bf` (fork branch `koushi/2903-remove-redundant`) |
+| New pin | `318128ce5b688fa1a1a6938485452b3f573c22d8` (fork branch `koushi/2903-remove-redundant`) |
 | Merge bases | `055c87000efdc164df188bed3395ac65df9819f9` (0.20.1) and `0063d318286423a61cad28ac7839bb617a0e8006` |
 
 Both pins have the same merge bases: the new one contains **no upstream sync**,
@@ -22,7 +22,7 @@ so no difference below is due to one. The sync (181 upstream commits) is #1677.
 ```bash
 git -C vendor/matrix-rust-sdk fetch https://github.com/matrix-org/matrix-rust-sdk.git main
 git -C vendor/matrix-rust-sdk fetch origin koushi/2903-remove-redundant
-node scripts/sdk-fork-delta.mjs --pin cce4ab7fd --candidate 6b7e0b702 \
+node scripts/sdk-fork-delta.mjs --pin cce4ab7fd --candidate 318128ce5 \
   --upstream 760b18645 --paths --public-api /tmp/sdk-public-api
 ```
 
@@ -45,9 +45,9 @@ changed since their common ancestor `bc1c5da3f`.
 | Base | Pin | Paths | Lines | Same as upstream | Fork only | Changed by both |
 | --- | --- | --- | --- | --- | --- | --- |
 | Single | old | 282 | +45,177 −2,880 | 47 | 151 | 84 |
-| Single | new | 276 | +44,976 −2,870 | 47 | 144 | 85 |
+| Single | new | 276 | +44,982 −2,870 | 47 | 144 | 85 |
 | Recursive | old | 195 | +42,255 −2,202 | 0 | 140 | 55 |
-| Recursive | new | 189 | +42,054 −2,192 | 0 | 133 | 56 |
+| Recursive | new | 189 | +42,060 −2,192 | 0 | 133 | 56 |
 
 87 of the 282 paths are unmodified upstream content. That includes all 47 paths
 that are byte-identical at both tips. A `git merge` resolves them without help:
@@ -56,7 +56,7 @@ exclude them from any manual port. Use the recursive rows from here on.
 | Recursive base | Old pin | New pin |
 | --- | --- | --- |
 | Shipped code | +20,824 −2,006 | +20,669 −1,985 |
-| Inline tests | +8,866 −82 | +8,819 −82 |
+| Inline tests | +8,866 −82 | +8,825 −82 |
 | Test files | +12,476 −96 | +12,512 −107 |
 | CI, lock file, changelog, examples | +95 −24 | +60 −24 |
 | Public API items upstream does not have | 847 | 827 |
@@ -89,7 +89,7 @@ outside its crate. This was searched again after #2898 and #2904.
 | --- | --- | --- |
 | 8 changelog fragments | Upstream release commit `bc1c5da3f` folded them into the changelogs and deleted them. Fork merge `daeb92176` kept copies that differ in whitespace only. | no |
 | `RoomListService::sliding_sync_for_testing` | Its only callers were two session-expiry integration tests. They are now crate tests in `room_list_service/session_expiry_tests.rs`, with the same assertions and the existing `#[cfg(test)]` accessor. The other room-list integration tests stay. | yes |
-| `SearchIndexStoreKind::{UnencryptedDirectoryWithConfig, InMemoryWithConfig}` | No caller but one test, which now uses `encrypted_directory_ngram`, the kind Koushi uses. | yes |
+| `SearchIndexStoreKind::{UnencryptedDirectoryWithConfig, InMemoryWithConfig}` | No caller but one test. It now takes the configuration from `encrypted_directory_ngram`, the constructor Koushi uses, and builds the index in memory with `RoomIndexBuilder`, because the on-disk directory name is not valid on Windows. | yes |
 | Serde code of `SearchIndexConfig`; public `SearchTokenizer` and `NgramConfig` | The configuration is never serialized, and is only built with `SearchIndexConfig::ngram`. `serde` is no longer a dependency of `matrix-sdk-search`. | yes |
 | `EncryptedMmapDirectory::{open, change_passphrase}` | No caller. The reopen and wrong-passphrase tests now use `open_or_create`, the production path. The on-disk format did not change. | yes |
 | `reset_incoming_verification_request_protection_counters` | No caller. | no (test support) |
@@ -155,7 +155,7 @@ and `stored_gap.rs` (275 / 524) counts as event cache although it is gap repair.
 | Live tail | 336 / 50 | Refreshes the newest messages of a room without waiting for sync. `koushi-sdk/src/timeline.rs`. | `event_cache` live-tail integration tests | Upstream offers an authoritative refresh of a room's newest events. |
 | Unread counts and receipts | 1,453 / 1,786 | Correct counts across unloaded history, threads and unthreaded receipts (#1696, #1714, #2724, #2901). `timeline/receipt_index.rs`, `timeline/receipt_endpoints.rs`. | `unread_index_tests`, `threads::unthreaded_receipts`, `event_cache::read_receipts` | Those tests pass on upstream without the fork code. |
 | Room-list subscriptions and sync readiness | 1,300 / 2,241 | Tells which subscriptions a response has applied, when the list is complete, and whether the sync position moves (`position_advances`, #2894). `koushi-core/src/sync.rs`, `room/list_observer.rs`, `timeline/residency.rs`. | `room_list_service` integration and `session_expiry_tests`, `required_state_repair` | Upstream reports per-response subscription state and range completeness. |
-| Search configuration and index | 2,208 / 1,812 | CJK substring search, resumable literal search, merges, deferred batches. `koushi-sdk/src/search.rs`, `koushi-sdk/src/search/index_write.rs`. | `test_ngram_search_matches_japanese_substring`, `root_refresh_tests`, `range_tests` | Upstream accepts a tokenizer configuration and a paged literal query. The key format is a separate decision, see above. |
+| Search configuration and index | 2,208 / 1,818 | CJK substring search, resumable literal search, merges, deferred batches. `koushi-sdk/src/search.rs`, `koushi-sdk/src/search/index_write.rs`. | `test_ngram_search_matches_japanese_substring`, `root_refresh_tests`, `range_tests` | Upstream accepts a tokenizer configuration and a paged literal query. The key format is a separate decision, see above. |
 | Diagnostics | 311 / 149 | Content-free reasons for member reloads and key rotation; `EventCache::history_activity` counts (#2900, 423 lines counted as event cache). `koushi-sdk/src/e2ee.rs`, `koushi-sdk/src/retention.rs`, `timeline/item_projection.rs`. | `member_reload_diagnostic_tests`, `receipt_activity_tests`, `initial_share_diagnostics`, `room_key_receive_diagnostics` | Koushi's diagnostic report stops using the field. Remove field by field. |
 | Crypto | 6,251 / 7,359 | Verification delivery, key requests and their diagnostics, history key bundles, backup admission. `koushi-sdk/src/e2ee.rs`, `koushi-core/src/room/history_keys.rs`, `koushi-core/src/account/`. | `interactive_verification`, `in_room_verification*`, `history_recovery_tests`, `pending_work_index_tests` | Each fix on its own, when upstream passes its test. |
 | Timeline and threads | 454 / 1,135 | Thread relation aggregates, aggregation fixes. `threads_list.rs`, `timeline/thread_projection.rs`. | `thread_list_service` tests | Upstream's thread list resolves edits and redactions of the latest reply. |
