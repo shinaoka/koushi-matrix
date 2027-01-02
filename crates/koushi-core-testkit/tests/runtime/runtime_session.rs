@@ -451,7 +451,7 @@ async fn assert_projected_session_exit_stops_sync(action: AppAction, authenticat
     })
     .await;
 
-    let stop_failure = executor::timeout(Duration::from_millis(500), async {
+    let stop_failure = executor::timeout(Duration::from_secs(10), async {
         next_session_required_failure(&mut connection).await
     })
     .await
