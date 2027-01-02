@@ -223,7 +223,11 @@ fn a_stored_answer_does_not_undo_a_later_sync() {
 
 /// Move the SDK's latest event from `b`, which has timestamp 2.
 fn move_from_b(summary: &mut ActivitySummary, latest: Option<(&str, u64, bool)>) {
-    let previous = id("b");
+    move_latest(summary, "b", latest);
+}
+
+fn move_latest(summary: &mut ActivitySummary, previous: &str, latest: Option<(&str, u64, bool)>) {
+    let previous = id(previous);
     let latest = latest
         .map(|(name, timestamp_ms, is_conversation)| (id(name), timestamp_ms, is_conversation));
     summary.latest_event_moved(
@@ -278,6 +282,59 @@ fn a_latest_event_that_no_sync_explains_withdraws_the_one_before() {
         summary.apply(&sync(false, &[redaction("c")]));
         assert_eq!(newest(&summary), Some(1), "`b` is gone");
     }
+}
+
+#[test]
+fn a_latest_event_that_goes_back_withdraws_every_event_it_passed() {
+    let mut summary = known(&[message("a", 1), message("b", 2), message("c", 3)]);
+    move_latest(&mut summary, "c", Some(("a", 1, true)));
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Unresolved);
+    summary.resolve_with(ActivityFact::from_event(&message("a", 1)).unwrap());
+    assert_eq!(newest(&summary), Some(1));
+
+    // Nothing that the SDK passed is a bound any more, even behind a gap.
+    for latest in [None, Some(("older-sticker", 0, false))] {
+        let mut summary = known(&[message("a", 1), message("b", 2)]);
+        move_from_b(&mut summary, latest);
+        assert_eq!(summary.knowledge(), ActivityKnowledge::Unresolved);
+        assert_eq!(newest(&summary), None);
+    }
+}
+
+/// The SDK passes over what it cannot read, so only the history knows whether
+/// such an event is still there.
+#[test]
+fn the_history_decides_about_an_unreadable_event_that_was_passed() {
+    for (answer, expected) in [(message("a", 1), 1), (undecrypted("b", 2), 2)] {
+        let mut summary = known(&[message("a", 1), undecrypted("b", 2), message("c", 3)]);
+        move_latest(&mut summary, "c", Some(("a", 1, true)));
+        assert_eq!(newest(&summary), Some(2), "a bound until then");
+        summary.resolve_with(ActivityFact::from_event(&answer).unwrap());
+        assert_eq!(newest(&summary), Some(expected));
+    }
+}
+
+#[test]
+fn a_latest_event_that_is_no_conversation_any_more_is_withdrawn() {
+    // Redacted in place.
+    let mut summary = known(&[message("a", 1), message("b", 2)]);
+    move_from_b(&mut summary, Some(("b", 2, false)));
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Unresolved);
+    assert_eq!(newest(&summary), Some(1));
+
+    // Unreadable when it came, and a sticker now.
+    let mut summary = known(&[message("b", 2), undecrypted("c", 3)]);
+    move_from_b(&mut summary, Some(("c", 3, false)));
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Unresolved);
+    assert_eq!(newest(&summary), Some(2));
+}
+
+#[test]
+fn a_sticker_passes_the_readable_events_before_it() {
+    let summary = known(&[message("a", 1), message("b", 2), undecrypted("c", 3)]);
+    assert_eq!(summary.newest_readable_until(5), Some(&*id("b")));
+    assert_eq!(summary.newest_readable_until(1), Some(&*id("a")));
+    assert_eq!(summary.newest_readable_until(0), None);
 }
 
 #[test]

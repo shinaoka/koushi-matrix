@@ -208,6 +208,177 @@ fn a_change_of_the_history_without_a_sync_is_followed() {
     });
 }
 
+/// Several messages leave the history at once, and no sync tells.
+#[test]
+fn a_latest_event_that_passes_several_messages_forgets_them_all() {
+    run(async {
+        let mut fixture = Fixture::new(4).await;
+        for index in 0..4 {
+            let id = room_id(index);
+            let message = |name: &str, time: u64| {
+                let event_id = format!("${name}{index}:example.invalid");
+                factory(&id)
+                    .text_msg(name)
+                    .event_id(OwnedEventId::try_from(event_id).unwrap())
+                    .server_ts(timestamp(time))
+            };
+            fixture
+                .sync([JoinedRoomBuilder::new(&id)
+                    .add_timeline_event(message("one", LATER_MS))
+                    .add_timeline_event(message("two", LATER_MS + 1))])
+                .await;
+            fixture.project_updates().await;
+            let two = OwnedEventId::try_from(format!("$two{index}:example.invalid")).unwrap();
+            fixture.wait_for_latest(index, &two).await;
+            fixture.wait_for_stored(index, Some(LATER_MS + 1)).await;
+            fixture.project_observed().await;
+            assert_eq!(fixture.activity(index).await, Some(LATER_MS + 1));
+            fixture.evict().await;
+
+            update_history(&fixture.client, &id, vec![Update::Clear]).await;
+            let before = fixture.projection_reads();
+            let (latest, expected) = if index < 2 {
+                seed_history(&fixture.client, index).await;
+                let remaining = seeded_event(index, newest_seeded());
+                (
+                    LatestEventValue::Remote(remaining),
+                    seeded_ms(index, newest_seeded()),
+                )
+            } else {
+                let gap = Update::NewGapChunk {
+                    previous: None,
+                    new: ChunkIdentifier::new(0),
+                    next: None,
+                    gap: Gap {
+                        token: "before".to_owned(),
+                    },
+                };
+                update_history(&fixture.client, &id, vec![gap]).await;
+                (LatestEventValue::None, None)
+            };
+            fixture.set_latest(index, latest).await;
+            fixture.project_observed().await;
+            assert!(fixture.projection_reads() - before <= WALK);
+            assert_eq!(fixture.activity(index).await, expected);
+            fixture.assert_settled().await;
+        }
+        fixture.assert_matches_reference().await;
+    });
+}
+
+#[test]
+fn a_latest_event_that_was_redacted_in_place_is_no_activity() {
+    use matrix_sdk::ruma::events::room::message::RedactedRoomMessageEventContent;
+    run(async {
+        let mut fixture = Fixture::new(2).await;
+        for index in 0..2 {
+            let id = room_id(index);
+            let redacted = factory(&id)
+                .redacted(
+                    user_id!("@writer:example.invalid"),
+                    RedactedRoomMessageEventContent::new(),
+                )
+                .event_id(seeded_event_id(index, newest_seeded()))
+                .server_ts(timestamp(seeded_ms(index, newest_seeded()).unwrap()))
+                .into_event();
+            let at = Position::new(
+                ChunkIdentifier::new(CHUNKS - 1),
+                EVENTS_PER_CHUNK as usize - 1,
+            );
+            let replace = Update::ReplaceItem {
+                at,
+                item: redacted.clone(),
+            };
+            update_history(&fixture.client, &id, vec![replace]).await;
+            let before = fixture.projection_reads();
+            fixture
+                .set_latest(index, LatestEventValue::Remote(redacted))
+                .await;
+            fixture.project_observed().await;
+            assert!(fixture.projection_reads() - before <= WALK);
+            let remaining = seeded_ms(index, newest_seeded() - 1);
+            assert_eq!(fixture.activity(index).await, remaining);
+            fixture.assert_settled().await;
+
+            let latest = seeded_event(index, newest_seeded() - 1);
+            fixture
+                .set_latest(index, LatestEventValue::Remote(latest))
+                .await;
+            fixture.project_observed().await;
+            assert_eq!(fixture.activity(index).await, remaining);
+        }
+        fixture.assert_matches_reference().await;
+    });
+}
+
+/// The SDK goes back to a sticker, from the message after it or from another
+/// sticker after that message.
+#[test]
+fn a_message_withdrawn_after_an_older_sticker_is_forgotten() {
+    run(async {
+        let mut fixture = Fixture::new(4).await;
+        for index in 0..4 {
+            let id = room_id(index);
+            let sticker = |name: &str, time: u64| {
+                let event_id = format!("${name}{index}:example.invalid");
+                factory(&id)
+                    .sticker(
+                        "synthetic",
+                        Default::default(),
+                        mxc_uri!("mxc://example.invalid/sticker").to_owned(),
+                    )
+                    .event_id(OwnedEventId::try_from(event_id).unwrap())
+                    .server_ts(timestamp(time))
+                    .into_event()
+            };
+            let older = sticker("older", LATER_MS);
+            let message = factory(&id)
+                .text_msg("withdrawn")
+                .event_id(OwnedEventId::try_from(format!("$gone{index}:example.invalid")).unwrap())
+                .server_ts(timestamp(LATER_MS + 1))
+                .into_event();
+            let mut events = vec![older.clone(), message];
+            if index >= 2 {
+                events.push(sticker("newer", LATER_MS + 2));
+            }
+            let history = |events: Vec<Event>| {
+                let new = ChunkIdentifier::new(0);
+                vec![
+                    Update::Clear,
+                    Update::NewItemsChunk {
+                        previous: None,
+                        new,
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(new, 0),
+                        items: events,
+                    },
+                ]
+            };
+            let newest = events.last().unwrap().clone();
+            update_history(&fixture.client, &id, history(events)).await;
+            fixture
+                .set_latest(index, LatestEventValue::Remote(newest))
+                .await;
+            fixture.state = RoomListProjectionState::new(present_latest_event_text);
+            fixture.project_everything().await;
+            assert_eq!(fixture.activity(index).await, Some(LATER_MS + 1));
+
+            update_history(&fixture.client, &id, history(vec![older.clone()])).await;
+            let before = fixture.projection_reads();
+            fixture
+                .set_latest(index, LatestEventValue::Remote(older))
+                .await;
+            fixture.project_observed().await;
+            assert!(fixture.projection_reads() - before <= WALK);
+            assert_eq!(fixture.activity(index).await, None);
+            fixture.assert_settled().await;
+        }
+        fixture.assert_matches_reference().await;
+    });
+}
+
 #[test]
 fn a_stale_latest_event_at_startup_is_replaced() {
     run(async {

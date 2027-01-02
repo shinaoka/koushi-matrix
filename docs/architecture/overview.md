@@ -3025,6 +3025,12 @@ session, held by the room-list observation task and dropped with it.
   the facts of its message from the preview it replaces; only an edit of a
   message that is not shown looks that message up. The same question is not
   asked twice at the same boundary.
+- **When the SDK goes back.** If its latest event moves to an older event, to
+  none, or is redacted in place, and no sync told why, the summary forgets every
+  readable event from the one it left down to the new one. An event in between
+  that could not be read stays only until the history answers. What came after
+  the event it left stays, as the SDK may not have seen it yet. A sticker is no
+  conversation activity, but it counts as such a move if it is older.
 - **Known limits.** When a gap is filled with nothing but messages that cannot be
   decrypted, no sync and no latest event tells the summary, so the room keeps its
   place until its next message. The same holds when a message that cannot be

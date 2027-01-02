@@ -32,9 +32,21 @@ const WITHDRAWN_LIMIT: usize = 16;
 pub(super) struct ActivityFact {
     pub(super) event_id: OwnedEventId,
     pub(super) activity: MatrixConversationActivity,
-    /// It was unreadable when its sync came, and may have been decrypted
-    /// since: then it may be no conversation at all.
-    maybe_decrypted: bool,
+    standing: Standing,
+}
+
+/// What a remembered event is worth against an answer of the stored history.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Standing {
+    /// As its sync told.
+    Told,
+    /// It came after an event that the SDK has left. The event cache may not
+    /// have stored it yet, so an answer that does not know it is older.
+    Later,
+    /// It was unreadable when its sync came. Since then it may have been
+    /// decrypted and be no conversation at all, or it may have left the
+    /// history. An answer that does not know it refutes it.
+    Doubtful,
 }
 
 /// The event of the server that the SDK calls the latest one.
@@ -49,7 +61,7 @@ impl ActivityFact {
         Self {
             event_id,
             activity,
-            maybe_decrypted: false,
+            standing: Standing::Told,
         }
     }
 
@@ -274,7 +286,7 @@ impl ActivitySummary {
                 .find(|fact| fact.event_id == *event_id)
             {
                 Some(fact) if fact.is_undecrypted() => {
-                    fact.maybe_decrypted = true;
+                    fact.standing = Standing::Doubtful;
                     self.knowledge = ActivityKnowledge::Unresolved;
                 }
                 Some(_) => {}
@@ -292,7 +304,7 @@ impl ActivitySummary {
     pub(super) fn decryption_reports_lost(&mut self) {
         for fact in &mut self.recent.recent {
             if fact.is_undecrypted() {
-                fact.maybe_decrypted = true;
+                fact.standing = Standing::Doubtful;
                 self.knowledge = ActivityKnowledge::Unresolved;
             }
         }
@@ -301,9 +313,10 @@ impl ActivitySummary {
     /// The SDK's latest event was `previous` and is now `latest`, or nothing.
     ///
     /// A redaction in a missed sync, a refresh of the live tail and a
-    /// back-pagination change the history without a sync telling it here. A
-    /// remembered event that the SDK has left for another one is then no longer
-    /// the newest, and must not stay: no later sync would take it away.
+    /// back-pagination change the history without a sync telling it here. The
+    /// remembered events that the SDK has left for an older one are then no
+    /// longer in the history, and must not stay: no later sync would take them
+    /// away. Those after `previous` stay, as the SDK may not have seen them.
     pub(super) fn latest_event_moved(
         &mut self,
         previous: &str,
@@ -318,25 +331,56 @@ impl ActivitySummary {
         let Some(left) = position(previous) else {
             return;
         };
-        let told_by_syncs = match latest {
-            None => false,
+        let now = latest.as_ref().and_then(|latest| position(latest.event_id));
+        let gone = match latest {
+            None => 0..=left,
             // The SDK has yet to apply a redaction that is known here.
-            Some(latest) if self.is_withdrawn(latest.event_id) => true,
-            Some(latest) => match position(latest.event_id) {
-                Some(now) => left <= now,
+            Some(latest) if self.is_withdrawn(latest.event_id) => return,
+            Some(latest) => match now {
+                Some(now) if latest.is_conversation && left <= now => return,
+                Some(now) if latest.is_conversation => now + 1..=left,
+                // Redacted in place, or decrypted and no conversation.
+                Some(now) => now..=left.max(now),
                 // Syncs bring every conversation event here, but of the others,
                 // such as stickers, nothing is kept. An older one means that
                 // the SDK went back.
-                None => {
-                    !latest.is_conversation
-                        && latest.timestamp_ms >= self.recent.recent[left].activity.timestamp_ms
+                None if !latest.is_conversation
+                    && latest.timestamp_ms >= self.recent.recent[left].activity.timestamp_ms =>
+                {
+                    return;
                 }
+                None => 0..=left,
             },
         };
-        if !told_by_syncs {
-            self.recent.recent.remove(left);
-            self.knowledge = ActivityKnowledge::Unresolved;
-        }
+        let mut index = 0;
+        self.recent.recent.retain_mut(|fact| {
+            let at = index;
+            index += 1;
+            if at > *gone.end() {
+                if fact.standing == Standing::Told {
+                    fact.standing = Standing::Later;
+                }
+            } else if gone.contains(&at) {
+                // The SDK passes over what it cannot read, so its move says
+                // nothing about such an event between the two.
+                if at == left || Some(at) == now || !fact.is_undecrypted() {
+                    return false;
+                }
+                fact.standing = Standing::Doubtful;
+            }
+            true
+        });
+        self.knowledge = ActivityKnowledge::Unresolved;
+    }
+
+    /// The newest event up to a time that the SDK can take as the latest one.
+    pub(super) fn newest_readable_until(&self, timestamp_ms: u64) -> Option<&EventId> {
+        self.recent
+            .recent
+            .iter()
+            .rev()
+            .find(|fact| !fact.is_undecrypted() && fact.activity.timestamp_ms <= timestamp_ms)
+            .map(|fact| &*fact.event_id)
     }
 
     /// The SDK computed another latest event, so the stored history changed.
@@ -350,22 +394,32 @@ impl ActivitySummary {
 
     /// Take the answer from an event that is known to be the newest one.
     pub(super) fn resolve_with(&mut self, fact: ActivityFact) {
+        let mut later = std::mem::take(&mut self.recent.recent);
+        if std::mem::take(&mut self.recent.gap) {
+            later.clear();
+        }
         let recent = &mut self.recent.recent;
-        let stored = recent
+        match later
             .iter()
             .position(|known| known.event_id == fact.event_id)
-            .filter(|_| !self.recent.gap);
-        match stored {
+        {
             // The event cache has not stored the later ones yet, except those
-            // that were decrypted and turned out to be no conversation.
+            // that the answer refutes.
             Some(index) => {
-                let later = recent.split_off(index + 1);
-                recent[index] = fact;
-                recent.extend(later.into_iter().filter(|fact| !fact.maybe_decrypted));
+                recent.extend(later.drain(..=index).take(index));
+                later.retain(|later| later.standing != Standing::Doubtful);
             }
-            None => *recent = vec![fact],
+            None => later.retain(|later| later.standing == Standing::Later),
         }
-        self.recent.gap = false;
+        recent.push(fact);
+        recent.append(&mut later);
+        for fact in recent.iter_mut() {
+            if fact.standing == Standing::Later {
+                fact.standing = Standing::Told;
+            }
+        }
+        let excess = recent.len().saturating_sub(RECENT_ACTIVITY_LIMIT);
+        recent.drain(..excess);
         self.knowledge = ActivityKnowledge::Known;
     }
 

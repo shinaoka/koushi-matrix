@@ -48,8 +48,9 @@ pub(super) struct CachedRoom {
     /// Whether the preview shows an event of the server, whose sender label
     /// follows the room's members.
     latest_is_remote: bool,
-    /// The last event of the server that was the SDK's latest one. A local
-    /// echo shown in between does not change it.
+    /// The last conversation event of the server that the SDK's latest event
+    /// was, or has passed if that is a sticker. A local echo shown in between
+    /// does not change it.
     latest_remote_event_id: Option<String>,
     latest_state: LatestEventState,
 }
@@ -160,10 +161,12 @@ impl CachedRoom {
 
         let patch_latest_event = facts.contains(&RoomListFact::LatestEvents)
             || (!facts.is_empty() && self.latest_original_missing());
-        if patch_latest_event {
+        let no_conversation_ms = if patch_latest_event {
             self.patch_latest_event(room, current, patch.present, counters)
-                .await;
-        }
+                .await
+        } else {
+            None
+        };
         if facts.contains(&RoomListFact::Profiles) {
             self.patch_profile(room, counters).await;
         }
@@ -201,6 +204,12 @@ impl CachedRoom {
             ActivityKnowledge::Failed if touched => self.resolve_activity(room).await,
             _ => {}
         }
+        if let Some(timestamp_ms) = no_conversation_ms {
+            self.latest_remote_event_id = self
+                .activity
+                .newest_readable_until(timestamp_ms)
+                .map(ToString::to_string);
+        }
         self.room.conversation_activity =
             newest_conversation_activity(self.activity.newest(), self.latest_activity);
 
@@ -214,13 +223,14 @@ impl CachedRoom {
         }
     }
 
+    /// Returns the time of a new latest event that is no conversation.
     async fn patch_latest_event(
         &mut self,
         room: &matrix_sdk::Room,
         current: Option<&RoomSignature>,
         present: PresentLatestEventText,
         counters: &mut RoomListProjectionCounters,
-    ) {
+    ) -> Option<u64> {
         self.room.recency_stamp = room.recency_stamp().map(Into::into);
         matrix_room_listen_to_latest_event(room).await;
         let unchanged = current.is_some_and(|current| current.latest_event_is(&self.signature));
@@ -230,11 +240,20 @@ impl CachedRoom {
                 LatestEventState::Projected | LatestEventState::Absent
             )
         {
-            return;
+            return None;
         }
         let value = room.latest_event();
         let is_absent = value.is_none();
-        self.latest_is_remote = matches!(value, LatestEventValue::Remote(_));
+        let raw = match &value {
+            LatestEventValue::Remote(event) => Some((
+                event.event_id().map(ToString::to_string),
+                event
+                    .timestamp()
+                    .map_or(0, |timestamp| u64::from(timestamp.get())),
+            )),
+            _ => None,
+        };
+        self.latest_is_remote = raw.is_some();
         let previous = self
             .room
             .latest_event
@@ -252,23 +271,35 @@ impl CachedRoom {
             self.activity
                 .history_changed(is_absent && self.latest_state == LatestEventState::Projected);
         }
-        let remote = facts.summary.as_ref().filter(|_| self.latest_is_remote);
-        // An edit whose message is missing does not say which event it is.
-        if is_absent || remote.is_some() {
-            let previous = std::mem::replace(
-                &mut self.latest_remote_event_id,
-                remote.map(|latest| latest.event_id.clone()),
-            );
-            if let Some(previous) = previous {
-                self.activity.latest_event_moved(
-                    &previous,
-                    remote.map(|latest| LatestRemoteEvent {
-                        event_id: &latest.event_id,
-                        timestamp_ms: latest.timestamp_ms,
-                        is_conversation: facts.activity.is_some(),
+        // An edit keeps the identity of its message, and does not say which
+        // that is if the message is missing. An event that is no conversation,
+        // such as a sticker, has no summary and speaks for itself.
+        let remote = raw.filter(|_| !facts.original_missing).and_then(
+            |(event_id, timestamp_ms)| match &facts.summary {
+                Some(latest) => Some((latest.event_id.clone(), latest.timestamp_ms)),
+                None => Some((event_id?, timestamp_ms)),
+            },
+        );
+        let is_conversation = facts.activity.is_some();
+        if (is_absent || remote.is_some())
+            && let Some(previous) = self.latest_remote_event_id.take()
+        {
+            self.activity.latest_event_moved(
+                &previous,
+                remote
+                    .as_ref()
+                    .map(|(event_id, timestamp_ms)| LatestRemoteEvent {
+                        event_id,
+                        timestamp_ms: *timestamp_ms,
+                        is_conversation,
                     }),
-                );
-            }
+            );
+        }
+        let mut no_conversation_ms = None;
+        match remote {
+            Some((event_id, _)) if is_conversation => self.latest_remote_event_id = Some(event_id),
+            Some((_, timestamp_ms)) => no_conversation_ms = Some(timestamp_ms),
+            None => {}
         }
         self.latest_state = if is_absent {
             LatestEventState::Absent
@@ -279,6 +310,7 @@ impl CachedRoom {
         };
         self.room.latest_event = facts.summary;
         self.latest_activity = facts.activity;
+        no_conversation_ms
     }
 
     async fn patch_profile(
