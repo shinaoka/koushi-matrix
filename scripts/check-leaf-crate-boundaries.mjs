@@ -229,7 +229,13 @@ export function findLeafCrateBoundaryViolations(root) {
     [
       "koushi-gpui-timeline",
       nativeTimelineManifest,
-      [...projectionForbiddenDependencies, "gpui", "gpui-kit", "koushi-gpui-bridge"]
+      [
+        ...projectionForbiddenDependencies,
+        "gpui",
+        "gpui-kit",
+        "koushi-gpui-bridge",
+        "koushi-gpui-client"
+      ]
     ]
   ]) {
     if (manifest === null) {

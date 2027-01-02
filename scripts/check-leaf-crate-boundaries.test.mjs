@@ -318,7 +318,7 @@ test("detects native timeline dependencies on its consumers and a model left in 
   );
   fs.appendFileSync(
     path.join(root, "spikes/gpui-client/timeline/Cargo.toml"),
-    'koushi-gpui-bridge = { path = "../bridge" }\ngpui-kit = "0.1"\n'
+    'koushi-gpui-bridge = { path = "../bridge" }\nkoushi-gpui-client = { path = "../app" }\ngpui-kit = "0.1"\n'
   );
   fs.writeFileSync(
     path.join(root, "spikes/gpui-client/timeline/src/timeline.rs"),
@@ -330,6 +330,7 @@ test("detects native timeline dependencies on its consumers and a model left in 
   for (const expected of [
     "native workspace member missing: timeline",
     "koushi-gpui-timeline has forbidden dependency: koushi-gpui-bridge",
+    "koushi-gpui-timeline has forbidden dependency: koushi-gpui-client",
     "koushi-gpui-timeline has forbidden dependency: gpui-kit",
     "koushi-gpui-timeline source contains forbidden token tokio::: spikes/gpui-client/timeline/src/timeline.rs",
     "koushi-gpui-timeline definition missing: pub struct TimelineModel",

@@ -79,7 +79,7 @@ koushi-search / koushi-media / koushi-key   pure algorithm/key leaves
 matrix-rust-sdk (vendored)                  sync, timeline, send queue, crypto
 
 The native client (spikes/gpui-client, a separate Cargo workspace) replaces the
-top two layers with its own pair over the same koushi-protocol / koushi-core:
+top two layers with its own three crates over the same koushi-protocol / koushi-core:
 koushi-gpui-client (app)                    GPUI rendering and interaction
 koushi-gpui-bridge (bridge)                 async runtime + typed transport
 koushi-gpui-timeline (timeline)             pure timeline rules, re-exported by the bridge
@@ -329,6 +329,9 @@ Crate responsibilities:
   observers, frames, and timers only for mounted presentation lifetime, with
   cleanup in the same effect/controller; product retry and session lifecycle
   remain Rust-owned.
+- `spikes/gpui-client/timeline` (`koushi-gpui-timeline`) — pure timeline rules of
+  the native client (`TimelineModel`, `ListOp`), re-exported by the bridge. It
+  must not depend on the bridge, the app, GPUI, Tokio or Core.
 - `spikes/gpui-client/bridge` (`koushi-gpui-bridge`) — headless half of the
   native client. It owns the Tokio runtime, submits typed commands and turns
   Core events into `BridgeMsg` values for a single-threaded UI.
