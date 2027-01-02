@@ -19,7 +19,7 @@ fn factory() -> EventFactory {
 fn message(name: &str, timestamp: u64) -> TimelineEvent {
     factory()
         .text_msg(name)
-        .event_id(&id(name))
+        .event_id(id(name))
         .server_ts(timestamp)
         .into_event()
 }
@@ -46,8 +46,8 @@ fn undecrypted(name: &str, timestamp: u64) -> TimelineEvent {
 
 fn redaction(target: &str) -> TimelineEvent {
     factory()
-        .redaction(&id(target))
-        .event_id(&id(&format!("redacts-{target}")))
+        .redaction(id(target))
+        .event_id(id(&format!("redacts-{target}")))
         .into_event()
 }
 

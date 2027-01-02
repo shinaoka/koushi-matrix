@@ -47,6 +47,9 @@ fn run(body: impl Future<Output = ()>) {
 }
 
 const CHUNKS: u64 = 3;
+/// Rooms arrive in parts, as with sliding sync. The SDK stops computing latest
+/// events for good when one sync changes more rooms than its channel holds.
+const ROOMS_PER_SYNC: usize = 50;
 const EVENTS_PER_CHUNK: u64 = 2;
 /// The events a sync brings are newer than the seeded ones.
 const LATER_MS: u64 = 1_000_000;
@@ -106,7 +109,7 @@ fn store_directory() -> tempfile::TempDir {
 /// Every other room is encrypted. There, the newest conversation event may be
 /// one that the SDK's latest event leaves out.
 fn is_encrypted(index: usize) -> bool {
-    index % 2 == 0
+    index.is_multiple_of(2)
 }
 
 impl Fixture {
@@ -131,20 +134,27 @@ impl Fixture {
             seed_history(&client, index).await;
         }
         let own = client.user_id().unwrap().to_owned();
+        for batch in (0..rooms).collect::<Vec<_>>().chunks(ROOMS_PER_SYNC) {
+            server
+                .mock_sync()
+                .ok_and_run(&client, |builder| {
+                    for &index in batch {
+                        let room_id = room_id(index);
+                        let f = EventFactory::new().room(&room_id).sender(&own);
+                        let mut room = JoinedRoomBuilder::new(&room_id)
+                            .add_state_event(f.room_name(format!("Room {index}")))
+                            .add_state_event(f.member(&own));
+                        if is_encrypted(index) {
+                            room = room.add_state_event(f.room_encryption());
+                        }
+                        builder.add_joined_room(room);
+                    }
+                })
+                .await;
+        }
         server
             .mock_sync()
             .ok_and_run(&client, |builder| {
-                for index in 0..rooms {
-                    let room_id = room_id(index);
-                    let f = EventFactory::new().room(&room_id).sender(&own);
-                    let mut room = JoinedRoomBuilder::new(&room_id)
-                        .add_state_event(f.room_name(format!("Room {index}")))
-                        .add_state_event(f.member(&own));
-                    if is_encrypted(index) {
-                        room = room.add_state_event(f.room_encryption());
-                    }
-                    builder.add_joined_room(room);
-                }
                 let space = space_id();
                 let f = EventFactory::new().room(&space).sender(&own);
                 builder.add_joined_room(
@@ -157,7 +167,6 @@ impl Fixture {
                 );
             })
             .await;
-
         // Sliding sync tells this when it asks for the encryption state.
         for index in (0..rooms).filter(|index| !is_encrypted(*index)) {
             let room = client.get_room(&room_id(index)).unwrap();
@@ -391,7 +400,7 @@ async fn seed_history(client: &Client, index: usize) {
                 .map(|position| {
                     let event = chunk * EVENTS_PER_CHUNK + position;
                     f.text_msg(format!("seeded {event}"))
-                        .event_id(&seeded_event_id(index, event))
+                        .event_id(seeded_event_id(index, event))
                         .server_ts(timestamp(1_000 * index as u64 + event + 1))
                         .into_event()
                 })
@@ -507,7 +516,7 @@ fn warm_summaries_of_evicted_rooms_need_no_history_for_ordinary_changes() {
             )
             .unwrap();
             fixture
-                .sync([JoinedRoomBuilder::new(&room_id(202)).add_account_data(tags)])
+                .sync([JoinedRoomBuilder::new(room_id(202)).add_account_data(tags)])
                 .await;
             fixture.project_updates().await;
             fixture.project_observed().await;
