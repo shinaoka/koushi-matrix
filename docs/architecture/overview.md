@@ -3016,6 +3016,10 @@ session, held by the room-list observation task and dropped with it.
   instead. An edit takes the facts of its message from the preview it replaces;
   only an edit of a message that is not shown looks that message up. The same
   question is not asked twice at the same boundary.
+- **Known limits.** When a gap is filled with nothing but messages that cannot be
+  decrypted, no sync and no latest event tells the summary, so the room keeps its
+  place until its next message. A late decryption that changes the order of the
+  list but no preview shows with the next update of the list.
 - **Single owner.** All of this runs inside one projection at a time, on the
   observation task. Requests that arrive meanwhile are merged into the next one,
   and no result can arrive from an older one.

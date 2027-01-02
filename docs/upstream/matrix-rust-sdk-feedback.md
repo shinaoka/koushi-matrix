@@ -2686,3 +2686,11 @@ upstream counts the reads of its stores by caller.
 
 Upstreaming intent: none for the counts. The distinction of `RFindMapOutcome`
 already exists upstream as a private type. Nothing has been opened.
+
+**Found on the way, not changed:** `listen_to_updates` in
+`crates/matrix-sdk/src/latest_events/mod.rs` treats every `recv` error of its
+three broadcast channels as a closed channel, `Lagged` included, and its task
+stops. The room-info channel holds 500 updates. A sync that changes more rooms
+than that can therefore end the computation of latest events for the rest of the
+session. The #2918 budget test delivers its 1,000 rooms in parts of 50 for this
+reason.
