@@ -4228,7 +4228,7 @@ export function checkCoreIntegrationNoLegacyModeVocabulary() {
   const rule = "core.integration.no_legacy_mode_vocabulary";
   const source = [
     protocolSource("event.rs"),
-    coreProjectionSource("state_delta.rs"),
+    ...["state_delta.rs", "event_projection.rs"].map(coreProjectionSource),
     ...["sync.rs", "room.rs"].map(coreSource)
   ].join("\n");
   const failures = [];

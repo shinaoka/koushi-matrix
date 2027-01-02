@@ -263,8 +263,9 @@ Crate responsibilities:
   items back through the normal outbound send queue; the GUI never owns
   delayed-send timers or Matrix delayed-event API calls.
 - `koushi-core-projection` — pure rules that turn Core's state into what
-  consumers receive; today the state delta. It depends only on `koushi-state`
-  and `koushi-protocol`, never on `koushi-core`, which re-exports it. See
+  consumers receive: the state delta, event projection and row visibility. It
+  depends only on `koushi-state` and `koushi-protocol`, never on `koushi-core`,
+  which re-exports it. See
   [State and event projection](#state-and-event-projection).
 - `koushi-store` — native persistence leaf for credential backend selection,
   the encrypted credential-vault file, and the shared encrypted-file envelope.
@@ -399,15 +400,15 @@ synchronous, perform no I/O, and use no SDK, Tokio, GPUI or Tauri type.
   the delta contract excludes refreshes the snapshot without a new generation.
 - **Event projection.** `CoreConnection::project_event_for_consumer`
   (`koushi-core/src/runtime/connection.rs`) passes each timeline and room event
-  through `koushi-core/src/event_projection.rs` when its consumer receives it.
-  This resolves display labels and re-derives row visibility from the latest
-  snapshot. `TimelineSenderHints` keeps the sender-name hints that one
+  through `koushi-core-projection/src/event_projection.rs` when its consumer
+  receives it. This resolves display labels and re-derives row visibility from
+  the latest snapshot. `TimelineSenderHints` keeps the sender-name hints that one
   connection has seen, so its lifetime is that of the connection.
 - **Row visibility.** `timeline_item_is_hidden`
-  (`koushi-core/src/timeline/item_projection.rs`) is the only visibility rule
-  (#1110). The timeline actor and event projection both call it. Event
-  projection therefore imports the timeline module, while the timeline module
-  imports message actions and sources from event projection.
+  (`koushi-core-projection/src/timeline_visibility.rs`) is the only visibility
+  rule (#1110). The timeline actor and event projection both call it. The
+  content checks it calls live beside it, and Core's timeline modules use the
+  same ones.
 
 The hosts consume the result differently. The Tauri adapter
 (`apps/desktop/src-tauri/src/core_event_forwarder.rs`) serializes each delta for
@@ -419,10 +420,10 @@ the `ListOp` values that the GPUI list has to mirror.
 
 ### Proposed projection packages (#2899)
 
-Status: in progress. `koushi-core-projection` exists and holds the state delta;
-event projection, the visibility rule and `koushi-gpui-timeline` are still
-proposed. The paths above are the current ones, and each later move updates them
-in the same PR.
+Status: in progress. `koushi-core-projection` holds the state delta, event
+projection and the visibility rule; `koushi-gpui-timeline` is still proposed.
+The paths above are the current ones, and each later move updates them in the
+same PR.
 [#2899](https://github.com/shinaoka/koushi-matrix/issues/2899) holds the
 measurements and acceptance criteria.
 
@@ -433,7 +434,7 @@ stored data do not change.
 
 | Package | Workspace | Koushi dependencies | Receives | Stays where it is |
 | --- | --- | --- | --- | --- |
-| `koushi-core-projection` | root | `koushi-state`, `koushi-protocol` | `state_delta`; then `event_projection` together with `timeline_item_is_hidden` and the content checks it calls | Core: generations, publication, connection lifetimes, SDK conversion, actors |
+| `koushi-core-projection` | root | `koushi-state`, `koushi-protocol` | `state_delta`; `event_projection` together with `timeline_item_is_hidden` and the content checks it calls (`timeline_visibility`) | Core: generations, publication, connection lifetimes, SDK conversion, actors |
 | `koushi-gpui-timeline` | `spikes/gpui-client` | `koushi-state`, `koushi-protocol` | `TimelineModel` and `ListOp`; then message-body formatting (`app/src/row/body.rs` and its submodules) and link parsing (`parse` in `app/src/row/links.rs`) | App: rendering, navigation, command dispatch, formula drawing. Bridge: runtime and transport |
 
 ```text
@@ -448,9 +449,10 @@ Rules for the moves:
 
 - Each rule keeps one production implementation. Core re-exports what moves, so
   `koushi_core::state_delta` and `koushi_core::build_state_delta` stay valid.
-- Event projection and the visibility rule move in one step. Event projection
-  calls the rule, so moving it alone would make the new package depend on Core;
-  moving both removes the mutual dependency described above.
+- Event projection and the visibility rule moved in one step. Event projection
+  calls the rule, so moving it alone would have made the new package depend on
+  Core; moving both removed the mutual dependency between Core's
+  `event_projection` and `timeline` modules.
 - The new packages never depend on `koushi-core`. `app/src/row/body/autolink.rs`
   calls Core's `extract_formatted_link_ranges` through the bridge today. After
   the move the app calls it and passes the ranges in. They are UTF-16 offsets
@@ -465,14 +467,13 @@ Rules for the moves:
   `scripts/check-leaf-crate-boundaries.mjs`) cover `koushi-core-projection` and
   gain the native package with its move.
   `checkCoreIntegrationNoLegacyModeVocabulary` in
-  `scripts/check-rust-test-structure.mjs` reads `state_delta.rs` from the new
-  package.
+  `scripts/check-rust-test-structure.mjs` reads `state_delta.rs` and
+  `event_projection.rs` from the new package.
 
 Order: state delta first, then event projection with the visibility rule, then
 the native timeline model, then formatting and link parsing. Each is its own PR.
-The moves after the state delta wait for the maintainer's review of the focused
-test time before and after that first move. Wider actor, search, State or
-Protocol restructuring is out of scope.
+Each move records the focused test time before and after. Wider actor, search,
+State or Protocol restructuring is out of scope.
 
 ### Core request outcomes (Phase A, issue #755)
 

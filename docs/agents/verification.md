@@ -79,9 +79,11 @@ A subagent's "gates passed" claim is not evidence — re-run the gate yourself.
   --lib some_unit_test_name`. Without `--lib`, Cargo still launches every
   matching integration-test binary after the library test, which is slow even
   when those binaries run zero tests.
-- State-delta rules and their tests live in `koushi-core-projection`, which
-  builds without the Matrix SDK. Iterate there rather than in `koushi-core`:
-  `KACHE_EXPLAIN_MISS=1 cargo test -p koushi-core-projection --lib state_delta::`.
+- State-delta, event-projection and row-visibility rules and their tests live in
+  `koushi-core-projection`, which builds without the Matrix SDK. Iterate there
+  rather than in `koushi-core`:
+  `KACHE_EXPLAIN_MISS=1 cargo test -p koushi-core-projection --lib state_delta::`
+  (or `event_projection::`, which also covers the visibility rule).
 - When running a focused Rust integration test, target the integration-test
   binary with `--test <name>` instead of using only a package-wide name filter.
   Example: use `cargo test -p koushi-state --profile ci --test state search_state::`,
