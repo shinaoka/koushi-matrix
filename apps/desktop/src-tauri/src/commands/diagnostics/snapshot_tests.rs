@@ -299,6 +299,7 @@ fn diagnostic_snapshot_exports_the_search_retention_summary() {
             skipped_live_batches: 3,
             skipped_live_events: 7,
         },
+        history: Default::default(),
     };
     let rows: &[(
         usize,

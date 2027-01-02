@@ -398,6 +398,7 @@ async fn export_time_retention_sample_is_answered_or_settles_unavailable() {
         },
         event_cache: EventCacheRetentionCounters::default(),
         indexing_policy: Default::default(),
+        history: Default::default(),
     };
     let (response_tx, response_rx) = oneshot::channel();
     assert!(
@@ -415,7 +416,7 @@ async fn export_time_retention_sample_is_answered_or_settles_unavailable() {
     else {
         panic!("expected an export-time retention request")
     };
-    response.send(Some(fixture)).unwrap();
+    response.send(Some(fixture.clone())).unwrap();
     assert_eq!(
         executor::timeout(Duration::from_secs(2), response_rx)
             .await

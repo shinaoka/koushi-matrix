@@ -286,7 +286,7 @@ impl CrawlClock for SteppingFakeClock {
     }
 }
 
-pub(super) async fn setup_persisted_room(
+pub(crate) async fn setup_persisted_room(
     room_id: &matrix_sdk::ruma::RoomId,
     total_events: usize,
     payload_prefix: &str,
@@ -429,7 +429,7 @@ pub(super) async fn persisted_reads(
         .unwrap()
 }
 
-pub(super) async fn count_search_hits(
+pub(crate) async fn count_search_hits(
     session: &MatrixClientSession,
     room_id: &matrix_sdk::ruma::RoomId,
     query: &str,
@@ -2966,10 +2966,6 @@ async fn resumed_crawl_applies_redaction_created_inside_sync_gap_while_stopped()
             assert_eq!(checkpoint.processed, 103, "no older page fits this turn");
             assert_eq!(checkpoint.history_source, CrawlHistorySource::Store);
             assert!(checkpoint.deferred_resume.is_none());
-            assert!(
-                checkpoint.network_pin.is_none(),
-                "store walks must yield the room queue"
-            );
         }
         actor2
             .handle_crawl_result_for_test(HistoryCrawlPageResult::Success {
@@ -4395,7 +4391,7 @@ async fn cold_restart_at_network_handoff(save_progress: bool) {
                 unreachable!();
             };
             assert_eq!(checkpoint.processed, 2);
-            assert!(checkpoint.network_pin.is_some());
+            assert_eq!(checkpoint.history_source, CrawlHistorySource::Network);
         }
         actor.handle_crawl_result_for_test(result).await;
         if turn == 0 {

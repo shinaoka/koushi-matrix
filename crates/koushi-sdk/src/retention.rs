@@ -92,6 +92,18 @@ pub struct MatrixRetentionDiagnostics {
     pub search_indexing: MatrixSearchIndexingPolicyDiagnostics,
 }
 
+/// What paginations did to the history of each room since the client started
+/// (#2900). Reads memory only, and names rooms: map them before reporting.
+pub fn room_history_activity(
+    session: &MatrixClientSession,
+) -> matrix_sdk::event_cache::HistoryActivity {
+    session
+        .client()
+        .event_cache()
+        .map(|event_cache| event_cache.history_activity())
+        .unwrap_or_default()
+}
+
 /// Sample the client's retention counters now.
 ///
 /// Requires the cache availability check performed during session admission.

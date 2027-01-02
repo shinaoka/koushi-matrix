@@ -23,7 +23,7 @@ Notes:
 
 Project: matrix-rust-sdk
 Repository: https://github.com/matrix-org/matrix-rust-sdk
-Upstream commit: `c3105f77e4b7940c3dda3b9bc5446c18ad128fa6` (vendored submodule; the Koushi fork commit pinned by the parent gitlink, including the #2783 position-bounded persisted chunk read; bump this and the parent gitlink together when the fork commit changes)
+Upstream commit: `cce4ab7fd5cd089f4c08bca4a676f2aa53255866` (vendored submodule; the Koushi fork commit pinned by the parent gitlink, including the #2783 position-bounded persisted chunk read; bump this and the parent gitlink together when the fork commit changes)
 Source path: `crates/` in the upstream repository
 Local path: `vendor/matrix-rust-sdk`
 License: Apache-2.0

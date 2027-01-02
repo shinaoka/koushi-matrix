@@ -2592,6 +2592,41 @@ derive this from outside: `pos` is private to the SDK.
 
 Upstreaming intent: none planned. The count serves Koushi's restart policy.
 
+## 2027-01-01 (#2724, #2900): resolving a stored gap in place, and counts
+
+`RoomPagination::run_backwards_once` reaches a gap only after every stored chunk
+above it is resident, one chunk per call. For a room that is not displayed this
+work is lost when the room is unloaded, so each retry at a gap the server does
+not fill walks the same chunks again. A stored chunk that deduplication emptied
+also looks like an empty answer of the server to a caller that counts events.
+
+The fork branch `koushi/2724-2900-stored-gap` (based on the pinned `c3105f77e`)
+adds:
+
+- `RoomPagination::resolve_stored_gap`: one `/messages` request for a gap named
+  by its chunk identifier and token, and the answer stored in its place. The
+  chunks above it are not read. The room's pagination lock is held throughout;
+  a caller that goes away cancels the request, but not a store write that has
+  begun. An answer of known events only closes the gap only if one of them is
+  stored below it.
+- `LinkedChunk::insert_gap_before`. A targeted repair panicked when the server
+  answered a gap that is directly followed by another gap with no event and a
+  new token, because `insert_gap_at` accepts only a position in an items chunk.
+  This is a bug in the fork's own repair path; ordinary pagination never has a
+  second gap resident.
+- `EventCache::history_activity`: content-free counts per room of what
+  paginations read from the store, asked the server and changed, for at most 64
+  rooms. It also counts the sync updates that selected a thread for a receipt
+  only while the room had a token, and the gaps they stored, per room and for
+  the first 32 threads of a room.
+
+The branch contains `f34a33d29` (#2901) as a merge. The pin is the merge commit
+`cce4ab7fd` on `koushi/2724-2900-pin-combined`, which joins it with `eb4157751`,
+the pin of #2894 above. The two change different files.
+
+Upstreaming intent: none for the counts. Resolving a gap in place could be
+proposed upstream once it has proved itself here. Nothing has been opened.
+
 ## 2027-01-02 (#2903): fork delta inventory
 
 [evidence/2903-sdk-fork-delta.md](evidence/2903-sdk-fork-delta.md) has the

@@ -54,6 +54,8 @@ mod crawl_retry;
 #[cfg(test)]
 mod crawl_scheduling;
 #[cfg(test)]
+mod gap_catch_up;
+#[cfg(test)]
 mod history_scale;
 #[cfg(test)]
 mod site_scenes;
@@ -678,12 +680,52 @@ pub struct SearchIndexingPolicyCounters {
     pub skipped_live_events: u64,
 }
 
-/// Per-account retention snapshot sampled at diagnostic export time.
+/// What the search catch-up and the timelines did to one room's history since
+/// the account started (#2900). Counts and fixed tokens only.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RoomHistoryDiagnostics {
+    /// [`crawl_room_diagnostic_alias`] of the room.
+    pub room_alias: u64,
+    /// The search catch-up. `None` when it did not run for this room.
+    pub crawler: Option<crate::search_crawler::CrawlRoomHistory>,
+    /// Visible timelines and their gap repairs, and threads.
+    pub room: matrix_sdk::event_cache::HistoryPaginationCounts,
+    pub threads: matrix_sdk::event_cache::HistoryPaginationCounts,
+    /// Syncs that brought a thread of this room a receipt and the room's token,
+    /// but no event: all threads, and those left out of `receipt_threads`.
+    pub thread_receipts: matrix_sdk::event_cache::ReceiptOnlyThreadCounts,
+    pub receipt_updates_without_row: u64,
+    /// Gaps added by sync; of those, without an event, and next to another gap.
+    pub sync_gaps: u64,
+    pub sync_gaps_without_events: u64,
+    pub sync_adjacent_gaps: u64,
+}
+
+/// The receipt-only updates of one thread (#2900). `thread` is the order in
+/// which the threads of the room had their first one, not an identifier.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ThreadReceiptDiagnostics {
+    pub room_alias: u64,
+    pub thread: u64,
+    pub counts: matrix_sdk::event_cache::ReceiptOnlyThreadCounts,
+}
+
+/// The bounded per-room rows of one account.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct HistoryActivityDiagnostics {
+    pub rooms: Vec<RoomHistoryDiagnostics>,
+    pub receipt_threads: Vec<ThreadReceiptDiagnostics>,
+    /// Rows that made place for another room, in either of the two sources.
+    pub dropped_rooms: u64,
+}
+
+/// Per-account retention snapshot sampled at diagnostic export time.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AccountRetentionDiagnostics {
     pub search: SearchRetentionCounters,
     pub event_cache: EventCacheRetentionCounters,
     pub indexing_policy: SearchIndexingPolicyCounters,
+    pub history: HistoryActivityDiagnostics,
 }
 
 /// Handle to the `SearchActor` background task.
@@ -1068,6 +1110,9 @@ pub(crate) struct SearchActor {
     /// Per-room wait after failed catch-up attempts. Bounded by the joined-room
     /// set and pruned when a room leaves or the policy changes.
     catch_up_backoff: HashMap<String, CatchUpBackoff>,
+    /// What each room's crawl did since the account started (#2900). Bounded,
+    /// and kept while a room waits for its next attempt.
+    crawl_history: crate::search_crawler::CrawlHistoryLedger,
     /// Room id to latest event id from the newest `RoomsAvailable` snapshot.
     latest_event_ids: std::collections::BTreeMap<String, String>,
     /// Monotonically increasing generation counter. Incremented each time
@@ -1193,6 +1238,7 @@ impl SearchActor {
             live_completion_timer: None,
             live_completion_recheck_delay: LIVE_COMPLETION_RECHECK,
             catch_up_backoff: HashMap::new(),
+            crawl_history: Default::default(),
             latest_event_ids: std::collections::BTreeMap::new(),
             crawl_settings_generation: 0,
             search_progress: None,
@@ -1529,10 +1575,56 @@ impl SearchActor {
                 )
                 .await
                 .ok()
-                .map(Self::map_retention_diagnostics);
+                .map(|sdk| AccountRetentionDiagnostics {
+                    history: self.history_activity_diagnostics(),
+                    ..Self::map_retention_diagnostics(sdk)
+                });
                 let _ = response.send(diagnostics);
                 true
             }
+        }
+    }
+
+    /// Join what the crawler and the SDK counted per room, both in memory.
+    pub(crate) fn history_activity_diagnostics(&self) -> HistoryActivityDiagnostics {
+        let sdk = koushi_sdk::room_history_activity(&self.session);
+        let (crawled, dropped_rooms) = self.crawl_history.snapshot();
+        let mut rooms = crawled
+            .into_iter()
+            .map(|(room_id, crawler)| {
+                let row = RoomHistoryDiagnostics {
+                    room_alias: crawl_room_diagnostic_alias(&room_id),
+                    crawler: Some(crawler),
+                    ..Default::default()
+                };
+                (room_id, row)
+            })
+            .collect::<HashMap<_, _>>();
+        let mut receipt_threads = Vec::new();
+        for activity in sdk.rooms {
+            let room_id = activity.room_id.to_string();
+            let room_alias = crawl_room_diagnostic_alias(&room_id);
+            let row = rooms.entry(room_id).or_default();
+            row.room_alias = room_alias;
+            row.room = activity.room;
+            row.threads = activity.threads;
+            row.thread_receipts = activity.thread_receipts;
+            row.receipt_updates_without_row = activity.receipt_updates_without_row;
+            receipt_threads.extend(activity.receipt_threads.into_iter().map(|thread| {
+                ThreadReceiptDiagnostics {
+                    room_alias,
+                    thread: thread.ordinal,
+                    counts: thread.counts,
+                }
+            }));
+            row.sync_gaps = activity.sync_gaps;
+            row.sync_gaps_without_events = activity.sync_gaps_without_events;
+            row.sync_adjacent_gaps = activity.sync_adjacent_gaps;
+        }
+        HistoryActivityDiagnostics {
+            rooms: rooms.into_values().collect(),
+            receipt_threads,
+            dropped_rooms: dropped_rooms.saturating_add(sdk.dropped_rooms),
         }
     }
 
@@ -1540,6 +1632,7 @@ impl SearchActor {
         sdk: koushi_sdk::MatrixRetentionDiagnostics,
     ) -> AccountRetentionDiagnostics {
         AccountRetentionDiagnostics {
+            history: HistoryActivityDiagnostics::default(),
             search: SearchRetentionCounters {
                 rooms_total: sdk.search.rooms_total,
                 opened_files_total: sdk.search.opened_files_total,
@@ -2514,9 +2607,8 @@ impl SearchActor {
             return;
         }
         // The crawler returns the last *committed* checkpoint on failure.
-        // Release resident history during the wait. Re-check the anchor in
-        // SQLite first, since timeline pagination may already have repaired it.
-        checkpoint.network_pin = None;
+        // Re-check the anchor in SQLite first, since timeline pagination may
+        // already have repaired the gap. That reads on from the anchor only.
         checkpoint.history_source = crate::search_crawler::CrawlHistorySource::Store;
         checkpoint.resume_cursor_needs_validation = checkpoint.persisted_cursor.is_some();
         let failures = self
@@ -2748,6 +2840,7 @@ impl SearchActor {
             self.start_next_history_crawl_page();
             return;
         }
+        checkpoint.history_ledger = self.crawl_history.clone();
         let handle = crate::search_crawler::spawn_history_crawl_page(
             self.session.clone(),
             self.account_work.clone(),
@@ -2895,14 +2988,9 @@ impl SearchActor {
                     let next_checkpoint = checkpoint;
                     self.queued_crawl_rooms
                         .insert(next_checkpoint.room_id.clone());
-                    // #2614: give an ongoing pinned gap repair priority so
-                    // only one room retains pinned history. Store walks yield
-                    // to queued rooms between batches.
-                    if next_checkpoint.network_pin.is_some() {
-                        self.crawl_queue.push_front(next_checkpoint);
-                    } else {
-                        self.crawl_queue.push_back(next_checkpoint);
-                    }
+                    // Nothing is held for a room between its turns, so it
+                    // yields to the queued rooms after each of them.
+                    self.crawl_queue.push_back(next_checkpoint);
                 }
             }
             HistoryCrawlPageResult::Failed { checkpoint, kind } => {
@@ -3258,6 +3346,7 @@ impl SearchActor {
                 self.latest_event_ids.get(&checkpoint.room_id).cloned();
         }
         self.queued_crawl_rooms.remove(&checkpoint.room_id);
+        checkpoint.history_ledger = self.crawl_history.clone();
         Some(checkpoint)
     }
 

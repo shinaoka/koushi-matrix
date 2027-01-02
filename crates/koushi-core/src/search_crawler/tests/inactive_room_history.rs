@@ -554,7 +554,11 @@ async fn network_crawl_drains_every_page_of_an_unretained_room_with_the_policy_o
                 ..
             } => {
                 if step == 1 {
-                    assert!(checkpoint.network_pin.is_some(), "the older gap remains");
+                    assert_eq!(
+                        checkpoint.history_source,
+                        CrawlHistorySource::Network,
+                        "the older gap remains"
+                    );
                 }
                 indexed.extend(upserted_ids(&messages).into_iter().map(str::to_owned));
                 current = checkpoint;
@@ -602,8 +606,7 @@ async fn network_crawl_drains_every_page_of_an_unretained_room_with_the_policy_o
         );
     }
 
-    // Completion drops the crawl's pin: nothing stays resident.
-    assert!(current.network_pin.is_none());
+    // The crawl held nothing for the room, so nothing stays resident.
     let after = settle(&session, |sample| {
         sample.events == 0 && sample.pinned_rooms == 0
     })

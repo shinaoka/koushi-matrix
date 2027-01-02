@@ -710,9 +710,34 @@ impl MatrixPersistedEventCursor {
     }
 }
 
-/// Opaque pagination position of a persisted gap, comparable across reads.
-#[derive(Clone, PartialEq, Eq)]
-pub struct MatrixPersistedGapPosition(String);
+/// A persisted gap: where it is stored and where the missing history continues
+/// on the server. Opaque and comparable across reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatrixPersistedGapPosition(matrix_sdk::event_cache::RoomStoredGap);
+
+/// Ask the server once for the history missing at `gap` and store the answer in
+/// its place (#2724).
+///
+/// The history above the gap is neither read nor made resident, so asking again
+/// costs the same however much of it there is.
+pub async fn resolve_persisted_gap(
+    session: &MatrixClientSession,
+    room_id: &str,
+    gap: &MatrixPersistedGapPosition,
+    event_limit: u16,
+) -> Result<matrix_sdk::event_cache::RoomStoredGapOutcome, MatrixSearchError> {
+    let room_id = matrix_sdk::ruma::RoomId::parse(room_id).map_err(|_| MatrixSearchError::Query)?;
+    let client = session.client();
+    let event_cache = client.event_cache().ok_or(MatrixSearchError::Internal)?;
+    let (room, _drop_handles) = event_cache
+        .room(&room_id)
+        .await
+        .map_err(|_| MatrixSearchError::Internal)?;
+    room.pagination()
+        .resolve_stored_gap(&gap.0, event_limit)
+        .await
+        .map_err(|_| MatrixSearchError::Internal)
+}
 
 /// Content-free work counters for one persisted page read.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -724,6 +749,8 @@ pub struct MatrixPersistedEventPageDiagnostics {
     pub statement_work: u64,
     pub metadata_rows: u64,
     pub chain_hops: u64,
+    /// Stored chunks this page was read from, gaps and empty ones included.
+    pub chunks: u64,
     pub lock_wait_micros: u64,
     pub elapsed_micros: u64,
 }
@@ -776,6 +803,7 @@ pub enum MatrixPersistedEventPageOutcome {
 struct PageReadWork {
     metadata_rows: u64,
     chain_hops: u64,
+    chunks: u64,
     statement_work: u64,
 }
 
@@ -809,6 +837,7 @@ impl PageReadWork {
             statement_work: self.statement_work,
             metadata_rows: self.metadata_rows,
             chain_hops: self.chain_hops,
+            chunks: self.chunks,
             lock_wait_micros,
             elapsed_micros,
         };
@@ -864,6 +893,8 @@ async fn read_persisted_chunks_locked(
     let mut gap_at = None;
     let mut gap_position = None;
     while let Some(chunk) = current.take() {
+        work.chunks = work.chunks.saturating_add(1);
+        let gap = matrix_sdk::event_cache::RoomStoredGap::from_chunk(&chunk);
         let RawChunk {
             content,
             identifier,
@@ -879,10 +910,10 @@ async fn read_persisted_chunks_locked(
                 events.extend(chunk_events.into_iter().rev());
                 event_cursors.extend(std::iter::repeat_n(chunk_cursor, count));
             }
-            ChunkContent::Gap(gap) => {
+            ChunkContent::Gap(_) => {
                 if gap_at.is_none() {
                     gap_at = Some(events.len());
-                    gap_position = Some(MatrixPersistedGapPosition(gap.token));
+                    gap_position = gap.map(MatrixPersistedGapPosition);
                 }
                 if matches!(limit, PageLimit::UntilGap(_)) {
                     break;
@@ -1285,6 +1316,7 @@ pub async fn persisted_room_event_page_validated(
                     if identifier != cursor.0 {
                         return Ok(MatrixPersistedEventPageOutcome::CursorInvalidated);
                     }
+                    work.chunks = work.chunks.saturating_add(1);
                     let count = chunk_events.len();
                     events.extend(chunk_events.into_iter().rev());
                     event_cursors.extend(std::iter::repeat_n(cursor, count));

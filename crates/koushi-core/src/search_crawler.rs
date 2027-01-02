@@ -5,12 +5,17 @@
 //! Reading persisted chunks instead of driving shared cache pagination is what
 //! keeps indexing from hydrating history: `run_backwards_once` inserts every
 //! page it reads into the shared room-timeline linked chunk, which left every
-//! crawled room's whole history resident. A room whose persisted history has a
-//! gap still uses SDK back-pagination, which is the path that reaches
-//! `/messages`, but only to repair the gap: the crawl indexes, advances and
-//! certifies only what it reads from the persisted chunks, from its last
-//! committed cursor and anchor. The paginator is room-wide and never returns
-//! events another consumer already loaded, so its pages prove no coverage.
+//! crawled room's whole history resident. At a gap in a room's persisted
+//! history the crawl asks the server about that gap, and the SDK stores the
+//! answer in the gap's place without loading anything above it (#2724). An
+//! attempt that fails therefore leaves nothing to walk again. The crawl
+//! indexes, advances and certifies only what it then reads from the persisted
+//! chunks, from its last committed cursor and anchor: an answer proves no
+//! coverage.
+//!
+//! An attempt at a gap made progress when the gap moved, closed or was gone, or
+//! when committed coverage moved. Nothing else counts, and a gap that did none
+//! of this stays in the store with the room incomplete until a later attempt.
 //!
 //! Multiple bounded history fetch pages of the same room are grouped into one
 //! local index commit transaction, capped by event count, estimated bytes, and
@@ -25,6 +30,8 @@
 //! Media file bytes are never fetched; only MXC URIs, filenames, captions and
 //! metadata are indexed. This keeps the crawler a text-only backfill worker.
 
+mod history_ledger;
+
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,8 +44,14 @@ use koushi_search::{AttachmentDocument, SensitiveString};
 use koushi_state::{
     AttachmentKind, SearchCrawlerFailureKind, SearchCrawlerSettings, SearchCrawlerSpeed,
 };
+use matrix_sdk::event_cache::RoomStoredGapTransition;
 use serde_json::Value;
 
+pub(crate) use self::history_ledger::CrawlHistoryLedger;
+use self::history_ledger::CrawlTurn;
+#[cfg(test)]
+pub(crate) use self::history_ledger::MAX_LEDGER_ROOMS;
+pub use self::history_ledger::{CrawlCoverage, CrawlGapState, CrawlRetryReason, CrawlRoomHistory};
 use crate::account_work::{AccountWorkPermit, AccountWorkScheduler};
 use crate::executor;
 use crate::search::SearchIndexMessage;
@@ -114,9 +127,8 @@ pub(crate) enum CrawlHistorySource {
     /// into the shared room-timeline linked chunk and never reaches the
     /// network.
     Store,
-    /// The walk stopped at a gap: run one SDK back-pagination first. It reaches
-    /// `/messages` and inserts what it reads into the shared linked chunk,
-    /// which is the only way to fetch history the local store does not hold.
+    /// The walk stopped at a gap: first ask `/messages` once about that gap and
+    /// store the answer in its place.
     Network,
 }
 
@@ -168,52 +180,14 @@ pub(crate) struct HistoryCrawlCheckpoint {
     pub resume_cursor_needs_validation: bool,
     /// Whether this crawl resumed from a durable mid-crawl checkpoint (#2688).
     pub resumed_from_durable: bool,
-    /// #2614: while the crawl fetches from the network, the room's resident
-    /// history holds the back-pagination position between pages, so the
-    /// crawl pins it in the SDK until it returns to walking the store.
-    pub network_pin: Option<Arc<CrawlHistoryPin>>,
     /// Last gap observed by the persisted walk; never saved durably.
     gap_position: Option<koushi_sdk::MatrixPersistedGapPosition>,
     /// Bounds for grouping multiple bounded fetch pages into one index commit.
     pub commit_limits: HistoryCommitLimits,
     /// Optional injectable clock for deterministic elapsed-time cap tests.
     pub clock: Option<Arc<dyn CrawlClock>>,
-}
-
-/// #2614: one SDK pin on a room's resident history, held for a network crawl.
-pub(crate) struct CrawlHistoryPin {
-    client: matrix_sdk::Client,
-    room_id: matrix_sdk::ruma::OwnedRoomId,
-}
-
-impl Drop for CrawlHistoryPin {
-    fn drop(&mut self) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let client = self.client.clone();
-        let room_id = self.room_id.clone();
-        runtime.spawn(async move {
-            if let Some(event_cache) = client.event_cache() {
-                let _ = event_cache.unpin_room_history(&room_id).await;
-            }
-        });
-    }
-}
-
-/// Pin `room`'s resident history for a network crawl (#2614). `None` when the
-/// SDK has no cache for it (nothing resident to protect).
-async fn pin_for_network_crawl(room: &matrix_sdk::Room) -> Option<Arc<CrawlHistoryPin>> {
-    let client = room.client();
-    let event_cache = client.event_cache()?;
-    let (_cache, _drop_handles) = event_cache.room(room.room_id()).await.ok()?;
-    if !event_cache.pin_room_history(room.room_id()).await.ok()? {
-        return None;
-    }
-    Some(Arc::new(CrawlHistoryPin {
-        client: client.clone(),
-        room_id: room.room_id().to_owned(),
-    }))
+    /// Where this crawl's turns are counted, per room (#2900).
+    pub history_ledger: CrawlHistoryLedger,
 }
 
 impl HistoryCrawlCheckpoint {
@@ -242,10 +216,10 @@ impl HistoryCrawlCheckpoint {
             persisted_cursor_anchor_event_id: None,
             resume_cursor_needs_validation: false,
             resumed_from_durable: false,
-            network_pin: None,
             gap_position: None,
             commit_limits: HistoryCommitLimits::default(),
             clock: None,
+            history_ledger: CrawlHistoryLedger::default(),
         }
     }
 
@@ -345,14 +319,10 @@ struct CrawlPage {
     gap_position: Option<koushi_sdk::MatrixPersistedGapPosition>,
 }
 
-/// What one gap-repair back-pagination reported.
-struct GapFetch {
-    empty: bool,
-    reached_start: bool,
-}
-
 enum CrawlPageOutcome {
     Page(CrawlPage),
+    /// The server did not answer, or its answer left the gap as it was.
+    GapUnresolved,
     /// A persisted cursor was invalidated under the store read lock (for
     /// example after a timeline reset): do not record completion; reset and
     /// re-scan from the newest event.
@@ -377,7 +347,6 @@ fn reset_invalidated_persisted_cursor(checkpoint: &mut HistoryCrawlCheckpoint) {
     checkpoint.resume_cursor_needs_validation = false;
     checkpoint.resumed_from_durable = false;
     checkpoint.history_source = CrawlHistorySource::Store;
-    checkpoint.network_pin = None;
     checkpoint.gap_position = None;
 }
 
@@ -441,6 +410,24 @@ fn note_crawler_cursor_read(
     }
 }
 
+/// Forget that a page started to read the store from `checkpoint`'s position,
+/// and tell whether one did.
+#[cfg(test)]
+pub(crate) fn take_started_store_read_for_test(checkpoint: &HistoryCrawlCheckpoint) -> bool {
+    let key = cursor_read_key(
+        &checkpoint.room_id,
+        checkpoint.persisted_cursor,
+        checkpoint.persisted_cursor_anchor_event_id.as_deref(),
+    );
+    let Some(ledger) = RECENT_CURSOR_READS_LEDGER.get() else {
+        return false;
+    };
+    let mut recent = ledger.lock().unwrap_or_else(|poison| poison.into_inner());
+    let before = recent.len();
+    recent.retain(|read| *read != key);
+    recent.len() != before
+}
+
 /// Deterministic repeat-detection entry point over a local ring and ledger.
 #[cfg(test)]
 pub(crate) fn note_crawler_cursor_read_in_for_test(
@@ -468,7 +455,7 @@ fn trace_crawler_page(
 ) {
     let (history_source, timeline_reuse) = match source {
         CrawlHistorySource::Store => ("persisted_chunks", "not_hydrated"),
-        CrawlHistorySource::Network => ("sdk_back_pagination", "shared_pagination"),
+        CrawlHistorySource::Network => ("sdk_stored_gap", "not_hydrated"),
     };
     record(
         DiagnosticEvent::new(level, "core.startup", "crawler_page")
@@ -490,10 +477,27 @@ pub(crate) fn spawn_history_crawl_page(
     executor::spawn(run_history_crawl_page(session, account_work, checkpoint))
 }
 
-async fn run_history_crawl_page(
+pub(crate) async fn run_history_crawl_page(
+    session: Arc<koushi_sdk::MatrixClientSession>,
+    account_work: AccountWorkScheduler,
+    checkpoint: HistoryCrawlCheckpoint,
+) -> HistoryCrawlPageResult {
+    let ledger = checkpoint.history_ledger.clone();
+    let room_id = checkpoint.room_id.clone();
+    let paused = checkpoint.settings.speed == SearchCrawlerSpeed::Paused;
+    let mut turn = CrawlTurn::default();
+    let result = run_crawl_turn(session, account_work, checkpoint, &mut turn).await;
+    if !paused {
+        ledger.record(&room_id, turn, &result);
+    }
+    result
+}
+
+async fn run_crawl_turn(
     session: Arc<koushi_sdk::MatrixClientSession>,
     account_work: AccountWorkScheduler,
     mut checkpoint: HistoryCrawlCheckpoint,
+    turn: &mut CrawlTurn,
 ) -> HistoryCrawlPageResult {
     if checkpoint.settings.speed == SearchCrawlerSpeed::Paused {
         return HistoryCrawlPageResult::Success {
@@ -508,6 +512,7 @@ async fn run_history_crawl_page(
     let parsed_room_id = match checkpoint.room_id.parse::<matrix_sdk::ruma::OwnedRoomId>() {
         Ok(id) => id,
         Err(_) => {
+            turn.retry = Some(CrawlRetryReason::RoomMissing);
             return HistoryCrawlPageResult::Failed {
                 checkpoint,
                 kind: SearchCrawlerFailureKind::RoomNotFound,
@@ -515,15 +520,13 @@ async fn run_history_crawl_page(
         }
     };
 
-    let room = match session.client().get_room(&parsed_room_id) {
-        Some(room) => room,
-        None => {
-            return HistoryCrawlPageResult::Failed {
-                checkpoint,
-                kind: SearchCrawlerFailureKind::RoomNotFound,
-            };
-        }
-    };
+    if session.client().get_room(&parsed_room_id).is_none() {
+        turn.retry = Some(CrawlRetryReason::RoomMissing);
+        return HistoryCrawlPageResult::Failed {
+            checkpoint,
+            kind: SearchCrawlerFailureKind::RoomNotFound,
+        };
+    }
 
     let batch_size = crawl_batch_size(checkpoint.settings.speed);
     let mut catch_up_after = checkpoint.catch_up_after.clone();
@@ -531,8 +534,7 @@ async fn run_history_crawl_page(
     // which the encrypted store keeps on disk. Reading them does not insert
     // anything into the shared linked chunk, so indexing does not leave the
     // room's history resident. History the local store does not hold (a gap) is
-    // fetched into the store through SDK back-pagination, which is what reaches
-    // `/messages`, and then read from there like the rest.
+    // fetched into the store, and then read from there like the rest.
     let work_permit = account_work.acquire_crawl_page(checkpoint.manual).await;
     // A durable resume without both a cursor and its anchor cannot be
     // validated under the store read lock; reset and re-scan without recording
@@ -545,6 +547,7 @@ async fn run_history_crawl_page(
             HistoryOrigin::Crawler,
             HistoryMetric::CrawlerResumeUnvalidatedResets,
         );
+        turn.retry = Some(CrawlRetryReason::PositionInvalid);
         reset_invalidated_persisted_cursor(&mut checkpoint);
         return HistoryCrawlPageResult::Success {
             checkpoint,
@@ -554,25 +557,15 @@ async fn run_history_crawl_page(
         };
     }
 
-    // #2780: checked before the gap repair below pins the room's history.
-    if !session.search_indexing_allows_room(&checkpoint.room_id) {
-        return HistoryCrawlPageResult::Rejected { checkpoint };
-    }
-
     let batch_source = checkpoint.history_source;
-    // #2614: gap repair continues from the resident back-pagination
-    // position; an unload between pages (a sync update, a budget release)
-    // would restart it at the stored tail and re-read the same page forever.
-    if batch_source == CrawlHistorySource::Network && checkpoint.network_pin.is_none() {
-        checkpoint.network_pin = pin_for_network_crawl(&room).await;
-    }
     // Snapshot the last committed checkpoint so a preemption or an index commit
-    // failure never advances the checkpoint past committed pages. Taken after
-    // the pin, so returning to the snapshot keeps the pin too.
-    let committed_checkpoint = checkpoint.clone();
+    // failure never advances the checkpoint past committed pages.
+    let mut committed_checkpoint = checkpoint.clone();
+    let gap_at_start = checkpoint.gap_position.clone();
 
     let default_clock;
-    let clock: &dyn CrawlClock = match committed_checkpoint.clock.as_deref() {
+    let configured_clock = checkpoint.clock.clone();
+    let clock: &dyn CrawlClock = match configured_clock.as_deref() {
         Some(clock) => clock,
         None => {
             default_clock = ExecutorCrawlClock::new();
@@ -591,8 +584,13 @@ async fn run_history_crawl_page(
     let mut committed_bytes = 0usize;
     let mut total_chunk_len = 0u64;
     let mut completed = false;
-    let mut gap_fetch: Option<GapFetch> = None;
-    let mut stopped_at_gap = false;
+    // One request per permit, however many persisted pages the turn goes on to
+    // read.
+    let mut gap_to_resolve = match batch_source {
+        CrawlHistorySource::Network => checkpoint.gap_position.clone(),
+        CrawlHistorySource::Store => None,
+    };
+    let mut resolved = None;
 
     let mut pages_read = 0usize;
     while pages_read < max_pages {
@@ -627,44 +625,50 @@ async fn run_history_crawl_page(
             _ = work_permit.cancelled() => {
                 increment_history_metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerRetries);
                 startup_trace::trace_crawler_preempted();
+                forget_resolved_gap(&mut committed_checkpoint, resolved);
+                turn.gap = match resolved {
+                    Some(transition) => gap_state_after(transition),
+                    None if turn.counts.interrupted_requests > 0 => Some(CrawlGapState::Unknown),
+                    None => None,
+                };
                 return HistoryCrawlPageResult::Preempted {
                     checkpoint: committed_checkpoint,
                 };
             }
             result = async {
-                // One `/messages` request per permit, however many persisted
-                // pages the turn goes on to read.
-                if batch_source == CrawlHistorySource::Network && gap_fetch.is_none() {
-                    let (event_cache, _drop_handles) = room
-                        .client()
-                        .event_cache()
-                        .ok_or(())?
-                        .room(room.room_id())
-                        .await
-                        .map_err(|_| ())?;
+                if let Some(gap) = gap_to_resolve.take() {
+                    turn.counts.interrupted_requests = 1;
                     let gap_started = std::time::Instant::now();
                     let gap_before = koushi_sdk::persisted_read_sample(&session).await;
-                    let gap_result = event_cache
-                        .pagination()
-                        .run_backwards_once(batch_size as u16)
-                        .await;
+                    let outcome = koushi_sdk::resolve_persisted_gap(
+                        &session,
+                        &checkpoint.room_id,
+                        &gap,
+                        batch_size as u16,
+                    )
+                    .await;
                     let gap_after = koushi_sdk::persisted_read_sample(&session).await;
-                    let gap_events = gap_result
-                        .as_ref()
-                        .map(|outcome| outcome.events.len() as u64)
-                        .unwrap_or(0);
                     koushi_sdk::record_persisted_read_delta(
                         HistoryOrigin::GapRepair,
                         gap_before,
                         gap_after,
                         gap_started.elapsed(),
-                        gap_events,
+                        outcome
+                            .as_ref()
+                            .map_or(0, |outcome| outcome.counts.server_events),
                     );
-                    let outcome = gap_result.map_err(|_| ())?;
-                    gap_fetch = Some(GapFetch {
-                        empty: outcome.events.is_empty(),
-                        reached_start: outcome.reached_start,
-                    });
+                    let outcome = outcome.map_err(|_| ())?;
+                    turn.counts.interrupted_requests = 0;
+                    turn.counts.server += outcome.counts;
+                    resolved = Some(outcome.transition);
+                    if matches!(
+                        outcome.transition,
+                        RoomStoredGapTransition::Unchanged
+                            | RoomStoredGapTransition::RequestFailed
+                    ) {
+                        // The store is as the crawl left it: nothing to read.
+                        return Ok(CrawlPageOutcome::GapUnresolved);
+                    }
                 }
                 // Re-validate the cursor against its anchor under the exact
                 // same store lock that reads the page (#2688).
@@ -692,6 +696,12 @@ async fn run_history_crawl_page(
                 .map_err(|_| ())?;
                 Ok::<_, ()>(match outcome {
                     koushi_sdk::MatrixPersistedEventPageOutcome::Page(page) => {
+                        turn.note_page(
+                            &checkpoint.room_id,
+                            persisted_cursor,
+                            persisted_anchor.as_deref(),
+                            &page,
+                        );
                         CrawlPageOutcome::Page(CrawlPage {
                             events: page.events,
                             event_cursors: page.event_cursors,
@@ -710,6 +720,7 @@ async fn run_history_crawl_page(
             } => result,
         };
         startup_trace::trace_phase(StartupPhase::CrawlerPage, page_started);
+        forget_resolved_gap(&mut committed_checkpoint, resolved);
         let page = match page_result {
             Ok(CrawlPageOutcome::Page(page)) => {
                 checkpoint.resume_cursor_needs_validation = false;
@@ -784,6 +795,11 @@ async fn run_history_crawl_page(
                 );
                 // Do not commit a partial pre-reset batch and do not record
                 // `backfill_complete`: reset to a fresh scan from newest.
+                turn.retry = Some(CrawlRetryReason::PositionInvalid);
+                if gap_at_start.is_some() {
+                    turn.gap = Some(CrawlGapState::InvalidAfterReset);
+                }
+                turn.coverage = Some(CrawlCoverage::Unknown);
                 reset_invalidated_persisted_cursor(&mut checkpoint);
                 trace_crawler_page(
                     DiagnosticLevel::Warn,
@@ -800,7 +816,43 @@ async fn run_history_crawl_page(
                     work_permit: Some(work_permit),
                 };
             }
+            Ok(CrawlPageOutcome::GapUnresolved) => {
+                let answered = resolved == Some(RoomStoredGapTransition::Unchanged);
+                (turn.retry, turn.gap) = if answered {
+                    increment_history_metric(
+                        HistoryOrigin::Crawler,
+                        HistoryMetric::CrawlerEmptyPageFailures,
+                    );
+                    (
+                        Some(CrawlRetryReason::GapUnchanged),
+                        Some(CrawlGapState::Unchanged),
+                    )
+                } else {
+                    (
+                        Some(CrawlRetryReason::ServerFailed),
+                        Some(CrawlGapState::Unknown),
+                    )
+                };
+                turn.coverage = Some(CrawlCoverage::Incomplete);
+                increment_history_metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerRetries);
+                trace_crawler_page(
+                    DiagnosticLevel::Warn,
+                    if answered { "gap_unchanged" } else { "failed" },
+                    batch_source,
+                    committed_checkpoint.processed,
+                    committed_checkpoint.indexed,
+                    0,
+                );
+                return HistoryCrawlPageResult::Failed {
+                    checkpoint: committed_checkpoint,
+                    kind: SearchCrawlerFailureKind::Sdk,
+                };
+            }
             Err(_) => {
+                turn.retry = Some(CrawlRetryReason::StoreFailed);
+                if gap_at_start.is_some() {
+                    turn.gap = Some(CrawlGapState::Unknown);
+                }
                 increment_history_metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerRetries);
                 trace_crawler_page(
                     DiagnosticLevel::Warn,
@@ -956,7 +1008,7 @@ async fn run_history_crawl_page(
         }
 
         checkpoint.first_page = false;
-        stopped_at_gap = !page_completed && store_gap_stop.is_some();
+        let stopped_at_gap = !page_completed && store_gap_stop.is_some();
         if stopped_at_gap {
             // Keep the position of what was consumed: the gap is repaired below
             // it, and the walk continues from there.
@@ -1000,10 +1052,10 @@ async fn run_history_crawl_page(
                 }
                 // The catch-up page can see the remaining gap below its
                 // boundary, even when the batch cap prevents reading from
-                // the restored cursor. Keep the pagination position in that
-                // case; unloading it here can make each subsequent turn
-                // reload the same persisted page instead of fetching history.
-                if checkpoint.network_pin.is_some() && gap_position.is_some() {
+                // the restored cursor. Ask about it next in that case, or a
+                // room that receives an event between every two turns would
+                // only ever read the same persisted page again.
+                if batch_source == CrawlHistorySource::Network && gap_position.is_some() {
                     checkpoint.history_source = CrawlHistorySource::Network;
                     checkpoint.gap_position = gap_position;
                 }
@@ -1025,33 +1077,14 @@ async fn run_history_crawl_page(
         }
     }
 
-    // An empty response can still advance pagination. Only fail when there
-    // was no coverage or token progress (or the SDK cannot paginate further).
-    if stopped_at_gap
-        && checkpoint.processed == committed_checkpoint.processed
-        && gap_fetch.is_some_and(|fetch| {
-            fetch.reached_start
-                || (fetch.empty && checkpoint.gap_position == committed_checkpoint.gap_position)
-        })
-    {
-        increment_history_metric(
-            HistoryOrigin::Crawler,
-            HistoryMetric::CrawlerEmptyPageFailures,
-        );
-        increment_history_metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerRetries);
-        trace_crawler_page(
-            DiagnosticLevel::Warn,
-            "empty_page",
-            batch_source,
-            committed_checkpoint.processed,
-            committed_checkpoint.indexed,
-            total_chunk_len,
-        );
-        return HistoryCrawlPageResult::Failed {
-            checkpoint: committed_checkpoint,
-            kind: SearchCrawlerFailureKind::Sdk,
-        };
-    }
+    note_gap_and_coverage(
+        turn,
+        &committed_checkpoint,
+        &checkpoint,
+        gap_at_start.as_ref(),
+        resolved,
+        completed,
+    );
 
     trace_crawler_page(
         DiagnosticLevel::Debug,
@@ -1066,6 +1099,7 @@ async fn run_history_crawl_page(
     // batch. The SDK's own indexing runs in a background subscriber that can
     // lag or drop failures, so advancing without this acknowledgement can lose
     // history for search permanently.
+    let index_items = index_events.len() as u64;
     let committed_this_turn = match index_page_events(
         &session,
         &checkpoint.room_id,
@@ -1084,6 +1118,9 @@ async fn run_history_crawl_page(
                     checkpoint: committed_checkpoint,
                 };
             }
+            turn.retry = Some(CrawlRetryReason::IndexFailed);
+            turn.coverage = Some(CrawlCoverage::Incomplete);
+            turn.counts.local_cursor_moves = 0;
             trace_crawler_page(
                 DiagnosticLevel::Warn,
                 "index_failed",
@@ -1098,6 +1135,7 @@ async fn run_history_crawl_page(
             };
         }
     };
+    turn.counts.indexed_items = index_items;
     if committed_this_turn {
         increment_history_metric(HistoryOrigin::Crawler, HistoryMetric::CrawlerCommits);
     }
@@ -1126,7 +1164,6 @@ async fn run_history_crawl_page(
     }
 
     if completed || checkpoint.history_source == CrawlHistorySource::Store {
-        checkpoint.network_pin = None;
         checkpoint.gap_position = None;
     }
     HistoryCrawlPageResult::Success {
@@ -1135,6 +1172,74 @@ async fn run_history_crawl_page(
         completed,
         work_permit: Some(work_permit),
     }
+}
+
+/// A gap that was resolved, by this turn or before it, is not asked about again
+/// when the turn itself has to be repeated: the store has the answer.
+fn forget_resolved_gap(
+    checkpoint: &mut HistoryCrawlCheckpoint,
+    resolved: Option<RoomStoredGapTransition>,
+) {
+    if matches!(
+        resolved,
+        Some(
+            RoomStoredGapTransition::Advanced
+                | RoomStoredGapTransition::Closed
+                | RoomStoredGapTransition::Stale
+        )
+    ) {
+        checkpoint.history_source = CrawlHistorySource::Store;
+        checkpoint.gap_position = None;
+    }
+}
+
+fn gap_state_after(transition: RoomStoredGapTransition) -> Option<CrawlGapState> {
+    Some(match transition {
+        RoomStoredGapTransition::Unchanged => CrawlGapState::Unchanged,
+        RoomStoredGapTransition::Advanced => CrawlGapState::Advanced,
+        RoomStoredGapTransition::Closed => CrawlGapState::Closed,
+        RoomStoredGapTransition::Stale => CrawlGapState::Disappeared,
+        RoomStoredGapTransition::RequestFailed => CrawlGapState::Unknown,
+    })
+}
+
+/// Tell what a turn that read the store learned about the gap it started from,
+/// and about the history that is left.
+fn note_gap_and_coverage(
+    turn: &mut CrawlTurn,
+    before: &HistoryCrawlCheckpoint,
+    after: &HistoryCrawlCheckpoint,
+    gap_before: Option<&koushi_sdk::MatrixPersistedGapPosition>,
+    resolved: Option<RoomStoredGapTransition>,
+    completed: bool,
+) {
+    let stopped_at = (!completed && after.history_source == CrawlHistorySource::Network)
+        .then_some(after.gap_position.as_ref())
+        .flatten();
+    // Whether the turn read on from where the gap was. A turn that only caught
+    // up with newer events knows nothing about it.
+    let read_on = after.deferred_resume.is_none() && !after.resume_cursor_needs_validation;
+    turn.gap = match (resolved, gap_before) {
+        (Some(transition), _) => gap_state_after(transition),
+        (None, Some(_)) if read_on && stopped_at != gap_before => Some(CrawlGapState::Disappeared),
+        (None, Some(_)) => None,
+        (None, None) => stopped_at.map(|_| CrawlGapState::Found),
+    };
+    if resolved == Some(RoomStoredGapTransition::Closed)
+        && stopped_at.is_some()
+        && after.processed == before.processed
+    {
+        turn.counts.adjacent_gaps = 1;
+    }
+    turn.counts.local_cursor_moves = u64::from(
+        after.persisted_cursor != before.persisted_cursor
+            || after.persisted_cursor_anchor_event_id != before.persisted_cursor_anchor_event_id,
+    );
+    turn.coverage = Some(if completed {
+        CrawlCoverage::Complete
+    } else {
+        CrawlCoverage::Incomplete
+    });
 }
 
 /// Move the cursor to the chunk of the oldest consumed event that can anchor it.
@@ -1533,4 +1638,4 @@ fn thumbnail_source(info: &Value) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
