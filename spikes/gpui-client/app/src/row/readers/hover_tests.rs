@@ -58,7 +58,7 @@ fn ready(total: u64) -> ReaderUpdate {
 }
 
 #[gpui_kit::test]
-fn hovering_plus_four_shows_all_five_readers_until_dismissed(cx: &mut TestAppContext) {
+fn hovering_plus_two_shows_all_five_readers_until_dismissed(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
@@ -139,7 +139,7 @@ fn hovering_plus_four_shows_all_five_readers_until_dismissed(cx: &mut TestAppCon
     let badge = cx.update(|window, _| {
         texts(window)
             .into_iter()
-            .find(|line| line.visible() && line.text() == "+4")
+            .find(|line| line.visible() && line.text() == "+2")
             .expect("compact badge")
             .bounds()
             .center()
