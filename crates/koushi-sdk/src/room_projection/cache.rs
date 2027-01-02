@@ -1046,7 +1046,8 @@ async fn room_fact_covered(
         }
         RoomListFact::LatestEvents => {
             let signature = room_signature(room);
-            signature.latest_event == cached.signature.latest_event
+            !cached.latest_original_missing()
+                && signature.latest_event == cached.signature.latest_event
                 && signature.recency_stamp == cached.signature.recency_stamp
         }
     }

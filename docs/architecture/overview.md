@@ -3011,15 +3011,18 @@ session, held by the room-list observation task and dropped with it.
   sync can answer: a room not seen in this session, a redaction of every
   remembered event, a late decryption of a remembered event, a latest event that
   disappeared, a changed latest event of a room without known activity, missed
-  syncs (one question per room), and a failed read, at the next change of its
-  room. In a room known to be unencrypted the SDK's latest event answers
-  instead. An edit takes the facts of its message from the preview it replaces;
-  only an edit of a message that is not shown looks that message up. The same
-  question is not asked twice at the same boundary.
+  syncs (one question per room), a move of the SDK's latest event that no sync
+  explains (a redaction or a message that came with a live-tail refresh or a
+  back-pagination), and a failed read, at the next change of its room. In a room
+  known to be unencrypted the SDK's latest event answers instead. An edit takes
+  the facts of its message from the preview it replaces; only an edit of a
+  message that is not shown looks that message up. The same question is not
+  asked twice at the same boundary.
 - **Known limits.** When a gap is filled with nothing but messages that cannot be
   decrypted, no sync and no latest event tells the summary, so the room keeps its
-  place until its next message. A late decryption that changes the order of the
-  list but no preview shows with the next update of the list.
+  place until its next message. The same holds when a message that cannot be
+  decrypted is redacted without a sync telling. A late decryption that changes
+  the order of the list but no preview shows with the next update of the list.
 - **Single owner.** All of this runs inside one projection at a time, on the
   observation task. Requests that arrive meanwhile are merged into the next one,
   and no result can arrive from an older one.

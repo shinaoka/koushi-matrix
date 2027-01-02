@@ -6,6 +6,7 @@ use super::*;
 use futures_util::StreamExt;
 use matrix_sdk::{
     event_cache::RedecryptorReport,
+    latest_events::LatestEventValue,
     ruma::{device_id, events::room::message::RoomMessageEventContent},
 };
 use matrix_sdk_base::event_cache::store::read_attribution::PersistedReadOperation;
@@ -70,8 +71,288 @@ impl Fixture {
     }
 }
 
+impl Fixture {
+    fn latest(&self, index: usize) -> LatestEventValue {
+        self.client
+            .get_room(&room_id(index))
+            .unwrap()
+            .latest_event()
+    }
+
+    /// Put the SDK's latest event in a state that its own task reaches only
+    /// for a moment, or by another way than a sync.
+    async fn set_latest(&self, index: usize, value: LatestEventValue) {
+        let room = self.client.get_room(&room_id(index)).unwrap();
+        room.update_room_info(|mut info| {
+            info.set_latest_event(value);
+            (info, Default::default())
+        })
+        .await;
+    }
+
+    /// The newest seeded message leaves the history, and no sync tells.
+    async fn withdraw_newest_seeded(&self, index: usize) {
+        let at = Position::new(
+            ChunkIdentifier::new(CHUNKS - 1),
+            EVENTS_PER_CHUNK as usize - 1,
+        );
+        update_history(
+            &self.client,
+            &room_id(index),
+            vec![Update::RemoveItem { at }],
+        )
+        .await;
+    }
+}
+
+fn seeded_ms(index: usize, event: u64) -> Option<u64> {
+    Some(1_000 * index as u64 + event + 1)
+}
+
+/// An encrypted room asks its history within one walk, an unencrypted one
+/// has the answer in the SDK's latest event.
+fn walk_of(index: usize) -> u64 {
+    if is_encrypted(index) { WALK } else { 0 }
+}
+
 #[test]
-fn a_redacted_newest_message_is_looked_up_once() {
+fn a_redaction_in_missed_syncs_is_followed() {
+    run(async {
+        let mut fixture = Fixture::new(2).await;
+        for index in 0..2 {
+            let id = room_id(index);
+            let stale = fixture.latest(index);
+            fixture
+                .sync([JoinedRoomBuilder::new(&id).add_timeline_event(
+                    factory(&id)
+                        .redaction(&*seeded_event_id(index, newest_seeded()))
+                        .event_id(
+                            OwnedEventId::try_from(format!("$lost{index}:example.invalid"))
+                                .unwrap(),
+                        ),
+                )])
+                .await;
+            let remaining = seeded_event_id(index, newest_seeded() - 1);
+            fixture.wait_for_latest(index, &remaining).await;
+            fixture
+                .wait_for_stored(index, seeded_ms(index, newest_seeded() - 1))
+                .await;
+            let moved = fixture.latest(index);
+
+            // The observer missed the sync, and the SDK's task is late.
+            fixture.set_latest(index, stale).await;
+            fixture.updates = fixture.client.subscribe_to_all_room_updates();
+            let mut batch = PendingRoomUpdates::new();
+            batch.mark_lagged();
+            fixture.project(&batch.invalidation).await;
+
+            let before = fixture.projection_reads();
+            fixture.set_latest(index, moved).await;
+            fixture.project_observed().await;
+            assert!(fixture.projection_reads() - before <= walk_of(index));
+            assert_eq!(
+                fixture.activity(index).await,
+                seeded_ms(index, newest_seeded() - 1)
+            );
+            fixture.assert_settled().await;
+        }
+        fixture.assert_matches_reference().await;
+    });
+}
+
+/// A refresh of the live tail and a back-pagination change the history, and
+/// the observer hears of it only through the SDK's latest event.
+#[test]
+fn a_change_of_the_history_without_a_sync_is_followed() {
+    run(async {
+        let mut fixture = Fixture::new(2).await;
+        for index in 0..2 {
+            let before = fixture.projection_reads();
+            fixture.withdraw_newest_seeded(index).await;
+            let remaining = seeded_event(index, newest_seeded() - 1);
+            fixture
+                .set_latest(index, LatestEventValue::Remote(remaining))
+                .await;
+            fixture.project_observed().await;
+            assert!(fixture.projection_reads() - before <= walk_of(index));
+            assert_eq!(
+                fixture.activity(index).await,
+                seeded_ms(index, newest_seeded() - 1)
+            );
+
+            // The timeline decides, not the timestamp.
+            let before = fixture.projection_reads();
+            let added = factory(&room_id(index))
+                .text_msg("added")
+                .event_id(OwnedEventId::try_from(format!("$added{index}:example.invalid")).unwrap())
+                .server_ts(timestamp(1))
+                .into_event();
+            let at = Position::new(
+                ChunkIdentifier::new(CHUNKS - 1),
+                EVENTS_PER_CHUNK as usize - 1,
+            );
+            let push = Update::PushItems {
+                at,
+                items: vec![added.clone()],
+            };
+            update_history(&fixture.client, &room_id(index), vec![push]).await;
+            fixture
+                .set_latest(index, LatestEventValue::Remote(added))
+                .await;
+            fixture.project_observed().await;
+            assert!(fixture.projection_reads() - before <= walk_of(index));
+            assert_eq!(fixture.activity(index).await, Some(1));
+            fixture.assert_settled().await;
+        }
+        fixture.assert_matches_reference().await;
+    });
+}
+
+#[test]
+fn a_stale_latest_event_at_startup_is_replaced() {
+    run(async {
+        let mut fixture = Fixture::new(2).await;
+        for index in 0..2 {
+            fixture.withdraw_newest_seeded(index).await;
+        }
+        // The stored room infos still have the withdrawn messages.
+        fixture.state = RoomListProjectionState::new();
+        fixture.project_everything().await;
+        let before = fixture.projection_reads();
+        for index in 0..2 {
+            let remaining = seeded_event(index, newest_seeded() - 1);
+            fixture
+                .set_latest(index, LatestEventValue::Remote(remaining))
+                .await;
+        }
+        fixture.project_observed().await;
+        for index in 0..2 {
+            assert_eq!(
+                fixture.activity(index).await,
+                seeded_ms(index, newest_seeded() - 1)
+            );
+        }
+        assert_eq!(fixture.projection_reads(), before);
+        fixture.assert_settled().await;
+        fixture.assert_matches_reference().await;
+    });
+}
+
+/// A sticker is a latest event and no conversation, so the summary never
+/// remembers it. A new one still says nothing about the message before it.
+#[test]
+fn a_new_latest_event_that_is_no_conversation_needs_no_history() {
+    run(async {
+        let mut fixture = Fixture::new(2).await;
+        let before = fixture.projection_reads();
+        for index in 0..2 {
+            let id = room_id(index);
+            let known = fixture.activity(index).await;
+            let sticker =
+                OwnedEventId::try_from(format!("$sticker{index}:example.invalid")).unwrap();
+            let event = factory(&id)
+                .sticker(
+                    "synthetic",
+                    Default::default(),
+                    mxc_uri!("mxc://example.invalid/sticker").to_owned(),
+                )
+                .event_id(&sticker)
+                .server_ts(timestamp(LATER_MS));
+            fixture
+                .sync([JoinedRoomBuilder::new(&id).add_timeline_event(event)])
+                .await;
+            fixture.project_updates().await;
+            fixture.wait_for_latest(index, &sticker).await;
+            fixture.project_observed().await;
+            assert_eq!(fixture.activity(index).await, known);
+        }
+        assert_eq!(fixture.projection_reads(), before);
+    });
+}
+
+/// An edit whose message is not stored shows nothing. The message can come
+/// without a change of the SDK's latest event.
+#[test]
+fn an_edit_finds_its_message_when_it_comes_later() {
+    run(async {
+        let mut fixture = Fixture::new(2).await;
+        let index = 1;
+        let id = room_id(index);
+        let original = event_id!("$original:example.invalid");
+        let edit = factory(&id)
+            .text_msg("* edited")
+            .edit(
+                original,
+                RoomMessageEventContent::text_plain("edited").into(),
+            )
+            .event_id(event_id!("$edit:example.invalid"))
+            .server_ts(timestamp(LATER_MS + 1))
+            .into_event();
+        fixture
+            .set_latest(index, LatestEventValue::Remote(edit))
+            .await;
+        fixture.project_observed().await;
+        assert_eq!(fixture.preview(index).await, None);
+
+        let items = vec![
+            factory(&id)
+                .text_msg("first text")
+                .event_id(original)
+                .server_ts(timestamp(LATER_MS))
+                .into_event(),
+        ];
+        let at = Position::new(ChunkIdentifier::new(CHUNKS - 1), EVENTS_PER_CHUNK as usize);
+        update_history(&fixture.client, &id, vec![Update::PushItems { at, items }]).await;
+        let mut invalidation = RoomListProjectionInvalidation::default();
+        invalidation.invalidate_room(id.as_str(), koushi_sdk::RoomListFact::LatestEvents);
+        fixture.project(&invalidation).await;
+        assert_eq!(fixture.preview(index).await.as_deref(), Some("edited"));
+        fixture.assert_settled().await;
+    });
+}
+
+/// The store counts the events that an inspection of the gaps decodes, and
+/// nothing counts them again.
+#[test]
+fn an_inspection_of_gaps_counts_each_decoded_event_once() {
+    run(async {
+        use koushi_diagnostics::{HistoryMetric, HistoryOrigin, history_metric_value};
+        let fixture = Fixture::new(1).await;
+        let id = room_id(0);
+        fixture
+            .sync([JoinedRoomBuilder::new(&id)
+                .set_timeline_limited()
+                .set_timeline_prev_batch("before")
+                .add_timeline_event(
+                    factory(&id)
+                        .text_msg("after the gap")
+                        .event_id(event_id!("$behind:example.invalid"))
+                        .server_ts(timestamp(LATER_MS)),
+                )])
+            .await;
+        fixture.wait_for_stored(0, Some(LATER_MS)).await;
+        let inspection = fixture
+            .session
+            .inspect_room_timeline_gaps(id.as_str())
+            .await
+            .unwrap();
+        assert!(inspection.diagnostics.event_bodies_decoded > 0);
+
+        // Other tests may add to the ledger of the process between two reads.
+        let value = |metric| history_metric_value(HistoryOrigin::GapRepair, metric);
+        let rows_before = value(HistoryMetric::SqliteRows);
+        let bodies = value(HistoryMetric::DecodedBodies);
+        let rows_after = value(HistoryMetric::SqliteRows);
+        assert!(rows_before > 0);
+        assert!(
+            (rows_before..=rows_after).contains(&bodies),
+            "{bodies} bodies in {rows_before} to {rows_after} rows"
+        );
+    });
+}
+
+#[test]
+fn a_redacted_newest_message_is_looked_up_within_the_walk() {
     run(async {
         let mut fixture = Fixture::new(1).await;
         let id = room_id(0);
@@ -94,8 +375,9 @@ fn a_redacted_newest_message_is_looked_up_once() {
             fixture.project_observed().await;
             let reads = fixture.projection_reads() - before;
             println!("RECOVERY2918 redaction reads={reads}");
-            // The walk may have to ask twice: the SDK changes its latest event
-            // only after the sync that redacts it.
+            // One walk for the sync. If it ends without an answer, the SDK's new
+            // latest event, which comes later, allows one more. Nothing after
+            // that asks again.
             assert!((1..=2 * WALK).contains(&reads), "{reads} reads");
             fixture.assert_settled().await;
             assert_eq!(fixture.activity(0).await, Some(redacted));
@@ -229,10 +511,7 @@ fn a_message_with_an_older_timestamp_and_a_thread_reply_follow_the_timeline() {
 /// (the ordering fix of #2903 that the pin lacks).
 #[test]
 fn a_local_echo_and_its_remote_echo_need_no_history() {
-    use matrix_sdk::{
-        latest_events::{LatestEventValue, LocalLatestEventValue},
-        store::SerializableEventContent,
-    };
+    use matrix_sdk::{latest_events::LocalLatestEventValue, store::SerializableEventContent};
     run(async {
         let mut fixture = Fixture::new(1).await;
         let id = room_id(0);
@@ -410,6 +689,8 @@ fn a_store_error_is_no_answer_and_is_asked_again() {
     });
 }
 
+/// The SDK's latest event is already up to date here. See
+/// [`a_redaction_in_missed_syncs_is_followed`] for one that is not.
 #[test]
 fn missed_syncs_cost_one_bounded_question_per_room() {
     run(async {

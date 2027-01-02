@@ -1,4 +1,7 @@
-use super::{ActivityFact, ActivityKnowledge, ActivitySummary, RecentActivity, WITHDRAWN_LIMIT};
+use super::{
+    ActivityFact, ActivityKnowledge, ActivitySummary, LatestRemoteEvent, RecentActivity,
+    WITHDRAWN_LIMIT,
+};
 use crate::MatrixConversationActivitySource;
 use matrix_sdk::{
     deserialized_responses::{TimelineEvent, UnableToDecryptInfo, UnableToDecryptReason},
@@ -180,6 +183,24 @@ fn a_late_decryption_of_the_newest_events_asks_once() {
 }
 
 #[test]
+fn a_late_decryption_keeps_later_messages_that_stay_unreadable() {
+    let mut summary = known(&[message("a", 1), undecrypted("b", 2), undecrypted("c", 3)]);
+    summary.decrypted(&[id("b")]);
+    // `b` was a reaction, and the event cache has not stored `c` yet.
+    summary.resolve_with(ActivityFact::from_event(&message("a", 1)).unwrap());
+    assert_eq!(newest(&summary), Some(3));
+    summary.apply(&sync(false, &[redaction("c")]));
+    assert_eq!(newest(&summary), Some(1));
+
+    // After lost reports, any of them may be no conversation.
+    let mut summary = known(&[message("a", 1), undecrypted("b", 2), undecrypted("c", 3)]);
+    summary.decryption_reports_lost();
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Unresolved);
+    summary.resolve_with(ActivityFact::from_event(&message("a", 1)).unwrap());
+    assert_eq!(newest(&summary), Some(1));
+}
+
+#[test]
 fn a_decryption_reported_before_its_sync_still_counts() {
     let mut summary = known(&[message("a", 1)]);
     summary.decrypted(&[id("b")]);
@@ -198,6 +219,65 @@ fn a_stored_answer_does_not_undo_a_later_sync() {
     assert_eq!(summary.knowledge(), ActivityKnowledge::Unresolved);
     summary.resolve_with(ActivityFact::from_event(&message("a", 1)).unwrap());
     assert_eq!(newest(&summary), Some(1));
+}
+
+/// Move the SDK's latest event from `b`, which has timestamp 2.
+fn move_from_b(summary: &mut ActivitySummary, latest: Option<(&str, u64, bool)>) {
+    let previous = id("b");
+    let latest = latest
+        .map(|(name, timestamp_ms, is_conversation)| (id(name), timestamp_ms, is_conversation));
+    summary.latest_event_moved(
+        previous.as_str(),
+        latest.as_ref().map(
+            |(event_id, timestamp_ms, is_conversation)| LatestRemoteEvent {
+                event_id: event_id.as_str(),
+                timestamp_ms: *timestamp_ms,
+                is_conversation: *is_conversation,
+            },
+        ),
+    );
+}
+
+#[test]
+fn a_latest_event_that_syncs_explain_asks_nothing() {
+    let mut summary = known(&[message("a", 1), message("b", 2), message("c", 3)]);
+    move_from_b(&mut summary, Some(("b", 2, true)));
+    move_from_b(&mut summary, Some(("c", 3, true)));
+    move_from_b(&mut summary, Some(("sticker", 4, false)));
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Known);
+    assert_eq!(newest(&summary), Some(3));
+
+    // The syncs brought and redacted `d` before the SDK computed anything.
+    let mut summary = known(&[message("b", 2), message("d", 4)]);
+    summary.apply(&sync(false, &[redaction("d")]));
+    move_from_b(&mut summary, Some(("d", 4, true)));
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Known);
+
+    // The sync redacted `b`, and the SDK follows.
+    let mut summary = known(&[message("a", 1), message("b", 2)]);
+    summary.apply(&sync(false, &[redaction("b")]));
+    move_from_b(&mut summary, Some(("a", 1, true)));
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Known);
+    assert_eq!(newest(&summary), Some(1));
+}
+
+#[test]
+fn a_latest_event_that_no_sync_explains_withdraws_the_one_before() {
+    for latest in [
+        None,
+        Some(("a", 1, true)),
+        Some(("unheard", 9, true)),
+        Some(("older-sticker", 1, false)),
+    ] {
+        let mut summary = known(&[message("a", 1), message("b", 2), undecrypted("c", 3)]);
+        move_from_b(&mut summary, latest);
+        assert_eq!(summary.knowledge(), ActivityKnowledge::Unresolved);
+        // `c` is newer than what the history can say yet.
+        summary.resolve_with(ActivityFact::from_event(&message("a", 1)).unwrap());
+        assert_eq!(newest(&summary), Some(3));
+        summary.apply(&sync(false, &[redaction("c")]));
+        assert_eq!(newest(&summary), Some(1), "`b` is gone");
+    }
 }
 
 #[test]

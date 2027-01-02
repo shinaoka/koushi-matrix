@@ -32,14 +32,30 @@ const WITHDRAWN_LIMIT: usize = 16;
 pub(super) struct ActivityFact {
     pub(super) event_id: OwnedEventId,
     pub(super) activity: MatrixConversationActivity,
+    /// It was unreadable when its sync came, and may have been decrypted
+    /// since: then it may be no conversation at all.
+    maybe_decrypted: bool,
+}
+
+/// The event of the server that the SDK calls the latest one.
+pub(super) struct LatestRemoteEvent<'a> {
+    pub(super) event_id: &'a str,
+    pub(super) timestamp_ms: u64,
+    pub(super) is_conversation: bool,
 }
 
 impl ActivityFact {
+    pub(super) fn new(event_id: OwnedEventId, activity: MatrixConversationActivity) -> Self {
+        Self {
+            event_id,
+            activity,
+            maybe_decrypted: false,
+        }
+    }
+
     pub(super) fn from_event(event: &TimelineEvent) -> Option<Self> {
-        Some(Self {
-            activity: matrix_conversation_activity_from_timeline_event(event)?,
-            event_id: event.event_id()?.to_owned(),
-        })
+        let activity = matrix_conversation_activity_from_timeline_event(event)?;
+        Some(Self::new(event.event_id()?.to_owned(), activity))
     }
 
     fn is_undecrypted(&self) -> bool {
@@ -254,10 +270,11 @@ impl ActivitySummary {
             match self
                 .recent
                 .recent
-                .iter()
+                .iter_mut()
                 .find(|fact| fact.event_id == *event_id)
             {
                 Some(fact) if fact.is_undecrypted() => {
+                    fact.maybe_decrypted = true;
                     self.knowledge = ActivityKnowledge::Unresolved;
                 }
                 Some(_) => {}
@@ -273,7 +290,51 @@ impl ActivitySummary {
 
     /// Reports about late decryption were lost.
     pub(super) fn decryption_reports_lost(&mut self) {
-        if self.recent.recent.iter().any(ActivityFact::is_undecrypted) {
+        for fact in &mut self.recent.recent {
+            if fact.is_undecrypted() {
+                fact.maybe_decrypted = true;
+                self.knowledge = ActivityKnowledge::Unresolved;
+            }
+        }
+    }
+
+    /// The SDK's latest event was `previous` and is now `latest`, or nothing.
+    ///
+    /// A redaction in a missed sync, a refresh of the live tail and a
+    /// back-pagination change the history without a sync telling it here. A
+    /// remembered event that the SDK has left for another one is then no longer
+    /// the newest, and must not stay: no later sync would take it away.
+    pub(super) fn latest_event_moved(
+        &mut self,
+        previous: &str,
+        latest: Option<LatestRemoteEvent<'_>>,
+    ) {
+        let position = |event_id: &str| {
+            self.recent
+                .recent
+                .iter()
+                .position(|fact| fact.event_id == event_id)
+        };
+        let Some(left) = position(previous) else {
+            return;
+        };
+        let told_by_syncs = match latest {
+            None => false,
+            // The SDK has yet to apply a redaction that is known here.
+            Some(latest) if self.is_withdrawn(latest.event_id) => true,
+            Some(latest) => match position(latest.event_id) {
+                Some(now) => left <= now,
+                // Syncs bring every conversation event here, but of the others,
+                // such as stickers, nothing is kept. An older one means that
+                // the SDK went back.
+                None => {
+                    !latest.is_conversation
+                        && latest.timestamp_ms >= self.recent.recent[left].activity.timestamp_ms
+                }
+            },
+        };
+        if !told_by_syncs {
+            self.recent.recent.remove(left);
             self.knowledge = ActivityKnowledge::Unresolved;
         }
     }
@@ -296,11 +357,11 @@ impl ActivitySummary {
             .filter(|_| !self.recent.gap);
         match stored {
             // The event cache has not stored the later ones yet, except those
-            // that turned out to be no conversation once decrypted.
+            // that were decrypted and turned out to be no conversation.
             Some(index) => {
                 let later = recent.split_off(index + 1);
                 recent[index] = fact;
-                recent.extend(later.into_iter().filter(|fact| !fact.is_undecrypted()));
+                recent.extend(later.into_iter().filter(|fact| !fact.maybe_decrypted));
             }
             None => *recent = vec![fact],
         }

@@ -631,11 +631,6 @@ impl MatrixClientSession {
             HistoryMetric::MetadataRows,
             inspection.diagnostics.scanned_chunks as u64,
         );
-        record_history_metric(
-            HistoryOrigin::GapRepair,
-            HistoryMetric::DecodedBodies,
-            inspection.diagnostics.event_bodies_decoded as u64,
-        );
         record_history_metric(HistoryOrigin::GapRepair, HistoryMetric::StatementWork, 1);
         let continuity = match inspection.continuity {
             RoomTimelineContinuity::Unknown => MatrixTimelineContinuity::Unknown,

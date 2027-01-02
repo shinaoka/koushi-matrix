@@ -8,7 +8,9 @@
 use super::{
     MatrixConversationActivity, MatrixDirectTargetsByRoom, MatrixRoomAccessFacts,
     MatrixRoomListRoom, MatrixRoomTags, MatrixUserProfile, SdkUnreadTrace, SdkUnreadTraceLedger,
-    activity::{ActivityFact, ActivityKnowledge, ActivitySummary, RecentActivity},
+    activity::{
+        ActivityFact, ActivityKnowledge, ActivitySummary, LatestRemoteEvent, RecentActivity,
+    },
     cache::{RoomListFact, RoomListProjectionCounters, RoomSignature},
     counts_after_read_marker, effective_room_notification_counts, matrix_parent_space_ids,
     matrix_room_fully_read_event_id, matrix_room_latest_event_facts, matrix_room_list_dm_user_ids,
@@ -45,6 +47,9 @@ pub(super) struct CachedRoom {
     /// Whether the preview shows an event of the server, whose sender label
     /// follows the room's members.
     latest_is_remote: bool,
+    /// The last event of the server that was the SDK's latest one. A local
+    /// echo shown in between does not change it.
+    latest_remote_event_id: Option<String>,
     latest_state: LatestEventState,
 }
 
@@ -109,12 +114,19 @@ impl CachedRoom {
             activity: ActivitySummary::default(),
             latest_activity: None,
             latest_is_remote: false,
+            latest_remote_event_id: None,
             latest_state: LatestEventState::Unknown,
         }
     }
 
     pub(super) fn activity_knowledge(&self) -> ActivityKnowledge {
         self.activity.knowledge()
+    }
+
+    /// Whether the preview lacks a message that older history may bring while
+    /// the SDK's latest event stays the same.
+    pub(super) fn latest_original_missing(&self) -> bool {
+        self.latest_state == LatestEventState::OriginalMissing
     }
 
     /// Bring the summary up to date with one wake. `current` is the signature
@@ -145,7 +157,7 @@ impl CachedRoom {
         }
 
         let patch_latest_event = facts.contains(&RoomListFact::LatestEvents)
-            || (!facts.is_empty() && self.latest_state == LatestEventState::OriginalMissing);
+            || (!facts.is_empty() && self.latest_original_missing());
         if patch_latest_event {
             self.patch_latest_event(room, current, counters).await;
         }
@@ -235,6 +247,24 @@ impl CachedRoom {
             self.activity
                 .history_changed(is_absent && self.latest_state == LatestEventState::Projected);
         }
+        let remote = facts.summary.as_ref().filter(|_| self.latest_is_remote);
+        // An edit whose message is missing does not say which event it is.
+        if is_absent || remote.is_some() {
+            let previous = std::mem::replace(
+                &mut self.latest_remote_event_id,
+                remote.map(|latest| latest.event_id.clone()),
+            );
+            if let Some(previous) = previous {
+                self.activity.latest_event_moved(
+                    &previous,
+                    remote.map(|latest| LatestRemoteEvent {
+                        event_id: &latest.event_id,
+                        timestamp_ms: latest.timestamp_ms,
+                        is_conversation: facts.activity.is_some(),
+                    }),
+                );
+            }
+        }
         self.latest_state = if is_absent {
             LatestEventState::Absent
         } else if facts.original_missing {
@@ -313,10 +343,10 @@ impl CachedRoom {
         {
             return None;
         }
-        Some(ActivityFact {
-            event_id: matrix_sdk::ruma::EventId::parse(&latest_event.event_id).ok()?,
-            activity: self.latest_activity?,
-        })
+        Some(ActivityFact::new(
+            matrix_sdk::ruma::EventId::parse(&latest_event.event_id).ok()?,
+            self.latest_activity?,
+        ))
     }
 
     /// Counts are resident in the SDK; the read markers may overrule them.
@@ -413,6 +443,7 @@ impl CachedRoom {
                 .sum::<usize>()
             + text(&self.fully_read_event_id)
             + text(&self.private_read_receipt_event_id)
+            + text(&self.latest_remote_event_id)
             + self.signature.heap_bytes()
             + self.activity.heap_bytes()
     }
