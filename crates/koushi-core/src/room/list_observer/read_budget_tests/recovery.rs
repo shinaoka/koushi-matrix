@@ -1181,7 +1181,7 @@ fn a_late_decryption_of_the_newest_event_is_looked_up_once() {
             with_an_event_before_its_key("m.sticker", content).await;
         let before = fixture.projection_reads();
         fixture
-            .sync([JoinedRoomBuilder::new(&room_id(0)).add_timeline_event(event)])
+            .sync([JoinedRoomBuilder::new(room_id(0)).add_timeline_event(event)])
             .await;
         fixture.project_updates().await;
         assert_eq!(
