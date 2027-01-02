@@ -144,9 +144,9 @@ impl CachedRoom {
             self.activity.decryption_reports_lost();
         }
 
-        if facts.contains(&RoomListFact::LatestEvents)
-            || (!facts.is_empty() && self.latest_state == LatestEventState::OriginalMissing)
-        {
+        let patch_latest_event = facts.contains(&RoomListFact::LatestEvents)
+            || (!facts.is_empty() && self.latest_state == LatestEventState::OriginalMissing);
+        if patch_latest_event {
             self.patch_latest_event(room, current, counters).await;
         }
         if facts.contains(&RoomListFact::Profiles) {
@@ -189,7 +189,7 @@ impl CachedRoom {
         self.room.conversation_activity =
             newest_conversation_activity(self.activity.newest(), self.latest_activity);
 
-        if facts.contains(&RoomListFact::Receipts) || facts.contains(&RoomListFact::LatestEvents) {
+        if facts.contains(&RoomListFact::Receipts) || patch_latest_event {
             self.recount(room, ledger);
         }
         if let Some(current) = current {

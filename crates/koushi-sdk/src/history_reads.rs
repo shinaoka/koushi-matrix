@@ -77,32 +77,38 @@ pub(crate) fn observe_persisted_reads() {
 }
 
 /// Count the persisted reads of `future` for `origin`.
+///
+/// The future is boxed: those that read history are large, and a wrapper would
+/// add their size to every caller's (#1554).
 pub fn attribute_history_reads<F: Future>(
     origin: HistoryOrigin,
     future: F,
 ) -> impl Future<Output = F::Output> {
     observe_persisted_reads();
-    with_read_origin(persisted_read_origin(origin), future)
+    with_read_origin(persisted_read_origin(origin), Box::pin(future))
 }
 
 /// [`attribute_history_reads`], and record how long `future` took and how many
 /// events it gave.
-pub async fn measure_history_reads<F: Future>(
+pub fn measure_history_reads<F: Future>(
     origin: HistoryOrigin,
     future: F,
     event_rows: impl FnOnce(&F::Output) -> u64,
-) -> F::Output {
-    let started = Instant::now();
-    let output = attribute_history_reads(origin, future).await;
-    record_history_work(
-        origin,
-        HistoryWorkSample {
-            elapsed_micros: micros(started.elapsed()),
-            ..HistoryWorkSample::default()
-        },
-    );
-    record_history_metric(origin, HistoryMetric::EventCacheRows, event_rows(&output));
-    output
+) -> impl Future<Output = F::Output> {
+    let future = attribute_history_reads(origin, future);
+    async move {
+        let started = Instant::now();
+        let output = future.await;
+        record_history_work(
+            origin,
+            HistoryWorkSample {
+                elapsed_micros: micros(started.elapsed()),
+                ..HistoryWorkSample::default()
+            },
+        );
+        record_history_metric(origin, HistoryMetric::EventCacheRows, event_rows(&output));
+        output
+    }
 }
 
 pub(crate) fn micros(duration: std::time::Duration) -> u64 {
