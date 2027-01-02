@@ -79,6 +79,26 @@ function fixture() {
   );
   write(
     root,
+    "spikes/gpui-client/Cargo.toml",
+    '[workspace]\nmembers = ["timeline", "bridge", "app"]\n'
+  );
+  write(
+    root,
+    "spikes/gpui-client/timeline/Cargo.toml",
+    '[package]\nname = "koushi-gpui-timeline"\n[dependencies]\nkoushi-protocol = { path = "../../../crates/koushi-protocol" }\nkoushi-state = { path = "../../../crates/koushi-state" }\n'
+  );
+  write(
+    root,
+    "spikes/gpui-client/timeline/src/timeline.rs",
+    "pub enum ListOp {}\npub struct TimelineModel;\n"
+  );
+  write(
+    root,
+    "spikes/gpui-client/bridge/src/lib.rs",
+    "pub use koushi_gpui_timeline::timeline;\n"
+  );
+  write(
+    root,
     "crates/koushi-core/Cargo.toml",
     '[package]\nname = "koushi-core"\n[dependencies]\nkoushi-store = { path = "../koushi-store" }\n[features]\ntest-hooks = ["koushi-store/test-hooks"]\n'
   );
@@ -288,6 +308,36 @@ test("detects event projection and the visibility rule left in Core", () => {
   ]) {
     assert(violations.includes(expected), expected);
   }
+});
+
+test("detects native timeline dependencies on its consumers and a model left in the bridge", () => {
+  const root = fixture();
+  fs.writeFileSync(
+    path.join(root, "spikes/gpui-client/Cargo.toml"),
+    '[workspace]\nmembers = ["bridge", "app"]\n'
+  );
+  fs.appendFileSync(
+    path.join(root, "spikes/gpui-client/timeline/Cargo.toml"),
+    'koushi-gpui-bridge = { path = "../bridge" }\ngpui-kit = "0.1"\n'
+  );
+  fs.writeFileSync(
+    path.join(root, "spikes/gpui-client/timeline/src/timeline.rs"),
+    "pub enum ListOp {}\npub fn bad() { tokio::spawn(async {}); }\n"
+  );
+  write(root, "spikes/gpui-client/bridge/src/timeline.rs", "pub struct TimelineModel;\n");
+
+  const violations = findLeafCrateBoundaryViolations(root);
+  for (const expected of [
+    "native workspace member missing: timeline",
+    "koushi-gpui-timeline has forbidden dependency: koushi-gpui-bridge",
+    "koushi-gpui-timeline has forbidden dependency: gpui-kit",
+    "koushi-gpui-timeline source contains forbidden token tokio::: spikes/gpui-client/timeline/src/timeline.rs",
+    "koushi-gpui-timeline definition missing: pub struct TimelineModel",
+    "struct TimelineModel is defined outside koushi-gpui-timeline: spikes/gpui-client/bridge/src/timeline.rs"
+  ]) {
+    assert(violations.includes(expected), expected);
+  }
+  assert(!violations.includes("koushi-gpui-timeline definition missing: pub enum ListOp"));
 });
 
 test("detects Core runtime reverse edges, concrete child construction, and misplaced owners", () => {

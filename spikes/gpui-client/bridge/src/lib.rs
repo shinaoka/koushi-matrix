@@ -15,7 +15,6 @@ pub mod migration;
 pub mod receipts;
 pub mod rooms;
 pub mod sign_in;
-pub mod timeline;
 pub mod updates;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -32,6 +31,7 @@ pub mod gif {
         count_gif_frames, extract_gif_first_frame, probe_gif_dimensions,
     };
 }
+pub use koushi_gpui_timeline::timeline;
 pub use koushi_protocol as protocol;
 use koushi_protocol::{
     AccountCommand, AccountKey, CoreCommand, CoreEvent, CoreFailure, InitialBackfillPolicy,

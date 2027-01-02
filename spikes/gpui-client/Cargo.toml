@@ -1,7 +1,7 @@
 # Experimental native client (#2566): GPUI Kit renderer over the unchanged Koushi
 # Rust core. Standalone workspace so GPUI never enters the product lock file.
 [workspace]
-members = ["bridge", "app"]
+members = ["timeline", "bridge", "app"]
 resolver = "2"
 
 [workspace.package]
