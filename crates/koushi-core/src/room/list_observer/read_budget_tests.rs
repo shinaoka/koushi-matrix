@@ -31,10 +31,20 @@ use matrix_sdk_base::{
     sync::RoomUpdates,
 };
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 use tokio::sync::broadcast;
 
 mod recovery;
+
+/// Run a test that owns a mock server.
+fn run(body: impl Future<Output = ()>) {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(crate::wiremock_test_support::with_mock_servers(body));
+}
 
 const CHUNKS: u64 = 3;
 const EVENTS_PER_CHUNK: u64 = 2;
@@ -73,6 +83,16 @@ struct Fixture {
     ledger: SdkUnreadTraceLedger,
     direct: MatrixDirectTargetsByRoom,
     _stores: [tempfile::TempDir; 2],
+}
+
+async fn eventually<F: Future<Output = bool>>(what: &str, mut condition: impl FnMut() -> F) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !condition().await {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out: {what}"));
 }
 
 /// A directory for a store. Most of the time of these tests would be spent in
@@ -247,22 +267,23 @@ impl Fixture {
 
     async fn wait_for_latest(&self, index: usize, event_id: &EventId) {
         let room = self.client.get_room(&room_id(index)).unwrap();
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while room.latest_event().event_id().as_deref() != Some(event_id) {
-                tokio::time::sleep(Duration::from_millis(2)).await;
-            }
+        eventually("the SDK computes the latest event", || async {
+            room.latest_event().event_id().as_deref() == Some(event_id)
         })
-        .await
-        .expect("the SDK computes the latest event");
+        .await;
     }
 
     async fn evict(&self) {
         let event_cache = self.client.event_cache().unwrap();
-        event_cache
-            .unload_unretained_room_histories()
-            .await
-            .unwrap();
-        assert_eq!(event_cache.memory_diagnostics().await.events, 0);
+        // A subscriber that has just gone may still be known to the room.
+        eventually("the rooms are unloaded", || async {
+            event_cache
+                .unload_unretained_room_histories()
+                .await
+                .unwrap();
+            event_cache.memory_diagnostics().await.events == 0
+        })
+        .await;
     }
 
     fn reads(&self) -> PersistedReadAttribution {
@@ -405,27 +426,28 @@ fn own_receipt(client: &Client, index: usize) -> JoinedRoomBuilder {
     )
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn warm_summaries_of_evicted_rooms_need_no_history_for_ordinary_changes() {
-    const ROOMS: usize = 1_000;
-    const CHANGED: usize = 100;
-    let mut fixture = Fixture::new(ROOMS).await;
-    let own = fixture.client.user_id().unwrap().to_owned();
-    println!("BUDGET2918 startup {:?}", fixture.all_reads());
-    // The next session has the SDK's latest events from the start. Only an
-    // encrypted room may hold a newer message than those.
-    let before = fixture.projection_reads();
-    let warm = std::mem::take(&mut fixture.state);
-    fixture
-        .project(&RoomListProjectionInvalidation::full_rebuild())
-        .await;
-    let reads = fixture.projection_reads() - before;
-    println!("BUDGET2918 next_session projection_reads={reads}");
-    assert_eq!(reads, ROOMS as u64 / 2);
-    fixture.state = warm;
-    let mut projected = Vec::new();
+#[test]
+fn warm_summaries_of_evicted_rooms_need_no_history_for_ordinary_changes() {
+    run(async {
+        const ROOMS: usize = 1_000;
+        const CHANGED: usize = 100;
+        let mut fixture = Fixture::new(ROOMS).await;
+        let own = fixture.client.user_id().unwrap().to_owned();
+        println!("BUDGET2918 startup {:?}", fixture.all_reads());
+        // The next session has the SDK's latest events from the start. Only an
+        // encrypted room may hold a newer message than those.
+        let before = fixture.projection_reads();
+        let warm = std::mem::take(&mut fixture.state);
+        fixture
+            .project(&RoomListProjectionInvalidation::full_rebuild())
+            .await;
+        let reads = fixture.projection_reads() - before;
+        println!("BUDGET2918 next_session projection_reads={reads}");
+        assert_eq!(reads, ROOMS as u64 / 2);
+        fixture.state = warm;
+        let mut projected = Vec::new();
 
-    macro_rules! measure {
+        macro_rules! measure {
         ($label:literal, $rooms:expr, $project:expr) => {{
             let before = (fixture.projection_reads(), fixture.reads());
             let counters = fixture.state.counters();
@@ -446,56 +468,56 @@ async fn warm_summaries_of_evicted_rooms_need_no_history_for_ordinary_changes() 
         }};
     }
 
-    // 100 rooms, one receipt each, each its own sync.
-    measure!("receipts", CHANGED, {
-        for index in 0..CHANGED {
-            fixture.sync([own_receipt(&fixture.client, index)]).await;
-            fixture.project_updates().await;
-        }
-        fixture.project_observed().await;
-    });
+        // 100 rooms, one receipt each, each its own sync.
+        measure!("receipts", CHANGED, {
+            for index in 0..CHANGED {
+                fixture.sync([own_receipt(&fixture.client, index)]).await;
+                fixture.project_updates().await;
+            }
+            fixture.project_observed().await;
+        });
 
-    measure!("names", 1, {
-        let id = room_id(200);
-        let name = factory(&id).room_name("Renamed");
-        fixture
-            .sync([JoinedRoomBuilder::new(&id).add_state_event(name)])
-            .await;
-        fixture.project_updates().await;
-        fixture.project_observed().await;
-    });
-    measure!("avatars", 1, {
-        let id = room_id(201);
-        let avatar = factory(&id)
-            .room_avatar()
-            .url(mxc_uri!("mxc://example.invalid/synthetic"));
-        fixture
-            .sync([JoinedRoomBuilder::new(&id).add_state_event(avatar)])
-            .await;
-        fixture.project_updates().await;
-        fixture.project_observed().await;
-    });
-    measure!("tags", 1, {
-        let tags = matrix_sdk::ruma::serde::Raw::from_json_string(
-            serde_json::json!({
-                "type": "m.tag",
-                "content": { "tags": { "m.favourite": { "order": 0.5 } } },
-            })
-            .to_string(),
-        )
-        .unwrap();
-        fixture
-            .sync([JoinedRoomBuilder::new(&room_id(202)).add_account_data(tags)])
-            .await;
-        fixture.project_updates().await;
-        fixture.project_observed().await;
-    });
-    measure!("space_relations", 1, {
-        let child = room_id(203);
-        let space = space_id();
-        let content = serde_json::json!({ "via": ["example.invalid"] });
-        let relation = |kind: &str, state_key: &RoomId| {
-            matrix_sdk::ruma::serde::Raw::<matrix_sdk::ruma::events::AnySyncStateEvent>::from_json_string(
+        measure!("names", 1, {
+            let id = room_id(200);
+            let name = factory(&id).room_name("Renamed");
+            fixture
+                .sync([JoinedRoomBuilder::new(&id).add_state_event(name)])
+                .await;
+            fixture.project_updates().await;
+            fixture.project_observed().await;
+        });
+        measure!("avatars", 1, {
+            let id = room_id(201);
+            let avatar = factory(&id)
+                .room_avatar()
+                .url(mxc_uri!("mxc://example.invalid/synthetic"));
+            fixture
+                .sync([JoinedRoomBuilder::new(&id).add_state_event(avatar)])
+                .await;
+            fixture.project_updates().await;
+            fixture.project_observed().await;
+        });
+        measure!("tags", 1, {
+            let tags = matrix_sdk::ruma::serde::Raw::from_json_string(
+                serde_json::json!({
+                    "type": "m.tag",
+                    "content": { "tags": { "m.favourite": { "order": 0.5 } } },
+                })
+                .to_string(),
+            )
+            .unwrap();
+            fixture
+                .sync([JoinedRoomBuilder::new(&room_id(202)).add_account_data(tags)])
+                .await;
+            fixture.project_updates().await;
+            fixture.project_observed().await;
+        });
+        measure!("space_relations", 1, {
+            let child = room_id(203);
+            let space = space_id();
+            let content = serde_json::json!({ "via": ["example.invalid"] });
+            let relation = |kind: &str, state_key: &RoomId| {
+                matrix_sdk::ruma::serde::Raw::<matrix_sdk::ruma::events::AnySyncStateEvent>::from_json_string(
                 serde_json::json!({
                     "type": kind,
                     "state_key": state_key,
@@ -507,78 +529,81 @@ async fn warm_summaries_of_evicted_rooms_need_no_history_for_ordinary_changes() 
                 .to_string(),
             )
             .unwrap()
-        };
-        fixture
-            .sync([
-                JoinedRoomBuilder::new(&space).add_state_event(relation("m.space.child", &child)),
-                JoinedRoomBuilder::new(&child).add_state_event(relation("m.space.parent", &space)),
-            ])
-            .await;
-        fixture.project_updates().await;
-        fixture.project_observed().await;
-    });
-    measure!("unchanged_requests", ROOMS * 3, {
-        for _ in 0..3 {
+            };
             fixture
-                .project(&RoomListProjectionInvalidation::full_rebuild())
+                .sync([
+                    JoinedRoomBuilder::new(&space)
+                        .add_state_event(relation("m.space.child", &child)),
+                    JoinedRoomBuilder::new(&child)
+                        .add_state_event(relation("m.space.parent", &space)),
+                ])
+                .await;
+            fixture.project_updates().await;
+            fixture.project_observed().await;
+        });
+        measure!("unchanged_requests", ROOMS * 3, {
+            for _ in 0..3 {
+                fixture
+                    .project(&RoomListProjectionInvalidation::full_rebuild())
+                    .await;
+                fixture.project_observed().await;
+            }
+        });
+        // The sync and the SDK's latest event may reach the observer in two wakes.
+        measure!("new_message", 2, {
+            let id = room_id(300);
+            let message = factory(&id)
+                .text_msg("ordinary")
+                .event_id(event_id!("$ordinary:example.invalid"))
+                .server_ts(timestamp(LATER_MS));
+            fixture
+                .sync([JoinedRoomBuilder::new(&id).add_timeline_event(message)])
+                .await;
+            fixture.project_updates().await;
+            fixture
+                .wait_for_latest(300, event_id!("$ordinary:example.invalid"))
                 .await;
             fixture.project_observed().await;
-        }
-    });
-    // The sync and the SDK's latest event may reach the observer in two wakes.
-    measure!("new_message", 2, {
-        let id = room_id(300);
-        let message = factory(&id)
-            .text_msg("ordinary")
-            .event_id(event_id!("$ordinary:example.invalid"))
-            .server_ts(timestamp(LATER_MS));
-        fixture
-            .sync([JoinedRoomBuilder::new(&id).add_timeline_event(message)])
-            .await;
-        fixture.project_updates().await;
-        fixture
-            .wait_for_latest(300, event_id!("$ordinary:example.invalid"))
-            .await;
-        fixture.project_observed().await;
-    });
+        });
 
-    // Outside the measured windows: the cheap result is the right one.
-    fixture.assert_matches_reference().await;
-    let snapshot = fixture
-        .project(&RoomListProjectionInvalidation::default())
-        .await;
-    let room = |index: usize| {
-        let id = room_id(index);
-        snapshot
+        // Outside the measured windows: the cheap result is the right one.
+        fixture.assert_matches_reference().await;
+        let snapshot = fixture
+            .project(&RoomListProjectionInvalidation::default())
+            .await;
+        let room = |index: usize| {
+            let id = room_id(index);
+            snapshot
+                .rooms
+                .iter()
+                .find(|room| room.room_id == id.as_str())
+                .unwrap()
+        };
+        assert_eq!(room(200).display_name, "Renamed");
+        assert!(room(201).avatar_mxc_uri.is_some());
+        assert!(room(202).tags.favourite.is_some());
+        assert_eq!(room(203).parent_space_ids, [space_id().as_str()]);
+        assert_eq!(room(0).unread_count, 0);
+        let newest = snapshot
             .rooms
             .iter()
-            .find(|room| room.room_id == id.as_str())
-            .unwrap()
-    };
-    assert_eq!(room(200).display_name, "Renamed");
-    assert!(room(201).avatar_mxc_uri.is_some());
-    assert!(room(202).tags.favourite.is_some());
-    assert_eq!(room(203).parent_space_ids, [space_id().as_str()]);
-    assert_eq!(room(0).unread_count, 0);
-    let newest = snapshot
-        .rooms
-        .iter()
-        .max_by_key(|room| {
-            room.conversation_activity
-                .map(|activity| activity.timestamp_ms)
-        })
-        .unwrap();
-    assert_eq!(newest.room_id, room_id(300).as_str());
-    assert_eq!(
-        newest.latest_event.as_ref().unwrap().preview.as_deref(),
-        Some("ordinary")
-    );
-
-    for (label, reads, rooms, budget) in projected {
-        assert_eq!(reads, 0, "{label} read stored history for the projection");
-        assert!(
-            rooms <= budget,
-            "{label} projected {rooms} rooms for {budget}"
+            .max_by_key(|room| {
+                room.conversation_activity
+                    .map(|activity| activity.timestamp_ms)
+            })
+            .unwrap();
+        assert_eq!(newest.room_id, room_id(300).as_str());
+        assert_eq!(
+            newest.latest_event.as_ref().unwrap().preview.as_deref(),
+            Some("ordinary")
         );
-    }
+
+        for (label, reads, rooms, budget) in projected {
+            assert_eq!(reads, 0, "{label} read stored history for the projection");
+            assert!(
+                rooms <= budget,
+                "{label} projected {rooms} rooms for {budget}"
+            );
+        }
+    });
 }

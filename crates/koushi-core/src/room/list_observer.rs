@@ -611,6 +611,39 @@ fn record_direct_event_stream_closed(state: &DirectClassificationState) {
     );
 }
 
+/// What the room summaries retain, and how many of them know their newest
+/// conversation event (#2918).
+fn record_summary_memory(memory: koushi_sdk::RoomListSummaryMemory) {
+    record(
+        DiagnosticEvent::new(DiagnosticLevel::Debug, "core.room", "room_summaries")
+            .field(DiagnosticField::count("rooms", memory.rooms))
+            .field(DiagnosticField::count(
+                "retained_bytes",
+                memory.retained_bytes,
+            ))
+            .field(DiagnosticField::count(
+                "activity_known",
+                memory.activity_known,
+            ))
+            .field(DiagnosticField::count(
+                "activity_proven_empty",
+                memory.activity_proven_empty,
+            ))
+            .field(DiagnosticField::count(
+                "activity_behind_gap",
+                memory.activity_behind_gap,
+            ))
+            .field(DiagnosticField::count(
+                "activity_beyond_limit",
+                memory.activity_beyond_limit,
+            ))
+            .field(DiagnosticField::count(
+                "activity_unknown",
+                memory.activity_unknown,
+            )),
+    );
+}
+
 fn observe_all_entries(
     entries: &eyeball_im::Vector<matrix_sdk_ui::room_list_service::RoomListItem>,
     invalidation: &mut RoomListProjectionInvalidation,
@@ -1707,6 +1740,7 @@ async fn run_live_room_list_observation_with_sources(
 
                 base_wake_count = base_wake_count.saturating_add(1);
                 if base_wake_count.is_power_of_two() {
+                    record_summary_memory(projection_state.memory());
                     record(
                         DiagnosticEvent::new(
                             DiagnosticLevel::Debug,
