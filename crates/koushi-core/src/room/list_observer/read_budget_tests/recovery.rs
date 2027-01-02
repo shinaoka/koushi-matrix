@@ -7,9 +7,16 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     event_cache::RedecryptorReport,
     latest_events::LatestEventValue,
-    ruma::{device_id, events::room::message::RoomMessageEventContent},
+    ruma::{
+        device_id,
+        events::{AnySyncTimelineEvent, room::message::RoomMessageEventContent},
+        serde::Raw,
+    },
 };
-use matrix_sdk_base::event_cache::store::read_attribution::PersistedReadOperation;
+use matrix_sdk_base::{
+    crypto::types::events::room::encrypted::EncryptedToDeviceEvent,
+    event_cache::store::read_attribution::PersistedReadOperation,
+};
 use matrix_sdk_test::SyncResponseBuilder;
 use std::sync::Arc;
 use tokio::sync::Barrier;
@@ -245,15 +252,7 @@ fn a_latest_event_that_passes_several_messages_forgets_them_all() {
                     seeded_ms(index, newest_seeded()),
                 )
             } else {
-                let gap = Update::NewGapChunk {
-                    previous: None,
-                    new: ChunkIdentifier::new(0),
-                    next: None,
-                    gap: Gap {
-                        token: "before".to_owned(),
-                    },
-                };
-                update_history(&fixture.client, &id, vec![gap]).await;
+                update_history(&fixture.client, &id, history_behind_a_gap()).await;
                 (LatestEventValue::None, None)
             };
             fixture.set_latest(index, latest).await;
@@ -262,6 +261,107 @@ fn a_latest_event_that_passes_several_messages_forgets_them_all() {
             assert_eq!(fixture.activity(index).await, expected);
             fixture.assert_settled().await;
         }
+        fixture.assert_matches_reference().await;
+    });
+}
+
+/// Nothing is stored after this gap.
+fn history_behind_a_gap() -> Vec<Update<Event, Gap>> {
+    let gap = Update::NewGapChunk {
+        previous: None,
+        new: ChunkIdentifier::new(0),
+        next: None,
+        gap: Gap {
+            token: "before".to_owned(),
+        },
+    };
+    vec![Update::Clear, gap]
+}
+
+/// More chunks without a conversation event than one walk reads.
+fn history_beyond_a_walk(index: usize, newest: Option<Event>) -> Vec<Update<Event, Gap>> {
+    let mut updates = vec![Update::Clear];
+    for chunk in 0..=WALK {
+        let new = ChunkIdentifier::new(chunk);
+        let event_id = format!("$reaction{index}-{chunk}:example.invalid");
+        let reaction = factory(&room_id(index))
+            .reaction(event_id!("$target:example.invalid"), "+1")
+            .event_id(OwnedEventId::try_from(event_id).unwrap())
+            .server_ts(timestamp(1))
+            .into_event();
+        let newest = newest.clone().filter(|_| chunk == WALK);
+        updates.push(Update::NewItemsChunk {
+            previous: chunk.checked_sub(1).map(ChunkIdentifier::new),
+            new,
+            next: None,
+        });
+        updates.push(Update::PushItems {
+            at: Position::new(new, 0),
+            items: std::iter::once(reaction).chain(newest).collect(),
+        });
+    }
+    updates
+}
+
+/// The SDK says nothing about an event that it cannot read. When the history
+/// goes away with the message after it, a walk that finds no event is enough to
+/// forget it.
+#[test]
+fn an_unreadable_event_leaves_with_the_history_that_held_it() {
+    run(async {
+        let mut fixture = Fixture::new(4).await;
+        for (index, behind_gap) in [(0, true), (2, false)] {
+            let id = room_id(index);
+            let unreadable: Raw<AnySyncTimelineEvent> = Raw::from_json_string(
+                serde_json::json!({
+                    "type": "m.room.encrypted",
+                    "event_id": format!("$unreadable{index}:example.invalid"),
+                    "sender": "@writer:example.invalid",
+                    "origin_server_ts": LATER_MS,
+                    "content": {
+                        "algorithm": "m.megolm.v1.aes-sha2",
+                        "ciphertext": "synthetic",
+                        "session_id": "synthetic",
+                    },
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let message =
+                OwnedEventId::try_from(format!("$message{index}:example.invalid")).unwrap();
+            fixture
+                .sync([JoinedRoomBuilder::new(&id)
+                    .add_timeline_event(unreadable)
+                    .add_timeline_event(
+                        factory(&id)
+                            .text_msg("message")
+                            .event_id(&message)
+                            .server_ts(timestamp(LATER_MS + 1)),
+                    )])
+                .await;
+            fixture.project_updates().await;
+            fixture.wait_for_latest(index, &message).await;
+            fixture.wait_for_stored(index, Some(LATER_MS + 1)).await;
+            fixture.project_observed().await;
+            assert_eq!(fixture.activity(index).await, Some(LATER_MS + 1));
+            fixture.evict().await;
+
+            let history = if behind_gap {
+                history_behind_a_gap()
+            } else {
+                history_beyond_a_walk(index, None)
+            };
+            update_history(&fixture.client, &id, history).await;
+            let before = fixture.projection_reads();
+            fixture.set_latest(index, LatestEventValue::None).await;
+            fixture.project_observed().await;
+            assert!(fixture.projection_reads() - before <= WALK);
+            assert_eq!(fixture.activity(index).await, None, "gap: {behind_gap}");
+            fixture.assert_settled().await;
+        }
+        let memory = fixture.state.memory();
+        assert_eq!(memory.activity_behind_gap, 1, "{memory:?}");
+        assert_eq!(memory.activity_beyond_limit, 1, "{memory:?}");
         fixture.assert_matches_reference().await;
     });
 }
@@ -930,107 +1030,129 @@ fn a_reset_of_the_history_during_a_projection_recovers() {
     });
 }
 
-/// An encrypted sticker looks like a message until it can be read, and it is
-/// no conversation activity afterwards.
-#[test]
-fn a_late_decryption_of_the_newest_event_is_looked_up_once() {
-    run(async {
-        let id = room_id(0);
-        let server = MatrixMockServer::new().await;
-        server.mock_crypto_endpoints_preset().await;
-        let alice_id = user_id!("@alice:example.invalid");
-        let bob_id = user_id!("@bob:example.invalid");
-        let alice = server
-            .client_builder_for_crypto_end_to_end(alice_id, device_id!("ALICE"))
-            .build()
-            .await;
-        let stores = [store_directory(), store_directory()];
-        let bob = server
-            .client_builder_for_crypto_end_to_end(bob_id, device_id!("BOB"))
-            .on_builder(|builder| {
-                builder.sqlite_store_with_cache_path(stores[0].path(), stores[1].path(), None)
+/// A room list of Bob, whose room 0 has one readable message, and an event of
+/// Alice that Bob can read only with the room key beside it.
+async fn with_an_event_before_its_key(
+    event_type: &str,
+    content: serde_json::Value,
+) -> (
+    Fixture,
+    Raw<AnySyncTimelineEvent>,
+    Raw<EncryptedToDeviceEvent>,
+) {
+    let id = room_id(0);
+    let server = MatrixMockServer::new().await;
+    server.mock_crypto_endpoints_preset().await;
+    let alice_id = user_id!("@alice:example.invalid");
+    let bob_id = user_id!("@bob:example.invalid");
+    let alice = server
+        .client_builder_for_crypto_end_to_end(alice_id, device_id!("ALICE"))
+        .build()
+        .await;
+    let stores = [store_directory(), store_directory()];
+    let bob = server
+        .client_builder_for_crypto_end_to_end(bob_id, device_id!("BOB"))
+        .on_builder(|builder| {
+            builder.sqlite_store_with_cache_path(stores[0].path(), stores[1].path(), None)
+        })
+        .build()
+        .await;
+    bob.event_cache()
+        .unwrap()
+        .set_unload_unretained_room_history(true)
+        .await
+        .unwrap();
+    server.exchange_e2ee_identities(&alice, &bob).await;
+    let f = EventFactory::new().room(&id).sender(alice_id);
+    let room = JoinedRoomBuilder::new(&id)
+        .add_state_event(f.create(alice_id, matrix_sdk::ruma::RoomVersionId::V10))
+        .add_state_event(f.room_encryption())
+        .add_state_event(f.member(alice_id))
+        .add_state_event(f.member(bob_id))
+        .add_timeline_event(
+            f.text_msg("readable")
+                .event_id(event_id!("$readable:example.invalid"))
+                .server_ts(timestamp(1)),
+        );
+    for client in [&alice, &bob] {
+        server
+            .mock_sync()
+            .ok_and_run(client, |builder: &mut SyncResponseBuilder| {
+                builder.add_joined_room(room.clone());
             })
-            .build()
             .await;
-        bob.event_cache()
-            .unwrap()
-            .set_unload_unretained_room_history(true)
+    }
+    server
+        .mock_get_members()
+        .ok(vec![
+            f.member(alice_id).into_raw(),
+            f.member(bob_id).into_raw(),
+        ])
+        .mount()
+        .await;
+    // A first message, which Bob does not get, shares the room key.
+    let room_key = {
+        let (_event, mock) = server
+            .mock_room_send()
+            .ok_with_capture(event_id!("$first:example.invalid"), alice_id);
+        let (_guard, room_key) = server.mock_capture_put_to_device(alice_id).await;
+        let _mock = mock.mock_once().mount_as_scoped().await;
+        let room = alice.get_room(&id).unwrap();
+        room.send(RoomMessageEventContent::text_plain("first"))
             .await
             .unwrap();
-        server.exchange_e2ee_identities(&alice, &bob).await;
-        let f = EventFactory::new().room(&id).sender(alice_id);
-        let room = JoinedRoomBuilder::new(&id)
-            .add_state_event(f.create(alice_id, matrix_sdk::ruma::RoomVersionId::V10))
-            .add_state_event(f.room_encryption())
-            .add_state_event(f.member(alice_id))
-            .add_state_event(f.member(bob_id))
-            .add_timeline_event(
-                f.text_msg("readable")
-                    .event_id(event_id!("$readable:example.invalid"))
-                    .server_ts(timestamp(1)),
-            );
-        for client in [&alice, &bob] {
-            server
-                .mock_sync()
-                .ok_and_run(client, |builder: &mut SyncResponseBuilder| {
-                    builder.add_joined_room(room.clone());
-                })
-                .await;
-        }
-        server
-            .mock_get_members()
-            .ok(vec![
-                f.member(alice_id).into_raw(),
-                f.member(bob_id).into_raw(),
-            ])
-            .mount()
-            .await;
-        let (event, room_key) = {
-            let (event, mock) = server
-                .mock_room_send()
-                .ok_with_capture(event_id!("$sticker:example.invalid"), alice_id);
-            let (_guard, room_key) = server.mock_capture_put_to_device(alice_id).await;
-            let _mock = mock.mock_once().mount_as_scoped().await;
-            let content = serde_json::json!({
-                "body": "sticker",
-                "info": {},
-                "url": "mxc://example.invalid/sticker",
-            });
-            let room = alice.get_room(&id).unwrap();
-            room.send_raw("m.sticker", content).await.unwrap();
-            (event.await.unwrap(), room_key.await)
-        };
+        room_key.await
+    };
+    // The SDK sends reactions in clear, unlike other clients.
+    let encrypted = alice
+        .olm_machine_for_testing()
+        .await
+        .as_ref()
+        .unwrap()
+        .encrypt_room_event_raw(
+            &id,
+            event_type,
+            &Raw::from_json_string(content.to_string()).unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut content: serde_json::Value = encrypted.content.deserialize_as_unchecked().unwrap();
+    // Some clients leave the relation in the ciphertext only.
+    content.as_object_mut().unwrap().remove("m.relates_to");
+    let event = Raw::from_json_string(
+        serde_json::json!({
+            "type": "m.room.encrypted",
+            "event_id": "$late:example.invalid",
+            "sender": alice_id,
+            "origin_server_ts": LATER_MS,
+            "content": content,
+        })
+        .to_string(),
+    )
+    .unwrap();
 
-        let mut fixture = Fixture::around(server, bob, stores);
-        fixture.project_everything().await;
-        fixture
-            .wait_for_latest(0, event_id!("$readable:example.invalid"))
-            .await;
-        fixture.project_observed().await;
-        assert_eq!(fixture.activity(0).await, Some(1));
+    let mut fixture = Fixture::around(server, bob, stores);
+    fixture.project_everything().await;
+    fixture
+        .wait_for_latest(0, event_id!("$readable:example.invalid"))
+        .await;
+    fixture.project_observed().await;
+    assert_eq!(fixture.activity(0).await, Some(1));
+    (fixture, event, room_key)
+}
 
+impl Fixture {
+    /// The room key comes, and the SDK decrypts the event with it.
+    async fn receive_key(&self, room_key: Raw<EncryptedToDeviceEvent>) {
         let mut reports = Box::pin(
-            fixture
-                .client
+            self.client
                 .event_cache()
                 .unwrap()
                 .subscribe_to_decryption_reports(),
         );
-        let before = fixture.projection_reads();
-        fixture
-            .sync([JoinedRoomBuilder::new(&id).add_timeline_event(event)])
-            .await;
-        fixture.project_updates().await;
-        assert!(
-            fixture.activity(0).await.unwrap() > 1,
-            "counts as a message"
-        );
-        assert_eq!(fixture.projection_reads(), before);
-
-        fixture
-            .server
+        self.server
             .mock_sync()
-            .ok_and_run(&fixture.client, |builder: &mut SyncResponseBuilder| {
+            .ok_and_run(&self.client, |builder: &mut SyncResponseBuilder| {
                 builder.add_to_device_event(room_key.deserialize_as().unwrap());
             })
             .await;
@@ -1042,13 +1164,99 @@ fn a_late_decryption_of_the_newest_event_is_looked_up_once() {
         })
         .await
         .expect("the SDK decrypts the event late");
+    }
+}
 
+/// An encrypted sticker looks like a message until it can be read, and it is
+/// no conversation activity afterwards.
+#[test]
+fn a_late_decryption_of_the_newest_event_is_looked_up_once() {
+    run(async {
+        let content = serde_json::json!({
+            "body": "sticker",
+            "info": {},
+            "url": "mxc://example.invalid/sticker",
+        });
+        let (mut fixture, event, room_key) =
+            with_an_event_before_its_key("m.sticker", content).await;
+        let before = fixture.projection_reads();
+        fixture
+            .sync([JoinedRoomBuilder::new(&room_id(0)).add_timeline_event(event)])
+            .await;
+        fixture.project_updates().await;
+        assert_eq!(
+            fixture.activity(0).await,
+            Some(LATER_MS),
+            "counts as a message"
+        );
+        assert_eq!(fixture.projection_reads(), before);
+
+        fixture.receive_key(room_key).await;
         assert_eq!(fixture.activity(0).await, Some(1));
         let reads = fixture.projection_reads() - before;
         println!("RECOVERY2918 late decryption reads={reads}");
         // None when the SDK still holds what it loaded to decrypt the event.
         assert!(reads <= WALK, "{reads} reads");
         fixture.assert_settled().await;
+    });
+}
+
+/// The history says that a late event is no conversation also where it ends
+/// without naming another one.
+#[test]
+fn a_late_reaction_is_forgotten_where_the_history_ends() {
+    run(async {
+        for behind_gap in [true, false] {
+            let content = serde_json::json!({
+                "m.relates_to": {
+                    "rel_type": "m.annotation",
+                    "event_id": "$readable:example.invalid",
+                    "key": "+1",
+                },
+            });
+            let (mut fixture, event, room_key) =
+                with_an_event_before_its_key("m.reaction", content).await;
+            let id = room_id(0);
+            let mut room = JoinedRoomBuilder::new(&id).add_timeline_event(event);
+            if behind_gap {
+                room = room
+                    .set_timeline_limited()
+                    .set_timeline_prev_batch("before");
+            }
+            fixture.sync([room]).await;
+            fixture.project_updates().await;
+            assert_eq!(
+                fixture.activity(0).await,
+                Some(LATER_MS),
+                "counts as a message"
+            );
+            fixture.receive_key(room_key).await;
+            if !behind_gap {
+                let reaction = {
+                    let event_cache = fixture.client.event_cache().unwrap();
+                    let (cache, _drop_handles) = event_cache.room(&id).await.unwrap();
+                    cache
+                        .find_event(event_id!("$late:example.invalid"))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                };
+                fixture.evict().await;
+                let history = history_beyond_a_walk(0, Some(reaction));
+                update_history(&fixture.client, &id, history).await;
+            }
+
+            let before = fixture.projection_reads();
+            // The SDK's latest event is still a bound.
+            assert_eq!(fixture.activity(0).await, Some(1), "gap: {behind_gap}");
+            let reads = fixture.projection_reads() - before;
+            assert!(reads <= WALK, "{reads} reads");
+            let memory = fixture.state.memory();
+            assert_eq!(memory.activity_behind_gap, u64::from(behind_gap));
+            assert_eq!(memory.activity_beyond_limit, u64::from(!behind_gap));
+            fixture.assert_settled().await;
+            fixture.assert_matches_reference().await;
+        }
     });
 }
 

@@ -426,17 +426,47 @@ impl ActivitySummary {
     /// Read the newest stored conversation event, within a fixed number of
     /// chunks. Nothing becomes resident.
     pub(super) async fn resolve_from_history(&mut self, room: &matrix_sdk::Room) {
-        match read_newest_activity(room, &self.recent.withdrawn).await {
+        let answer = read_newest_activity(room, &self.recent.withdrawn).await;
+        self.resolve(answer);
+    }
+
+    fn resolve(&mut self, answer: Option<RFindMapOutcome<ActivityFact>>) {
+        match answer {
             Some(RFindMapOutcome::Found(fact)) => self.resolve_with(fact),
             Some(RFindMapOutcome::ReachedStart) => {
-                self.recent.recent.clear();
-                self.knowledge = ActivityKnowledge::ProvenEmpty;
+                let recent = &mut self.recent.recent;
+                if std::mem::take(&mut self.recent.gap) {
+                    recent.clear();
+                }
+                // The event cache has not stored the later ones yet.
+                recent.retain(|fact| fact.standing == Standing::Later);
+                for fact in recent.iter_mut() {
+                    fact.standing = Standing::Told;
+                }
+                self.knowledge = if recent.is_empty() {
+                    ActivityKnowledge::ProvenEmpty
+                } else {
+                    ActivityKnowledge::Known
+                };
             }
-            // What syncs told before is still a lower bound.
-            Some(RFindMapOutcome::ReachedGap) => self.knowledge = ActivityKnowledge::Gap,
-            Some(RFindMapOutcome::ReachedLimit) => self.knowledge = ActivityKnowledge::Limit,
+            Some(RFindMapOutcome::ReachedGap) => {
+                self.forget_doubtful();
+                self.knowledge = ActivityKnowledge::Gap;
+            }
+            Some(RFindMapOutcome::ReachedLimit) => {
+                self.forget_doubtful();
+                self.knowledge = ActivityKnowledge::Limit;
+            }
             None => self.knowledge = ActivityKnowledge::Failed,
         }
+    }
+
+    /// The walk saw everything above its end, so an event in doubt is not there.
+    /// What syncs told before may be below, and is still a lower bound.
+    fn forget_doubtful(&mut self) {
+        self.recent
+            .recent
+            .retain(|fact| fact.standing != Standing::Doubtful);
     }
 
     /// Heap bytes this summary retains.

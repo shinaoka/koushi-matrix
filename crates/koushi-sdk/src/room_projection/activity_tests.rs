@@ -5,6 +5,7 @@ use super::{
 use crate::MatrixConversationActivitySource;
 use matrix_sdk::{
     deserialized_responses::{TimelineEvent, UnableToDecryptInfo, UnableToDecryptReason},
+    event_cache::RFindMapOutcome,
     ruma::{OwnedEventId, event_id, room_id, serde::Raw, user_id},
 };
 use matrix_sdk_test::event_factory::EventFactory;
@@ -312,6 +313,91 @@ fn the_history_decides_about_an_unreadable_event_that_was_passed() {
         summary.resolve_with(ActivityFact::from_event(&answer).unwrap());
         assert_eq!(newest(&summary), Some(expected));
     }
+}
+
+/// A walk that ends without an event has still seen all that is above its end.
+fn walks_without_an_event() -> [(RFindMapOutcome<ActivityFact>, ActivityKnowledge); 2] {
+    [
+        (RFindMapOutcome::ReachedGap, ActivityKnowledge::Gap),
+        (RFindMapOutcome::ReachedLimit, ActivityKnowledge::Limit),
+    ]
+}
+
+#[test]
+fn an_unreadable_event_that_was_passed_is_no_bound_if_the_history_lacks_it() {
+    for (answer, knowledge) in walks_without_an_event() {
+        let mut summary = known(&[undecrypted("a", 100), message("b", 200)]);
+        move_from_b(&mut summary, None);
+        assert_eq!(summary.knowledge(), ActivityKnowledge::Unresolved);
+        summary.resolve(Some(answer));
+        assert_eq!(summary.knowledge(), knowledge);
+        assert_eq!(newest(&summary), None, "{knowledge:?}");
+    }
+}
+
+#[test]
+fn a_late_decryption_behind_which_the_history_ends_is_no_bound() {
+    for (answer, knowledge) in walks_without_an_event() {
+        let mut summary = ActivitySummary::default();
+        summary.apply(&sync(true, &[undecrypted("reaction", 500)]));
+        assert_eq!(newest(&summary), Some(500));
+        summary.decrypted(&[id("reaction")]);
+        summary.resolve(Some(answer));
+        assert_eq!(summary.knowledge(), knowledge);
+        assert_eq!(newest(&summary), None, "{knowledge:?}");
+    }
+}
+
+#[test]
+fn a_walk_without_an_event_keeps_what_it_does_not_refute() {
+    for (answer, knowledge) in walks_without_an_event() {
+        // `a` may be below the end of the walk.
+        let mut summary = known(&[message("a", 1), undecrypted("b", 2)]);
+        summary.decrypted(&[id("b")]);
+        summary.resolve(Some(answer));
+        assert_eq!(newest(&summary), Some(1), "{knowledge:?}");
+    }
+    for (answer, knowledge) in walks_without_an_event() {
+        // The event cache may not have stored `c` yet.
+        let mut summary = known(&[undecrypted("a", 1), message("b", 2), message("c", 3)]);
+        move_from_b(&mut summary, None);
+        summary.resolve(Some(answer));
+        assert_eq!(newest(&summary), Some(3), "{knowledge:?}");
+        summary.apply(&sync(false, &[redaction("c")]));
+        assert_eq!(newest(&summary), None, "{knowledge:?}");
+    }
+    // An error refutes nothing.
+    let mut summary = known(&[undecrypted("a", 1)]);
+    summary.decrypted(&[id("a")]);
+    summary.resolve(None);
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Failed);
+    assert_eq!(newest(&summary), Some(1));
+}
+
+#[test]
+fn a_whole_history_without_an_event_keeps_only_what_came_later() {
+    let start = || Some(RFindMapOutcome::ReachedStart);
+    let mut summary = known(&[undecrypted("a", 1), message("b", 2), message("c", 3)]);
+    move_from_b(&mut summary, None);
+    summary.resolve(start());
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Known);
+    assert_eq!(newest(&summary), Some(3));
+    summary.apply(&sync(false, &[redaction("c")]));
+    assert_eq!(newest(&summary), None);
+
+    let mut summary = known(&[message("a", 1), undecrypted("b", 2)]);
+    summary.decrypted(&[id("b")]);
+    summary.resolve(start());
+    assert_eq!(summary.knowledge(), ActivityKnowledge::ProvenEmpty);
+    assert_eq!(newest(&summary), None);
+
+    // After missed syncs not even those count.
+    let mut summary = known(&[message("b", 2), message("c", 3)]);
+    move_from_b(&mut summary, None);
+    summary.distrust();
+    summary.resolve(start());
+    assert_eq!(summary.knowledge(), ActivityKnowledge::ProvenEmpty);
+    assert_eq!(newest(&summary), None);
 }
 
 #[test]
