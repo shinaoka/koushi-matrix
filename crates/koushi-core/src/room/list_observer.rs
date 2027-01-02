@@ -823,6 +823,7 @@ fn observe_room_updates(
                 invalidate_timeline_event(room_id, event_type.as_deref(), invalidation);
             }
         }
+        invalidation.observe_timeline(room_id, update.timeline.limited, &update.timeline.events);
         for event in &update.account_data {
             let event_type = raw_event_type(event);
             invalidate_account_data_event(room_id, event_type.as_deref(), invalidation);
@@ -917,7 +918,7 @@ impl PendingRoomUpdates {
     fn mark_lagged(&mut self) {
         self.lagged = true;
         self.projection_required = true;
-        self.invalidation.mark_full();
+        self.invalidation.mark_lagged();
     }
 
     async fn finish_side_effects(

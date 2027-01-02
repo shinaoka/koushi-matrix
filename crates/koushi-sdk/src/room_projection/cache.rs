@@ -1,17 +1,21 @@
 use super::{
-    MatrixDirectTargetsByRoom, MatrixInvitePreview, MatrixRoomAccessFacts, MatrixRoomListRoom,
-    MatrixRoomListSnapshot, MatrixRoomListSpace, MatrixUserProfile, SdkUnreadTrace,
-    SdkUnreadTraceLedger, effective_room_notification_counts, matrix_invite_previews_from_rooms,
-    matrix_parent_space_ids, matrix_room_access_facts, matrix_room_fully_read_event_id,
-    matrix_room_join_rule_or_default, matrix_room_latest_event_projection_counted,
-    matrix_room_list_dm_user_ids, matrix_room_list_room_from_counts, matrix_room_name_placeholder,
+    MatrixDirectTargetsByRoom, MatrixInvitePreview, MatrixRoomAccessFacts, MatrixRoomListSnapshot,
+    MatrixRoomListSpace, MatrixUserProfile, SdkUnreadTraceLedger,
+    activity::{ActivityKnowledge, RecentActivity},
+    matrix_invite_previews_from_rooms, matrix_parent_space_ids, matrix_room_access_facts,
+    matrix_room_fully_read_event_id, matrix_room_join_rule_or_default,
     matrix_room_private_read_receipt_event_id, matrix_room_tags, matrix_space_child_room_ids,
     matrix_space_member_user_ids_no_sync, matrix_space_order, normalized_room_topic,
-    trace_sdk_unread_snapshot,
+    summary::{CachedRoom, RoomPatch, project_room_direct_fields},
 };
+use futures_util::{FutureExt, Stream, StreamExt};
 use matrix_sdk::notification_settings::NotificationSettings;
-use matrix_sdk::ruma::{events::push_rules::PushRulesEventContent, push::Ruleset};
-use std::collections::{BTreeMap, BTreeSet};
+use matrix_sdk::ruma::{OwnedEventId, events::push_rules::PushRulesEventContent, push::Ruleset};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    hash::{DefaultHasher, Hasher},
+    pin::Pin,
+};
 
 /// Content-free counters for one account's room-list projection cache.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -65,6 +69,11 @@ pub struct RoomListProjectionInvalidation {
     /// referencing rooms' parent-Space facts. The observer resolves these to
     /// explicit `SpaceRelations` invalidations for referencing rooms.
     pub space_relation_roots: BTreeSet<String>,
+    /// The conversation events that syncs brought or withdrew, per room.
+    pub activity: BTreeMap<String, RecentActivity>,
+    /// Syncs were missed, so what the summaries know about conversation
+    /// activity may be wrong.
+    pub activity_lost: bool,
 }
 
 impl RoomListProjectionInvalidation {
@@ -77,6 +86,31 @@ impl RoomListProjectionInvalidation {
 
     pub fn mark_full(&mut self) {
         self.full = true;
+    }
+
+    /// Syncs were missed: rebuild everything, and ask the history once for
+    /// each room's newest conversation event.
+    pub fn mark_lagged(&mut self) {
+        self.full = true;
+        self.activity_lost = true;
+        self.activity.clear();
+    }
+
+    /// Note the conversation events of one sync, in the order syncs arrive.
+    pub fn observe_timeline(
+        &mut self,
+        room_id: &str,
+        limited: bool,
+        events: &[matrix_sdk::deserialized_responses::TimelineEvent],
+    ) {
+        let mut observed = RecentActivity::default();
+        observed.observe(limited, events);
+        if !observed.is_empty() {
+            self.activity
+                .entry(room_id.to_owned())
+                .or_default()
+                .append(&observed);
+        }
     }
 
     pub fn invalidate_room(&mut self, room_id: &str, fact: RoomListFact) {
@@ -122,6 +156,16 @@ impl RoomListProjectionInvalidation {
                 .or_default()
                 .extend(facts.iter().copied());
         }
+        if other.activity_lost {
+            self.activity_lost = true;
+            self.activity.clear();
+        }
+        for (room_id, activity) in &other.activity {
+            self.activity
+                .entry(room_id.clone())
+                .or_default()
+                .append(activity);
+        }
     }
 }
 
@@ -136,7 +180,7 @@ struct NotificationContext {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct RoomSignature {
+pub(super) struct RoomSignature {
     state: matrix_sdk::RoomState,
     is_space: bool,
     cached_display_name: Option<String>,
@@ -156,7 +200,7 @@ struct RoomSignature {
     is_favourite: bool,
     is_low_priority: bool,
     direct_targets: Vec<String>,
-    latest_event: String,
+    latest_event: LatestEventSignature,
     heroes: Vec<(String, Option<String>, Option<String>)>,
 }
 
@@ -210,16 +254,96 @@ impl RoomSignature {
         self.history_visibility = current.history_visibility.clone();
     }
 
-    fn update_direct_targets_from(&mut self, current: &Self) {
-        self.direct_targets = current.direct_targets.clone();
+    /// Mark one fact as projected from `current`. Every field that
+    /// [`Self::changed_facts`] compares for the fact is taken, and no other:
+    /// a concurrent change of another fact stays visible.
+    pub(super) fn adopt(&mut self, fact: RoomListFact, current: &Self) {
+        match fact {
+            RoomListFact::DirectTargets => {
+                self.direct_targets = current.direct_targets.clone();
+            }
+            RoomListFact::Access => self.update_access_from(current),
+            RoomListFact::Membership => {
+                self.state = current.state;
+                self.is_space = current.is_space;
+                self.joined_members_count = current.joined_members_count;
+                self.are_members_synced = current.are_members_synced;
+                self.heroes = current.heroes.clone();
+            }
+            RoomListFact::Profiles => {
+                self.cached_display_name = current.cached_display_name.clone();
+                self.avatar_url = current.avatar_url.clone();
+                self.name = current.name.clone();
+                self.topic = current.topic.clone();
+                self.is_favourite = current.is_favourite;
+                self.is_low_priority = current.is_low_priority;
+                self.encryption_state = current.encryption_state.clone();
+            }
+            RoomListFact::Receipts => {
+                self.unread_messages = current.unread_messages;
+                self.server_notifications = current.server_notifications;
+                self.read_receipts = current.read_receipts.clone();
+                self.marked_unread = current.marked_unread;
+            }
+            RoomListFact::LatestEvents => {
+                self.recency_stamp = current.recency_stamp;
+                self.latest_event = current.latest_event;
+            }
+            RoomListFact::SpaceRelations
+            | RoomListFact::SpaceOrder
+            | RoomListFact::NotificationRules => {}
+        }
     }
+
+    pub(super) fn latest_event_is(&self, other: &Self) -> bool {
+        self.latest_event == other.latest_event
+    }
+
+    /// Heap bytes this signature retains.
+    pub(super) fn heap_bytes(&self) -> usize {
+        let text = |value: &Option<String>| value.as_ref().map_or(0, String::capacity);
+        [
+            &self.cached_display_name,
+            &self.avatar_url,
+            &self.name,
+            &self.topic,
+            &self.join_rule,
+        ]
+        .into_iter()
+        .map(text)
+        .sum::<usize>()
+            + self.history_visibility.capacity()
+            + self.encryption_state.capacity()
+            + self
+                .direct_targets
+                .iter()
+                .map(|target| std::mem::size_of::<String>() + target.capacity())
+                .sum::<usize>()
+            + self
+                .heroes
+                .iter()
+                .map(|hero| {
+                    std::mem::size_of_val(hero) + hero.0.capacity() + text(&hero.1) + text(&hero.2)
+                })
+                .sum::<usize>()
+    }
+}
+
+/// Tells one value of the SDK's latest event from another without keeping it:
+/// an edit, a decryption and a redaction all keep the event ID, and the value
+/// itself holds the message.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct LatestEventSignature {
+    kind: &'static str,
+    bytes: usize,
+    digest: u64,
 }
 
 pub(super) fn latest_event_signature(
     value: &matrix_sdk::latest_events::LatestEventValue,
-) -> String {
+) -> LatestEventSignature {
     use matrix_sdk::latest_events::LatestEventValue;
-    let discriminant = match value {
+    let kind = match value {
         LatestEventValue::None => "none",
         LatestEventValue::Remote(_) => "remote",
         LatestEventValue::RemoteInvite { .. } => "remote_invite",
@@ -227,11 +351,17 @@ pub(super) fn latest_event_signature(
         LatestEventValue::LocalHasBeenSent { .. } => "local_has_been_sent",
         LatestEventValue::LocalCannotBeSent(_) => "local_cannot_be_sent",
     };
-    let payload = serde_json::to_string(value).unwrap_or_default();
-    format!("{discriminant}:{payload}")
+    let payload = serde_json::to_vec(value).unwrap_or_default();
+    let mut hasher = DefaultHasher::new();
+    hasher.write(&payload);
+    LatestEventSignature {
+        kind,
+        bytes: payload.len(),
+        digest: hasher.finish(),
+    }
 }
 
-fn room_signature(room: &matrix_sdk::Room) -> RoomSignature {
+pub(super) fn room_signature(room: &matrix_sdk::Room) -> RoomSignature {
     let info = room.clone_info();
     let mut direct_targets = room
         .direct_targets()
@@ -277,16 +407,6 @@ fn room_signature(room: &matrix_sdk::Room) -> RoomSignature {
     }
 }
 
-struct CachedRoom {
-    room: MatrixRoomListRoom,
-    profiles: BTreeMap<String, MatrixUserProfile>,
-    notification_mode: Option<koushi_state::RoomNotificationMode>,
-    signature: RoomSignature,
-    access: MatrixRoomAccessFacts,
-    fully_read_event_id: Option<String>,
-    private_read_receipt_event_id: Option<String>,
-}
-
 struct CachedSpace {
     space: MatrixRoomListSpace,
     complete_members: bool,
@@ -309,7 +429,33 @@ pub struct RoomListProjectionState {
     notification_context_loaded: bool,
     direct_targets_by_room: Option<MatrixDirectTargetsByRoom>,
     counters: RoomListProjectionCounters,
+    decryption_reports: Option<DecryptionReports>,
 }
+
+/// What the summaries of one session hold, without naming a room.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RoomListSummaryMemory {
+    pub rooms: u64,
+    pub retained_bytes: u64,
+    /// Rooms by what is known about their newest conversation event.
+    pub activity_known: u64,
+    pub activity_proven_empty: u64,
+    pub activity_behind_gap: u64,
+    pub activity_beyond_limit: u64,
+    /// Unresolved, or the last read failed.
+    pub activity_unknown: u64,
+}
+
+type DecryptionReports = Pin<
+    Box<
+        dyn Stream<
+                Item = Result<
+                    matrix_sdk::event_cache::RedecryptorReport,
+                    matrix_sdk::event_cache::BroadcastStreamRecvError,
+                >,
+            > + Send,
+    >,
+>;
 
 impl Default for RoomListProjectionState {
     fn default() -> Self {
@@ -327,7 +473,60 @@ impl RoomListProjectionState {
             notification_context_loaded: false,
             direct_targets_by_room: None,
             counters: RoomListProjectionCounters::default(),
+            decryption_reports: None,
         }
+    }
+
+    pub fn memory(&self) -> RoomListSummaryMemory {
+        let mut memory = RoomListSummaryMemory::default();
+        for cached in self.rooms.values() {
+            memory.rooms += 1;
+            memory.retained_bytes += cached.retained_bytes() as u64;
+            *match cached.activity_knowledge() {
+                ActivityKnowledge::Known => &mut memory.activity_known,
+                ActivityKnowledge::ProvenEmpty => &mut memory.activity_proven_empty,
+                ActivityKnowledge::Gap => &mut memory.activity_behind_gap,
+                ActivityKnowledge::Limit => &mut memory.activity_beyond_limit,
+                ActivityKnowledge::Unresolved | ActivityKnowledge::Failed => {
+                    &mut memory.activity_unknown
+                }
+            } += 1;
+        }
+        memory
+    }
+
+    /// The events decrypted late since the last projection, per room, and
+    /// whether some reports were lost.
+    fn take_late_decryptions(
+        &mut self,
+        joined_rooms: &[matrix_sdk::Room],
+    ) -> (BTreeMap<String, Vec<OwnedEventId>>, bool) {
+        let mut decrypted: BTreeMap<String, Vec<OwnedEventId>> = BTreeMap::new();
+        let mut lost = false;
+        if self.decryption_reports.is_none() {
+            self.decryption_reports = joined_rooms.first().and_then(|room| {
+                let client = room.client();
+                let reports = client.event_cache()?.subscribe_to_decryption_reports();
+                Some(Box::pin(reports) as DecryptionReports)
+            });
+        }
+        if let Some(reports) = self.decryption_reports.as_mut() {
+            while let Some(Some(report)) = reports.next().now_or_never() {
+                match report {
+                    Ok(matrix_sdk::event_cache::RedecryptorReport::ResolvedUtds {
+                        room_id,
+                        events,
+                    }) => decrypted
+                        .entry(room_id.to_string())
+                        .or_default()
+                        .extend(events),
+                    // The SDK retries after these, and reports what it decrypts.
+                    Ok(_) => {}
+                    Err(_) => lost = true,
+                }
+            }
+        }
+        (decrypted, lost)
     }
 
     pub fn counters(&self) -> RoomListProjectionCounters {
@@ -454,6 +653,7 @@ impl RoomListProjectionState {
         }
         let reloaded_notifications = reload_notifications;
 
+        let (late_decryptions, decryption_reports_lost) = self.take_late_decryptions(&joined_rooms);
         let mut counters = self.counters;
         let mut snapshot = MatrixRoomListSnapshot::default();
         let mut access_facts = BTreeMap::new();
@@ -523,7 +723,7 @@ impl RoomListProjectionState {
                             for fact in to_check {
                                 if space_fact_covered(&room, cached, fact, &mut counters).await {
                                     covered.insert(fact);
-                                } else if fact_requires_full(is_space, fact) {
+                                } else if space_fact_requires_full(fact) {
                                     break;
                                 }
                             }
@@ -532,7 +732,6 @@ impl RoomListProjectionState {
                         for fact in to_check {
                             if room_fact_covered(
                                 &room,
-                                &room_id,
                                 direct_targets_by_room,
                                 cached,
                                 fact,
@@ -541,8 +740,6 @@ impl RoomListProjectionState {
                             .await
                             {
                                 covered.insert(fact);
-                            } else if fact_requires_full(is_space, fact) {
-                                break;
                             }
                         }
                     }
@@ -562,14 +759,17 @@ impl RoomListProjectionState {
                 }
             }
 
-            let needs_full = full
-                || cached_signature.is_none()
-                || wrong_kind
-                || facts.iter().any(|fact| fact_requires_full(is_space, *fact));
+            if full {
+                facts.extend(all_room_list_facts());
+            }
+            let needs_full = is_space
+                && (full
+                    || cached_signature.is_none()
+                    || wrong_kind
+                    || facts.iter().any(|fact| space_fact_requires_full(*fact)));
             let needs_access = full || facts.contains(&RoomListFact::Access);
             let needs_mode =
                 full || reloaded_notifications || facts.contains(&RoomListFact::NotificationRules);
-            let needs_direct = !is_space && facts.contains(&RoomListFact::DirectTargets);
             let needs_order = facts.contains(&RoomListFact::SpaceOrder);
 
             if needs_full {
@@ -581,80 +781,39 @@ impl RoomListProjectionState {
                 // Keeping the pre-projection signature means any concurrent
                 // change is still detected by the next entries wake.
                 let projected_signature = room_signature(&room);
-                let mode = if needs_mode
-                    || !is_space && !self.rooms.contains_key(&room_id)
-                    || is_space && !self.spaces.contains_key(&room_id)
-                {
+                let mode = if needs_mode || !self.spaces.contains_key(&room_id) {
                     notification_mode_for_room(self.notification_context.as_ref(), &room_id).await
-                } else if is_space {
-                    self.spaces
-                        .get(&room_id)
-                        .and_then(|entry| entry.notification_mode)
                 } else {
-                    self.rooms
+                    self.spaces
                         .get(&room_id)
                         .and_then(|entry| entry.notification_mode)
                 };
                 let access = if needs_access {
                     counters.access_projections = counters.access_projections.saturating_add(1);
                     matrix_room_access_facts(&room).await
-                } else if let Some(cached) = self
-                    .rooms
-                    .get(&room_id)
-                    .map(|entry| entry.access.clone())
-                    .or_else(|| self.spaces.get(&room_id).map(|entry| entry.access.clone()))
-                {
-                    cached
+                } else if let Some(cached) = self.spaces.get(&room_id) {
+                    cached.access.clone()
                 } else {
                     counters.access_projections = counters.access_projections.saturating_add(1);
                     matrix_room_access_facts(&room).await
                 };
-                if is_space {
-                    let (space, complete_members) =
-                        project_space_full(&room, &room_id, &mut counters).await;
-                    let mut signature = projected_signature;
-                    if !needs_access && let Some(previous) = cached_signature.as_ref() {
-                        signature.update_access_from(previous);
-                    }
-                    self.rooms.remove(&room_id);
-                    self.spaces.insert(
-                        room_id.clone(),
-                        CachedSpace {
-                            space,
-                            complete_members,
-                            notification_mode: mode,
-                            signature,
-                            access,
-                        },
-                    );
-                } else {
-                    let (list_room, profiles, fully_read_event_id, private_read_receipt_event_id) =
-                        project_room_full(
-                            &room,
-                            &room_id,
-                            direct_targets_by_room,
-                            ledger,
-                            &mut counters,
-                        )
-                        .await;
-                    let mut signature = projected_signature;
-                    if !needs_access && let Some(previous) = cached_signature.as_ref() {
-                        signature.update_access_from(previous);
-                    }
-                    self.spaces.remove(&room_id);
-                    self.rooms.insert(
-                        room_id.clone(),
-                        CachedRoom {
-                            room: list_room,
-                            profiles,
-                            notification_mode: mode,
-                            signature,
-                            access,
-                            fully_read_event_id,
-                            private_read_receipt_event_id,
-                        },
-                    );
+                let (space, complete_members) =
+                    project_space_full(&room, &room_id, &mut counters).await;
+                let mut signature = projected_signature;
+                if !needs_access && let Some(previous) = cached_signature.as_ref() {
+                    signature.update_access_from(previous);
                 }
+                self.rooms.remove(&room_id);
+                self.spaces.insert(
+                    room_id.clone(),
+                    CachedSpace {
+                        space,
+                        complete_members,
+                        notification_mode: mode,
+                        signature,
+                        access,
+                    },
+                );
             } else if is_space {
                 if let Some(cached) = self.spaces.get_mut(&room_id) {
                     let current_signature = needs_access.then(|| room_signature(&room));
@@ -678,36 +837,51 @@ impl RoomListProjectionState {
                         cached.space.order = matrix_space_order(&room).await;
                     }
                 }
-            } else if let Some(cached) = self.rooms.get_mut(&room_id) {
-                let current_signature =
-                    (needs_access || needs_direct).then(|| room_signature(&room));
+            } else {
+                // Taken before the first await, for the reason given above.
+                let current = (!facts.is_empty()).then(|| room_signature(&room));
+                if needs_access {
+                    counters.access_projections = counters.access_projections.saturating_add(1);
+                }
+                let access = if needs_access {
+                    Some(matrix_room_access_facts(&room).await)
+                } else {
+                    None
+                };
+                if !self.rooms.contains_key(&room_id)
+                    && let (Some(current), Some(access)) = (current.as_ref(), access.as_ref())
+                {
+                    self.spaces.remove(&room_id);
+                    self.rooms.insert(
+                        room_id.clone(),
+                        CachedRoom::unknown(&room_id, current.clone(), access.clone()),
+                    );
+                }
+                let cached = self.rooms.get_mut(&room_id).expect("room cached");
+                if let Some(access) = access {
+                    cached.access = access;
+                }
                 if needs_mode {
                     cached.notification_mode =
                         notification_mode_for_room(self.notification_context.as_ref(), &room_id)
                             .await;
                 }
-                if needs_access {
-                    counters.access_projections = counters.access_projections.saturating_add(1);
-                    cached.access = matrix_room_access_facts(&room).await;
-                    if let Some(current) = current_signature.as_ref() {
-                        cached.signature.update_access_from(current);
-                    }
-                }
-                if needs_direct {
-                    let (is_dm, dm_user_ids, profiles) = project_room_direct_fields(
+                cached
+                    .patch(
                         &room,
-                        &room_id,
+                        current.as_ref(),
+                        RoomPatch {
+                            facts: &facts,
+                            activity: invalidation.activity.get(&room_id),
+                            activity_lost: invalidation.activity_lost,
+                            decrypted: late_decryptions.get(&room_id).map_or(&[], Vec::as_slice),
+                            decryption_reports_lost,
+                        },
                         direct_targets_by_room,
+                        ledger,
                         &mut counters,
                     )
                     .await;
-                    cached.room.is_dm = is_dm;
-                    cached.room.dm_user_ids = dm_user_ids;
-                    cached.profiles = profiles;
-                    if let Some(current) = current_signature.as_ref() {
-                        cached.signature.update_direct_targets_from(current);
-                    }
-                }
             }
 
             if is_space {
@@ -795,17 +969,16 @@ fn all_room_list_facts() -> [RoomListFact; 9] {
     ]
 }
 
-fn fact_requires_full(is_space: bool, fact: RoomListFact) -> bool {
-    match fact {
-        RoomListFact::Membership | RoomListFact::Profiles | RoomListFact::SpaceRelations => true,
-        RoomListFact::Receipts | RoomListFact::LatestEvents => !is_space,
-        _ => false,
-    }
+/// The facts of a Space that are projected together.
+fn space_fact_requires_full(fact: RoomListFact) -> bool {
+    matches!(
+        fact,
+        RoomListFact::Membership | RoomListFact::Profiles | RoomListFact::SpaceRelations
+    )
 }
 
 async fn room_fact_covered(
     room: &matrix_sdk::Room,
-    room_id: &str,
     direct_targets_by_room: Option<&MatrixDirectTargetsByRoom>,
     cached: &CachedRoom,
     fact: RoomListFact,
@@ -845,7 +1018,7 @@ async fn room_fact_covered(
                 return true;
             }
             let (is_dm, dm_user_ids, profiles) =
-                project_room_direct_fields(room, room_id, direct_targets_by_room, counters).await;
+                project_room_direct_fields(room, direct_targets_by_room, counters).await;
             is_dm == cached.room.is_dm
                 && dm_user_ids == cached.room.dm_user_ids
                 && profiles == cached.profiles
@@ -989,150 +1162,6 @@ async fn project_space_full(
         order,
     };
     (space, complete_members)
-}
-
-async fn project_room_full(
-    room: &matrix_sdk::Room,
-    room_id: &str,
-    direct_targets_by_room: Option<&MatrixDirectTargetsByRoom>,
-    ledger: &mut SdkUnreadTraceLedger,
-    counters: &mut RoomListProjectionCounters,
-) -> (
-    MatrixRoomListRoom,
-    BTreeMap<String, MatrixUserProfile>,
-    Option<String>,
-    Option<String>,
-) {
-    counters.room_projections = counters.room_projections.saturating_add(1);
-    let cached_display_name = room.cached_display_name();
-    let display_name_placeholder = cached_display_name
-        .as_ref()
-        .and_then(matrix_room_name_placeholder);
-    let display_name = cached_display_name
-        .map(|name| name.to_string())
-        .unwrap_or_else(|| room_id.to_owned());
-
-    let is_marked_unread = room.is_marked_unread();
-    let unread_messages = room.num_unread_messages();
-    let (notification_count, highlight_count) = effective_room_notification_counts(room);
-    let unread_count = unread_messages;
-
-    counters.state_reads = counters.state_reads.saturating_add(1);
-    let parent_space_ids = matrix_parent_space_ids(room).await;
-    counters.state_reads = counters.state_reads.saturating_add(1);
-    let tags = matrix_room_tags(room).await;
-
-    let is_dm = match direct_targets_by_room {
-        Some(direct_targets_by_room) => direct_targets_by_room.contains_key(room_id),
-        None => {
-            if !room.direct_targets().is_empty() {
-                true
-            } else {
-                room.is_direct().await.unwrap_or_else(|_| room.is_dm())
-            }
-        }
-    };
-    let empty_direct_targets_by_room = BTreeMap::new();
-    let dm_targets_by_room = if is_dm {
-        direct_targets_by_room.unwrap_or(&empty_direct_targets_by_room)
-    } else {
-        &empty_direct_targets_by_room
-    };
-    let mut profiles = BTreeMap::new();
-    let dm_user_ids =
-        matrix_room_list_dm_user_ids(room, dm_targets_by_room, is_dm, &mut profiles, counters)
-            .await;
-    let joined_members = room.joined_members_count();
-
-    let is_encrypted = room
-        .latest_encryption_state()
-        .await
-        .map(|state| state.is_encrypted())
-        .unwrap_or(false);
-    let (latest_event, conversation_activity) =
-        matrix_room_latest_event_projection_counted(room, &mut counters.profile_lookups).await;
-    counters.receipt_reads = counters.receipt_reads.saturating_add(1);
-    let fully_read_event_id = matrix_room_fully_read_event_id(room).await;
-    counters.receipt_reads = counters.receipt_reads.saturating_add(1);
-    let private_read_receipt_event_id = matrix_room_private_read_receipt_event_id(room).await;
-    let recency_stamp = room.recency_stamp().map(Into::into);
-    if unread_count > 0 || notification_count > 0 || highlight_count > 0 || is_marked_unread {
-        trace_sdk_unread_snapshot(
-            ledger,
-            room_id,
-            SdkUnreadTrace {
-                unread_messages,
-                unread_count,
-                notification_count,
-                highlight_count,
-                marked_unread: is_marked_unread,
-                latest_event: &latest_event,
-                fully_read_event_id: fully_read_event_id.as_deref(),
-                private_read_receipt_event_id: private_read_receipt_event_id.as_deref(),
-                recency_stamp_present: recency_stamp.is_some(),
-                conversation_activity,
-            },
-        );
-    } else {
-        ledger.forget(room_id);
-    }
-
-    let mut list_room = matrix_room_list_room_from_counts(
-        room_id.to_owned(),
-        display_name,
-        room.avatar_url().map(|uri| uri.to_string()),
-        is_dm,
-        dm_user_ids,
-        tags,
-        notification_count,
-        highlight_count,
-        unread_count,
-        is_marked_unread,
-        recency_stamp,
-        conversation_activity,
-        latest_event,
-        fully_read_event_id.clone(),
-        private_read_receipt_event_id.clone(),
-        parent_space_ids,
-        is_encrypted,
-        joined_members,
-    );
-    list_room.display_name_placeholder = display_name_placeholder;
-    (
-        list_room,
-        profiles,
-        fully_read_event_id,
-        private_read_receipt_event_id,
-    )
-}
-
-async fn project_room_direct_fields(
-    room: &matrix_sdk::Room,
-    room_id: &str,
-    direct_targets_by_room: Option<&MatrixDirectTargetsByRoom>,
-    counters: &mut RoomListProjectionCounters,
-) -> (bool, Vec<String>, BTreeMap<String, MatrixUserProfile>) {
-    let is_dm = match direct_targets_by_room {
-        Some(direct_targets_by_room) => direct_targets_by_room.contains_key(room_id),
-        None => {
-            if !room.direct_targets().is_empty() {
-                true
-            } else {
-                room.is_direct().await.unwrap_or_else(|_| room.is_dm())
-            }
-        }
-    };
-    let empty_direct_targets_by_room = BTreeMap::new();
-    let dm_targets_by_room = if is_dm {
-        direct_targets_by_room.unwrap_or(&empty_direct_targets_by_room)
-    } else {
-        &empty_direct_targets_by_room
-    };
-    let mut profiles = BTreeMap::new();
-    let dm_user_ids =
-        matrix_room_list_dm_user_ids(room, dm_targets_by_room, is_dm, &mut profiles, counters)
-            .await;
-    (is_dm, dm_user_ids, profiles)
 }
 
 async fn project_invite_full(

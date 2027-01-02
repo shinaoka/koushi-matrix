@@ -1,0 +1,207 @@
+use super::{ActivityFact, ActivityKnowledge, ActivitySummary, RecentActivity, WITHDRAWN_LIMIT};
+use crate::MatrixConversationActivitySource;
+use matrix_sdk::{
+    deserialized_responses::{TimelineEvent, UnableToDecryptInfo, UnableToDecryptReason},
+    ruma::{OwnedEventId, event_id, room_id, serde::Raw, user_id},
+};
+use matrix_sdk_test::event_factory::EventFactory;
+
+fn id(name: &str) -> OwnedEventId {
+    OwnedEventId::try_from(format!("${name}:example.invalid")).unwrap()
+}
+
+fn factory() -> EventFactory {
+    EventFactory::new()
+        .room(room_id!("!activity:example.invalid"))
+        .sender(user_id!("@writer:example.invalid"))
+}
+
+fn message(name: &str, timestamp: u64) -> TimelineEvent {
+    factory()
+        .text_msg(name)
+        .event_id(&id(name))
+        .server_ts(timestamp)
+        .into_event()
+}
+
+fn undecrypted(name: &str, timestamp: u64) -> TimelineEvent {
+    TimelineEvent::from_utd(
+        Raw::from_json_string(
+            serde_json::json!({
+                "type": "m.room.encrypted",
+                "event_id": id(name),
+                "sender": "@writer:example.invalid",
+                "origin_server_ts": timestamp,
+                "content": { "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "x" },
+            })
+            .to_string(),
+        )
+        .unwrap(),
+        UnableToDecryptInfo {
+            session_id: None,
+            reason: UnableToDecryptReason::Unknown,
+        },
+    )
+}
+
+fn redaction(target: &str) -> TimelineEvent {
+    factory()
+        .redaction(&id(target))
+        .event_id(&id(&format!("redacts-{target}")))
+        .into_event()
+}
+
+fn reaction() -> TimelineEvent {
+    factory()
+        .reaction(event_id!("$target:example.invalid"), "+1")
+        .event_id(event_id!("$reaction:example.invalid"))
+        .server_ts(99)
+        .into_event()
+}
+
+fn sync(limited: bool, events: &[TimelineEvent]) -> RecentActivity {
+    let mut observed = RecentActivity::default();
+    observed.observe(limited, events);
+    observed
+}
+
+fn known(events: &[TimelineEvent]) -> ActivitySummary {
+    let mut summary = ActivitySummary::default();
+    summary.apply(&sync(false, events));
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Known);
+    summary
+}
+
+fn newest(summary: &ActivitySummary) -> Option<u64> {
+    summary.newest().map(|activity| activity.timestamp_ms)
+}
+
+#[test]
+fn the_last_event_of_the_timeline_wins_over_the_latest_timestamp() {
+    let summary = known(&[message("a", 30), message("b", 10), reaction()]);
+    assert_eq!(newest(&summary), Some(10));
+}
+
+#[test]
+fn a_sync_without_conversation_says_nothing() {
+    assert!(sync(false, &[reaction()]).is_empty());
+}
+
+#[test]
+fn redacting_known_events_needs_no_history_until_none_is_left() {
+    let mut summary = known(&[message("a", 1), message("b", 2)]);
+    summary.apply(&sync(false, &[redaction("b")]));
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Known);
+    assert_eq!(newest(&summary), Some(1));
+
+    summary.apply(&sync(false, &[redaction("a")]));
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Unresolved);
+    assert_eq!(newest(&summary), None);
+    assert!(summary.is_withdrawn(id("a").as_str()));
+}
+
+#[test]
+fn a_redacted_event_does_not_come_back_with_a_later_duplicate() {
+    let mut summary = known(&[message("a", 1), message("b", 2)]);
+    summary.apply(&sync(false, &[redaction("b")]));
+    summary.apply(&sync(false, &[message("b", 2)]));
+    assert_eq!(newest(&summary), Some(1));
+}
+
+#[test]
+fn a_gap_hides_what_was_known_before_it_but_keeps_it_as_a_lower_bound() {
+    let mut summary = known(&[message("a", 1)]);
+    // Only a reaction follows the gap: messages in it may be missing.
+    summary.apply(&sync(true, &[reaction()]));
+    assert_eq!(newest(&summary), Some(1));
+    summary.apply(&sync(false, &[message("b", 2)]));
+    summary.apply(&sync(false, &[redaction("b")]));
+    assert_eq!(
+        summary.knowledge(),
+        ActivityKnowledge::Unresolved,
+        "the event before the gap is not the one before `b`"
+    );
+}
+
+#[test]
+fn batches_add_up_like_their_syncs() {
+    let syncs = [
+        sync(false, &[message("a", 1), message("b", 2)]),
+        sync(true, &[reaction()]),
+        sync(false, &[message("c", 3), message("d", 4)]),
+        sync(false, &[redaction("d"), message("a", 1)]),
+    ];
+    let mut one_by_one = known(&[message("z", 9)]);
+    let mut batch = RecentActivity::default();
+    for sync in &syncs {
+        one_by_one.apply(sync);
+        batch.append(sync);
+    }
+    let mut at_once = known(&[message("z", 9)]);
+    at_once.apply(&batch);
+    assert_eq!(newest(&one_by_one), Some(1));
+    assert_eq!(newest(&at_once), Some(1));
+    assert_eq!(one_by_one.knowledge(), at_once.knowledge());
+}
+
+#[test]
+fn more_redactions_than_kept_are_not_trusted() {
+    let mut summary = known(&[message("a", 1)]);
+    let redactions: Vec<_> = (0..=WITHDRAWN_LIMIT)
+        .map(|index| redaction(&format!("other{index}")))
+        .collect();
+    summary.apply(&sync(false, &redactions));
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Unresolved);
+
+    // One redaction per sync never adds up to that.
+    let mut summary = known(&[message("a", 1)]);
+    for redaction in &redactions {
+        summary.apply(&sync(false, std::slice::from_ref(redaction)));
+    }
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Known);
+}
+
+#[test]
+fn a_late_decryption_of_the_newest_events_asks_once() {
+    let mut summary = known(&[message("a", 1), undecrypted("b", 2)]);
+    assert_eq!(
+        summary.newest().unwrap().source,
+        MatrixConversationActivitySource::EncryptedMessage
+    );
+    summary.decrypted(&[id("a"), id("elsewhere")]);
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Known);
+    summary.decrypted(&[id("b")]);
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Unresolved);
+
+    // `b` was a reaction, so the history answers with `a`.
+    summary.resolve_with(ActivityFact::from_event(&message("a", 1)).unwrap());
+    assert_eq!(newest(&summary), Some(1));
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Known);
+}
+
+#[test]
+fn a_decryption_reported_before_its_sync_still_counts() {
+    let mut summary = known(&[message("a", 1)]);
+    summary.decrypted(&[id("b")]);
+    summary.apply(&sync(false, &[undecrypted("b", 2)]));
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Unresolved);
+}
+
+#[test]
+fn a_stored_answer_does_not_undo_a_later_sync() {
+    let mut summary = known(&[message("a", 1), message("b", 2)]);
+    summary.resolve_with(ActivityFact::from_event(&message("a", 1)).unwrap());
+    assert_eq!(newest(&summary), Some(2));
+
+    // After missed syncs only the stored answer counts.
+    summary.distrust();
+    assert_eq!(summary.knowledge(), ActivityKnowledge::Unresolved);
+    summary.resolve_with(ActivityFact::from_event(&message("a", 1)).unwrap());
+    assert_eq!(newest(&summary), Some(1));
+}
+
+#[test]
+fn debug_output_names_no_event() {
+    let shown = format!("{:?}", sync(false, &[message("secret", 1), redaction("x")]));
+    assert!(!shown.contains("example.invalid"), "{shown}");
+}

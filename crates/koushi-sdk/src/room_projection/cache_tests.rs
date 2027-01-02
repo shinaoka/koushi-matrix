@@ -339,8 +339,8 @@ async fn localized_room_change_projects_only_that_room_for_varying_counts() {
         assert_eq!(counters.membership_enumerations, 0, "count={count}");
         assert_eq!(counters.profile_lookups, 0, "count={count}");
         assert_eq!(
-            counters.receipt_reads, 2,
-            "count={count}: changed room only"
+            counters.receipt_reads, 0,
+            "count={count}: a rename does not touch the receipts"
         );
         assert_eq!(counters.invite_projections, 0, "count={count}");
     }
