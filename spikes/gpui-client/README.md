@@ -7,7 +7,7 @@ Cargo workspace.
 | Path | Role |
 |---|---|
 | `bridge` | Headless. Owns the async runtime and Core, submits typed commands, and coalesces snapshots. |
-| `timeline` | Pure. Turns timeline diffs into list operations; builds without Core, the Matrix SDK or GPUI. The bridge re-exports it. |
+| `timeline` | Pure. Turns timeline diffs into list operations, message bodies into safe HTML, and Matrix links into their targets; builds without Core, the Matrix SDK or GPUI. |
 | `app` | GPUI views. They render Core state and dispatch commands; no product state of their own. |
 | `scripts/sandbox.mjs` | Disposable local Tuwunel seeded with synthetic rooms. |
 | `scripts/drive.sh` | Operates and photographs the real window. |

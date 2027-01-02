@@ -92,6 +92,12 @@ function fixture() {
     "spikes/gpui-client/timeline/src/timeline.rs",
     "pub enum ListOp {}\npub struct TimelineModel;\n"
   );
+  write(root, "spikes/gpui-client/timeline/src/links.rs", "pub enum Link {}\n");
+  write(
+    root,
+    "spikes/gpui-client/timeline/src/body.rs",
+    "pub fn plain_html() {}\npub fn formatted_html() {}\npub fn link_formatted_html() {}\npub fn mark_unformatted_tex() {}\n"
+  );
   write(
     root,
     "spikes/gpui-client/bridge/src/lib.rs",
@@ -339,6 +345,23 @@ test("detects native timeline dependencies on its consumers and a model left in 
     assert(violations.includes(expected), expected);
   }
   assert(!violations.includes("koushi-gpui-timeline definition missing: pub enum ListOp"));
+});
+
+test("detects message formatting and link parsing left in the native app", () => {
+  const root = fixture();
+  fs.rmSync(path.join(root, "spikes/gpui-client/timeline/src/links.rs"));
+  write(root, "spikes/gpui-client/app/src/row/links.rs", "pub(crate) enum Link {}\n");
+  write(root, "spikes/gpui-client/app/src/row/body.rs", "pub fn plain_html() {}\n");
+
+  const violations = findLeafCrateBoundaryViolations(root);
+  for (const expected of [
+    "koushi-gpui-timeline definition missing: pub enum Link",
+    "enum Link is defined outside koushi-gpui-timeline: spikes/gpui-client/app/src/row/links.rs",
+    "fn plain_html is defined outside koushi-gpui-timeline: spikes/gpui-client/app/src/row/body.rs"
+  ]) {
+    assert(violations.includes(expected), expected);
+  }
+  assert(!violations.includes("koushi-gpui-timeline definition missing: pub fn plain_html"));
 });
 
 test("detects Core runtime reverse edges, concrete child construction, and misplaced owners", () => {

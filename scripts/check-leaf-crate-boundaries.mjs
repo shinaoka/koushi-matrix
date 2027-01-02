@@ -295,7 +295,15 @@ export function findLeafCrateBoundaryViolations(root) {
       }
     }
   }
-  for (const definition of ["struct TimelineModel", "enum ListOp"]) {
+  for (const definition of [
+    "struct TimelineModel",
+    "enum ListOp",
+    "enum Link",
+    "fn plain_html",
+    "fn formatted_html",
+    "fn link_formatted_html",
+    "fn mark_unformatted_tex"
+  ]) {
     if (!nativeTimelineSources.some(([, source]) => source.includes(`pub ${definition}`))) {
       violations.push(`koushi-gpui-timeline definition missing: pub ${definition}`);
     }
