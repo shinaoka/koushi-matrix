@@ -741,7 +741,8 @@ re-deriving the usage.
   `SearchIndexStoreKind::{UnencryptedDirectoryWithConfig,
   EncryptedDirectoryWithConfig, InMemoryWithConfig}`, `encrypted_directory_ngram`,
   the ngram tokenizer registration in `search_index`, and the CJK search
-  candidates API.
+  candidates API. (#2903 removed the unencrypted and in-memory `WithConfig`
+  kinds on 2027-01-02: nothing built them.)
   Call sites: `crates/koushi-sdk/src/search.rs` (builds the encrypted index store
   with `encrypted_directory_ngram`); SDK
   `crates/matrix-sdk/src/search_index/mod.rs` (store kinds, `room_message_body`)
@@ -1033,7 +1034,8 @@ remain.
 - `RoomListService::sliding_sync_for_testing()` stays as well: it is a test
   seam, not an unused API — the room-list integration tests need it to force a
   session expiry (`expire_session`), and this crate has no `testing` feature to
-  gate it behind.
+  gate it behind. (Removed by #2903 on 2027-01-02: the two tests became crate
+  tests.)
 
 ## 2026-09-13: Stage 3 — shared pending redactions (restores a Stage 1 parity loss)
 
@@ -2627,25 +2629,27 @@ the pin of #2894 above. The two change different files.
 Upstreaming intent: none for the counts. Resolving a gap in place could be
 proposed upstream once it has proved itself here. Nothing has been opened.
 
-## 2027-01-02 (#2903): fork delta inventory
+## 2027-01-02 (#2903): fork delta inventory and removals
 
 [evidence/2903-sdk-fork-delta.md](evidence/2903-sdk-fork-delta.md) has the
 revisions, the numbers, and the consumer, tests and retirement check of each
-group. `scripts/sdk-fork-delta.mjs` reproduces the numbers. No SDK code is
-removed and the pin does not move with this entry.
+group. `scripts/sdk-fork-delta.mjs` reproduces the numbers. The pin is the tip
+`318128ce5` of the fork branch `koushi/2903-remove-redundant`, nine commits on
+top of `cce4ab7fd`, with no upstream sync and no behaviour change.
 
 - **Measure against both merge bases.** The fork and upstream have two, and
-  `git merge-base` prints one. The fork changed 191 paths, not 278.
+  `git merge-base` prints one. The fork changes 189 paths, not 276.
 - **The #1395 audit still holds.** Each of its retained entries has the consumer
   it records (`scripts/check-retained-reachability.mjs`), and every other
   fork-only API was matched against `crates/`, `apps/` and the GPUI client.
-- **Some extensions are unused**, among them two search store kinds and
-  `sliding_sync_for_testing()`, which only needs its two callers to become crate
-  tests. Their removal is prepared on a fork branch and waits for #2898, #2904
-  and the owner.
+- **Removed, because nothing used them:** two search store kinds, the serde code
+  of the search configuration, `EncryptedMmapDirectory::{open,
+  change_passphrase}`, and `sliding_sync_for_testing()`, whose two callers
+  became crate tests. Items that only their crate or tests use are no longer
+  public.
 - **Missing from the pin:** upstream's remote-echo ordering fix
   (`7bc39924d..9d1a09c79`; the pin fails three of its four tests) and its
   Windows names for search directories (`a31fe0aea`, `e4e293f52`). Both come
   with the next sync (#1677).
-- **Two SDK tests fail on the pin** because they contradict the #1714 fix above.
-  The counts are right and the assertions are stale.
+- **Two SDK tests failed on the earlier pins** because they contradict the #1714
+  fix above. The counts are right; the stale expected values are corrected.

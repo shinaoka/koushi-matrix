@@ -1,32 +1,33 @@
-# SDK fork delta: inventory (#2903)
+# SDK fork delta: inventory and removals (#2903)
 
 Measured on 2027-01-02. Nothing here is posted upstream.
 
-**This is an inventory. No SDK code is removed and the pin does not move.** The
-removals below are prepared and tested on a fork branch, called the *candidate*
-here. They wait until #2898 and #2904 are merged and the owner agrees, and need
-a new check against the pin of that day.
+The removals below are in the pin since this change. They were prepared on
+`f34a33d29` (fork branch `sdk/2903-reduce-fork-delta`) and re-applied, without a
+conflict and with unchanged patches, to the pin that #2898 and #2904 left. No
+removal had to be dropped, and nothing those two added is touched.
 
 | Name | Revision |
 | --- | --- |
 | Upstream `main` | `760b18645c2f97d95d2c878ecf7e2cdea8ce04bc` |
-| Current pin | `f34a33d29ef7bfc734d1622bd5874335b5ad40a0` |
-| Candidate, not pinned | `31d8afe757618c9888579c8044419ce13fee643e` (fork branch `sdk/2903-reduce-fork-delta`) |
+| Old pin | `cce4ab7fd5cd089f4c08bca4a676f2aa53255866` |
+| New pin | `318128ce5b688fa1a1a6938485452b3f573c22d8` (fork branch `koushi/2903-remove-redundant`) |
 | Merge bases | `055c87000efdc164df188bed3395ac65df9819f9` (0.20.1) and `0063d318286423a61cad28ac7839bb617a0e8006` |
 
-Pin and candidate have the same merge bases: the candidate contains **no upstream
-sync**, so no difference below is due to one. The sync (181 upstream commits) is #1677.
+Both pins have the same merge bases: the new one contains **no upstream sync**,
+so no difference below is due to one. The sync (181 upstream commits) is #1677.
 
 ## Reproduce
 
 ```bash
 git -C vendor/matrix-rust-sdk fetch https://github.com/matrix-org/matrix-rust-sdk.git main
-git -C vendor/matrix-rust-sdk fetch origin sdk/2903-reduce-fork-delta
-node scripts/sdk-fork-delta.mjs --pin f34a33d29 --candidate 31d8afe75 \
+git -C vendor/matrix-rust-sdk fetch origin koushi/2903-remove-redundant
+node scripts/sdk-fork-delta.mjs --pin cce4ab7fd --candidate 318128ce5 \
   --upstream 760b18645 --paths --public-api /tmp/sdk-public-api
 ```
 
-The counts take seconds.
+The script calls the old pin "current pin" and the new one "candidate". The
+counts take seconds.
 `--public-api` needs `cargo public-api` and a nightly toolchain, and documents
 seven crates at four revisions.
 
@@ -43,22 +44,26 @@ changed since their common ancestor `bc1c5da3f`.
 
 | Base | Pin | Paths | Lines | Same as upstream | Fork only | Changed by both |
 | --- | --- | --- | --- | --- | --- | --- |
-| Single | current | 278 | +43,235 −2,837 | 47 | 147 | 84 |
-| Single | candidate | 272 | +43,034 −2,827 | 47 | 140 | 85 |
-| Recursive | current | 191 | +40,313 −2,159 | 0 | 136 | 55 |
-| Recursive | candidate | 185 | +40,112 −2,149 | 0 | 129 | 56 |
+| Single | old | 282 | +45,177 −2,880 | 47 | 151 | 84 |
+| Single | new | 276 | +44,982 −2,870 | 47 | 144 | 85 |
+| Recursive | old | 195 | +42,255 −2,202 | 0 | 140 | 55 |
+| Recursive | new | 189 | +42,060 −2,192 | 0 | 133 | 56 |
 
-87 of the 278 paths are unmodified upstream content. That includes all 47 paths
+87 of the 282 paths are unmodified upstream content. That includes all 47 paths
 that are byte-identical at both tips. A `git merge` resolves them without help:
 exclude them from any manual port. Use the recursive rows from here on.
 
-| Recursive base | Current pin | Candidate |
+| Recursive base | Old pin | New pin |
 | --- | --- | --- |
-| Shipped code | +19,740 −1,963 | +19,585 −1,942 |
-| Inline tests | +8,807 −82 | +8,760 −82 |
-| Test files | +11,677 −96 | +11,713 −107 |
+| Shipped code | +20,824 −2,006 | +20,669 −1,985 |
+| Inline tests | +8,866 −82 | +8,825 −82 |
+| Test files | +12,476 −96 | +12,512 −107 |
 | CI, lock file, changelog, examples | +95 −24 | +60 −24 |
-| Public API items upstream does not have | 783 | 763 |
+| Public API items upstream does not have | 847 | 827 |
+
+Between the first inventory (`f34a33d29`: 191 paths, +19,740 −1,963 shipped, 783
+API items) and the old pin, #2898 and #2904 added 4 paths and 1,084 shipped
+lines. That growth is not part of the before/after comparison.
 
 API items are `cargo public-api` lines. The script takes the features of each
 SDK crate from `cargo tree` on this workspace, so they are the ones a normal
@@ -75,24 +80,25 @@ Koushi build enables:
 `cargo public-api` does not list `#[doc(hidden)]` items, so `sliding_sync_for_testing` is not
 in the count.
 
-## Removal candidates
+## Removed or narrowed
 
-Done on the candidate branch only. The current pin still has all of them.
+No item has a production caller in Koushi, in the GPUI client or in the SDK
+outside its crate. This was searched again after #2898 and #2904.
 
 | What | Evidence | Shipped code? |
 | --- | --- | --- |
 | 8 changelog fragments | Upstream release commit `bc1c5da3f` folded them into the changelogs and deleted them. Fork merge `daeb92176` kept copies that differ in whitespace only. | no |
 | `RoomListService::sliding_sync_for_testing` | Its only callers were two session-expiry integration tests. They are now crate tests in `room_list_service/session_expiry_tests.rs`, with the same assertions and the existing `#[cfg(test)]` accessor. The other room-list integration tests stay. | yes |
-| `SearchIndexStoreKind::{UnencryptedDirectoryWithConfig, InMemoryWithConfig}` | No caller but one test, which now uses `encrypted_directory_ngram`, the kind Koushi uses. | yes |
+| `SearchIndexStoreKind::{UnencryptedDirectoryWithConfig, InMemoryWithConfig}` | No caller but one test. It now takes the configuration from `encrypted_directory_ngram`, the constructor Koushi uses, and builds the index in memory with `RoomIndexBuilder`, because the on-disk directory name is not valid on Windows. | yes |
 | Serde code of `SearchIndexConfig`; public `SearchTokenizer` and `NgramConfig` | The configuration is never serialized, and is only built with `SearchIndexConfig::ngram`. `serde` is no longer a dependency of `matrix-sdk-search`. | yes |
 | `EncryptedMmapDirectory::{open, change_passphrase}` | No caller. The reopen and wrong-passphrase tests now use `open_or_create`, the production path. The on-disk format did not change. | yes |
 | `reset_incoming_verification_request_protection_counters` | No caller. | no (test support) |
 | `SearchIndexingPolicy::{is_block_all, mark_blocked_work, record_skipped_live_batch}` | Only called inside the crate: now `pub(crate)`. | visibility |
-| `EventCache::unload_unretained_room_histories` | Only called by tests: now behind the `testing` feature. | visibility |
+| `EventCache::unload_unretained_room_histories` | Only called by tests, here and in `koushi-core` (`search_crawler/tests/history_batching.rs`): now behind the `testing` feature, which those tests enable. | visibility |
 | Comment wrapping and equivalent rewrites | Restored to upstream's text, which removes merge conflicts. | no change |
 
-No candidate has upstream code as its replacement: each is unused, or used by
-tests only.
+No removal has upstream code as its replacement: each item was unused, or used
+by tests only.
 
 ## Compared with upstream, nothing to remove
 
@@ -107,9 +113,9 @@ Upstream's four tests, replayed with only their helper names adapted:
 | `test_gappy_sync_ignores_unsynced_sent_events_before_the_gap` | ok | fails: `$b` is before `$v` |
 | `test_reload_forgets_unsynced_sent_events` | ok | ok |
 
-These were run on the current pin; the candidate does not change this code. The
-sync (#1677) must bring these commits with their tests. The fork's changes in
-`caches/room/state.rs` will conflict.
+These were run on `f34a33d29` and not repeated; the removals do not change this
+code. The sync (#1677) must bring these commits with their tests. The fork's
+changes in `caches/room/state.rs` will conflict.
 
 **Search directory names** (`a31fe0aea`, `e4e293f52`). Not a replacement for
 fork code: the pin names an index directory after the raw room ID, which is not
@@ -138,78 +144,84 @@ the GPUI client. Apart from return types of used functions, one item has no user
 outside its crate: `RoomEventCache::find_event_local_window`. The event-focused
 cache uses it internally, and four integration tests call it directly.
 
-Line counts are shipped / tests of the candidate; the script prints both. A file is counted in one
-group, so files such as `event_cache/caches/room/state.rs` hold code of several.
+Line counts are shipped / tests of the new pin; the script prints both. A file is counted in one
+group, so files such as `event_cache/caches/room/state.rs` hold code of several,
+and `stored_gap.rs` (275 / 524) counts as event cache although it is gap repair.
 
 | Group | Lines added | Why it is needed, and its consumer | Guarding tests | Retire when |
 | --- | --- | --- | --- | --- |
-| Event cache | 5,908 / 5,747 | Bounded memory for long rooms, stored redactions for thread copies, focused windows. `timeline/history_cap.rs`, `timeline/room_history_budget.rs`, `search_crawler.rs` in `koushi-core`; `retention.rs` in `koushi-sdk`. | `history_trim_tests`, `history_residency_tests`, `event_cache::event_focused` | Upstream unloads history of a subscribed room, and replays redactions into thread caches. |
-| Gap inspection and repair | 1,010 / 107 | Finds and fills a persisted gap next to visible messages. `koushi-sdk/src/timeline.rs`, `koushi-core/src/timeline/gap_repair.rs`. | gap tests in `event_cache/mod.rs`, `targeted_gap_repair_projection_survives_the_ui_timeline_item` | Upstream exposes stored gaps and can paginate from a chosen one. |
+| Event cache | 6,881 / 6,580 | Bounded memory for long rooms, stored redactions for thread copies, focused windows. `timeline/history_cap.rs`, `timeline/room_history_budget.rs`, `search_crawler.rs` in `koushi-core`; `retention.rs` in `koushi-sdk`. | `history_trim_tests`, `history_residency_tests`, `event_cache::event_focused` | Upstream unloads history of a subscribed room, and replays redactions into thread caches. |
+| Gap inspection and repair | 1,069 / 107 | Finds and fills a persisted gap next to visible messages, and resolves a stored gap in place for the search catch-up (#2724). `koushi-sdk/src/timeline.rs`, `koushi-core/src/timeline/gap_repair.rs`, `koushi-sdk/src/search.rs`, `koushi-core/src/search/gap_catch_up.rs`. | gap tests in `event_cache/mod.rs`, `stored_gap_tests`, `targeted_gap_repair_projection_survives_the_ui_timeline_item` | Upstream exposes stored gaps and can paginate from a chosen one. |
 | Live tail | 336 / 50 | Refreshes the newest messages of a room without waiting for sync. `koushi-sdk/src/timeline.rs`. | `event_cache` live-tail integration tests | Upstream offers an authoritative refresh of a room's newest events. |
 | Unread counts and receipts | 1,453 / 1,786 | Correct counts across unloaded history, threads and unthreaded receipts (#1696, #1714, #2724, #2901). `timeline/receipt_index.rs`, `timeline/receipt_endpoints.rs`. | `unread_index_tests`, `threads::unthreaded_receipts`, `event_cache::read_receipts` | Those tests pass on upstream without the fork code. |
-| Room-list subscriptions and sync readiness | 1,248 / 2,216 | Tells which subscriptions a response has applied, and when the list is complete. `koushi-core/src/sync.rs`, `room/list_observer.rs`, `timeline/residency.rs`. | `room_list_service` integration and `session_expiry_tests`, `required_state_repair` | Upstream reports per-response subscription state and range completeness. |
-| Search configuration and index | 2,208 / 1,812 | CJK substring search, resumable literal search, merges, deferred batches. `koushi-sdk/src/search.rs`, `koushi-sdk/src/search/index_write.rs`. | `test_ngram_search_matches_japanese_substring`, `root_refresh_tests`, `range_tests` | Upstream accepts a tokenizer configuration and a paged literal query. The key format is a separate decision, see above. |
-| Diagnostics | 311 / 149 | Content-free reasons for member reloads and key rotation. `koushi-sdk/src/e2ee.rs`, `timeline/item_projection.rs`. | `member_reload_diagnostic_tests`, `initial_share_diagnostics`, `room_key_receive_diagnostics` | Koushi's diagnostic report stops using the field. Remove field by field. |
+| Room-list subscriptions and sync readiness | 1,300 / 2,241 | Tells which subscriptions a response has applied, when the list is complete, and whether the sync position moves (`position_advances`, #2894). `koushi-core/src/sync.rs`, `room/list_observer.rs`, `timeline/residency.rs`. | `room_list_service` integration and `session_expiry_tests`, `required_state_repair` | Upstream reports per-response subscription state and range completeness. |
+| Search configuration and index | 2,208 / 1,818 | CJK substring search, resumable literal search, merges, deferred batches. `koushi-sdk/src/search.rs`, `koushi-sdk/src/search/index_write.rs`. | `test_ngram_search_matches_japanese_substring`, `root_refresh_tests`, `range_tests` | Upstream accepts a tokenizer configuration and a paged literal query. The key format is a separate decision, see above. |
+| Diagnostics | 311 / 149 | Content-free reasons for member reloads and key rotation; `EventCache::history_activity` counts (#2900, 423 lines counted as event cache). `koushi-sdk/src/e2ee.rs`, `koushi-sdk/src/retention.rs`, `timeline/item_projection.rs`. | `member_reload_diagnostic_tests`, `receipt_activity_tests`, `initial_share_diagnostics`, `room_key_receive_diagnostics` | Koushi's diagnostic report stops using the field. Remove field by field. |
 | Crypto | 6,251 / 7,359 | Verification delivery, key requests and their diagnostics, history key bundles, backup admission. `koushi-sdk/src/e2ee.rs`, `koushi-core/src/room/history_keys.rs`, `koushi-core/src/account/`. | `interactive_verification`, `in_room_verification*`, `history_recovery_tests`, `pending_work_index_tests` | Each fix on its own, when upstream passes its test. |
 | Timeline and threads | 454 / 1,135 | Thread relation aggregates, aggregation fixes. `threads_list.rs`, `timeline/thread_projection.rs`. | `thread_list_service` tests | Upstream's thread list resolves edits and redactions of the latest reply. |
 | Client, room and send queue | 397 / 74 | Sends that require a backed-up session; search policy on the client. `timeline/direct_message.rs`, `client_session.rs`. | send queue and backup integration tests | Upstream can hold a send until its session is backed up. |
 | Call sites and fork CI | 9 / 38 | Follow from the changes above. | compile | With the API they call. |
 
-The crypto group was only inventoried. The candidate changes nothing there but
-the unused counter reset, and keeps all its tests. Existing-data diagnostics stay in
+The crypto group was only inventoried. The removals change nothing there but the
+unused counter reset, and keep all its tests. Existing-data diagnostics stay in
 #2900. The index of the fork's SDK bug fixes is #2853.
 
 ## Two stale unread assertions
 
 Fork commit `88d53d8a0` (#1714) keeps unread events in the counts when a limited
 sync unloads them. Two tests still expect the old behaviour and fail on the
-current pin `f34a33d29`. The candidate corrects them. Both pass on the pin with their old values if that commit's line is
-removed, which shows the cause.
+old pin. The new pin corrects them. Both pass on `f34a33d29` with their old
+values if that commit's line is removed, which shows the cause.
 
 - `test_gappy_sync_keeps_then_next_sync_resets_unread_count`: expected 1,
   observed 3. Three messages are unread and none was read, so 3 is right;
-  upstream's own comment calls the 1 "incorrect". The candidate's test expects 3
+  upstream's own comment calls the 1 "incorrect". The test now expects 3
   and is called `test_gappy_sync_then_next_sync_keep_unread_count`.
 - `test_a_target_enters_and_leaves_memory` (not in the issue): it takes the
   carried-over message for a new one when its chunk is loaded again. The
-  candidate states the expected counts.
+  test now states the expected counts.
 
 ## Checks
 
-Debug builds on Linux, same feature set for the three revisions. Passed / failed:
+Debug builds on Linux, same feature set for the two pins. Upstream is the same
+revision as in the first inventory and its column is from there. Passed / failed:
 
-| Suite | Upstream | Current pin | Candidate |
+| Suite | Upstream | Old pin | New pin |
 | --- | --- | --- | --- |
-| `matrix-sdk` lib | 775 / 0 | 875 / 1 | 876 / 0 |
+| `matrix-sdk` lib | 775 / 0 | 890 / 1 | 891 / 0 |
 | `matrix-sdk` integration | 477 / 0 | 525 / 1 | 526 / 0 |
 | `matrix-sdk-ui` lib | 367 / 0 | 404 / 0 | 406 / 0 |
-| `matrix-sdk-ui` integration | 234 / 0 | 243 / 0 | 241 / 0 |
+| `matrix-sdk-ui` integration | 234 / 0 | 242 / 1 | 241 / 0 |
 | `matrix-sdk-crypto` lib | 487 / 0 | 591 / 0 | 591 / 0 |
 | `matrix-sdk-sqlite` lib | 319 / 0 | 329 / 0 | 329 / 0 |
 | `matrix-sdk-base` lib | 313 / 0 | 319 / 0 | 319 / 0 |
-| `matrix-sdk-common` lib and integration | 162 / 0 | 170 / 0 | 170 / 0 |
+| `matrix-sdk-common` lib and integration | 162 / 0 | 171 / 0 | 171 / 0 |
 | `matrix-sdk-search` lib | 27 / 0 | 63 / 0 | 59 / 0 |
 
-- The candidate has four search tests fewer: three serde tests and one passphrase-change test
-  of removed code. Two UI tests moved from integration to lib.
-- In one of the two candidate runs `sync_service::test_sync_service_state`
-  failed. It compares request counts of two loops under load. It then passed
-  50 of 50 runs on each revision.
-- The 31 thread integration tests pass on both, including
-  `test_receipt_only_updates_preserve_thread_gaps` (#2901).
-- `cargo clippy --all-targets` on these crates, candidate: no warning.
-- `koushi-sdk`, `koushi-core` and `koushi-core-testkit` built against the
-  candidate: 3,899 passed, none failed. Product CI was not evaluated with it.
+- Two of the three failures of the old pin are the stale assertions above.
+- The new pin has four search tests fewer: three serde tests and one
+  passphrase-change test of removed code. Two UI tests moved from integration
+  to lib.
+- The receipt checks of #1696 and #2901 pass on both pins: the five
+  `threads::unthreaded_receipts` tests, among them
+  `test_receipt_only_updates_preserve_thread_gaps`. So do the tests that #2898
+  and #2904 added (`stored_gap_tests`, `receipt_activity_tests`,
+  `position_advances`).
+- `sync_service::test_sync_service_state` is unreliable on a busy machine, on
+  both pins: it compares request counts of two loops. It is the third failure
+  of the old pin. Repeated under load it passed 52 of 60 runs on the old pin
+  and 52 of 60 on the new one.
+- `cargo clippy --all-targets -- -D warnings` on these crates, new pin: clean.
+- `koushi-sdk`, `koushi-core`, `koushi-core-testkit` and `koushi-state` built
+  against the new pin, lib and integration tests: 5,412 passed, none failed.
 - Not run: Windows, and the WebAssembly/IndexedDB and FFI builds of the SDK.
 
 ## Next
 
-1. The removals above, after #2898 and #2904 and with the owner's agreement.
-2. The upstream sync, with the remote-echo and directory-name commits (#1677).
-3. The encrypted index key format, which needs a re-indexing decision.
-4. `find_event_local_window` could become private if its four integration tests
+1. The upstream sync, with the remote-echo and directory-name commits (#1677).
+2. The encrypted index key format, which needs a re-indexing decision.
+3. `find_event_local_window` could become private if its four integration tests
    move into the crate.
-5. Fork `main` (`dbbbdf722`) does not contain the pinned commits. The pin is
-   reachable only through fork branches (`codex/receipt-only-gap`, and the
-   candidate built on it), so those must not be deleted. Whether to merge them
-   into `main` is the owner's decision.
+4. Fork `main` contains the old pin. The new pin is reachable through
+   `koushi/2903-remove-redundant` until the owner merges it into `main`, so that
+   branch must not be deleted.
