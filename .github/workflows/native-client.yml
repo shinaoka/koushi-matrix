@@ -397,7 +397,7 @@ jobs:
           $utf8 = [System.Text.UTF8Encoding]::new($false)
           try {
             $oldManifest = [regex]::Replace($manifestText, '(?m)^(version = ")[^"]+(")', ('${1}' + $oldVersion + '${2}'))
-            $oldLock = $lockText -replace '(name = "koushi-gpui-(?:client|bridge)"\r?\nversion = ")[^"]+(")', ('${1}' + $oldVersion + '${2}')
+            $oldLock = $lockText -replace '(name = "koushi-gpui-(?:client|bridge|timeline)"\r?\nversion = ")[^"]+(")', ('${1}' + $oldVersion + '${2}')
             [System.IO.File]::WriteAllText($manifestPath, $oldManifest, $utf8)
             [System.IO.File]::WriteAllText($lockPath, $oldLock, $utf8)
             Push-Location 'spikes/gpui-client'
