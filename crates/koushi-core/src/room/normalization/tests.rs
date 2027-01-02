@@ -1,6 +1,6 @@
 use super::{
-    normalize_invites, normalize_rooms, normalize_rooms_with_previous, normalize_spaces,
-    normalize_user_profiles,
+    MAX_LATEST_EVENT_TEXT_CHARS, normalize_invites, normalize_rooms, normalize_rooms_with_previous,
+    normalize_spaces, normalize_user_profiles, present_latest_event_text,
 };
 
 use koushi_sdk::{
@@ -75,8 +75,7 @@ fn normalize_rooms_preserves_latest_redaction_fact() {
                 sender_id: None,
                 sender_label: None,
                 sender_avatar_mxc_uri: None,
-                formatted_body: None,
-                formatted_mentions: None,
+                preview_formulas: Vec::new(),
                 preview: Some("deleted".to_owned()),
                 message_text: None,
                 timestamp_ms: 42,
@@ -798,87 +797,109 @@ fn normalize_rooms_carries_the_sdk_empty_room_placeholder() {
     );
 }
 
+fn presented(text: &str, html: Option<&str>) -> koushi_sdk::MatrixLatestEventText {
+    present_latest_event_text(koushi_sdk::MatrixLatestEventSource {
+        preview: Some(text),
+        message_text: Some(text),
+        formatted_body: html,
+        formatted_mentions: None,
+    })
+}
+
 /// #2515: the room's latest-event preview feeds the room list and the
-/// Activity fallback row; a spoiler span stays hidden there too.
+/// Activity fallback row, and its message text the OS notification banner and
+/// the delivery digest; a spoiler span stays hidden in all of them.
 #[test]
-fn normalize_rooms_hides_spoiler_in_latest_event_preview() {
-    let mut snapshot = MatrixRoomListSnapshot {
-        rooms: vec![MatrixRoomListRoom {
-            display_name_placeholder: None,
-            room_id: "!room:example.test".to_owned(),
-            display_name: "Room".to_owned(),
-            avatar_mxc_uri: None,
-            is_dm: false,
-            dm_user_ids: Vec::new(),
-            tags: MatrixRoomTags::default(),
-            unread_count: 0,
-            notification_count: 0,
-            highlight_count: 0,
-            marked_unread: false,
-            recency_stamp: None,
-            conversation_activity: None,
-            latest_event: Some(MatrixRoomLatestEventSummary {
-                event_id: "$winner:example.test".to_owned(),
-                sender_id: None,
-                sender_label: None,
-                sender_avatar_mxc_uri: None,
-                formatted_mentions: None,
-                preview: Some("🦀 Winner: Team Blue.".to_owned()),
-                formatted_body: Some(
-                    "🦀 Winner: <span data-mx-spoiler>Team Blue</span>.".to_owned(),
-                ),
-                message_text: Some("🦀 Winner: Team Blue.".to_owned()),
-                timestamp_ms: 42,
-                event_type: Some("m.room.message".to_owned()),
-                relation_type: None,
-                relation_event_id: None,
-                thread_root_event_id: None,
-                content_converted: true,
-                is_threaded: false,
-                is_reply: false,
-                has_thread_summary: false,
-                has_reactions: false,
-                is_redacted: false,
-            }),
-            parent_space_ids: Vec::new(),
-            is_encrypted: false,
-            joined_members: 1,
-        }],
-        ..MatrixRoomListSnapshot::default()
+fn latest_event_text_hides_spoilers() {
+    for (text, html, shown) in [
+        (
+            "🦀 Winner: Team Blue.",
+            Some("🦀 Winner: <span data-mx-spoiler>Team Blue</span>."),
+            "🦀 Winner: █████.",
+        ),
+        (
+            "🦀 Winner: Team Blue.",
+            Some("<b>Winner</b>: Team Blue."),
+            "🦀 Winner: Team Blue.",
+        ),
+        ("Winner: ||Team Blue||.", None, "Winner: █████."),
+    ] {
+        let kept = presented(text, html);
+        assert_eq!(kept.preview.as_deref(), Some(shown));
+        assert_eq!(kept.message_text.as_deref(), Some(shown));
+    }
+}
+
+/// #2918: a cut before the mask would leave `||secret` without its end, which
+/// is no spoiler any more.
+#[test]
+fn latest_event_text_hides_spoilers_before_it_is_cut() {
+    let secret = "secret ".repeat(MAX_LATEST_EVENT_TEXT_CHARS);
+    // Everywhere around the cut: the marks, the text and the mask.
+    for lead in MAX_LATEST_EVENT_TEXT_CHARS - 12..=MAX_LATEST_EVENT_TEXT_CHARS + 2 {
+        let lead = "é".repeat(lead);
+        let html = format!("{lead}<span data-mx-spoiler>{secret}</span> end");
+        for kept in [
+            presented(&format!("{lead}||{secret}|| end"), None),
+            presented(&format!("{lead}{secret} end"), Some(&html)),
+        ] {
+            for text in [kept.preview.unwrap(), kept.message_text.unwrap()] {
+                assert!(!text.contains('s'), "a hidden text shows");
+                assert!(text.chars().count() <= MAX_LATEST_EVENT_TEXT_CHARS);
+            }
+        }
+    }
+}
+
+/// #2918: the cut is past everything that a notification shows, so banners and
+/// digests are the same as from the whole message.
+#[test]
+fn notifications_do_not_notice_that_latest_event_text_is_cut() {
+    use koushi_state::{
+        MAX_NOTIFICATION_DELIVERY_MESSAGE_SOURCE_CHARS as DIGEST_CHARS,
+        bounded_notification_delivery_message_source as digest_source,
     };
+    for length in [
+        1,
+        DIGEST_CHARS - 1,
+        DIGEST_CHARS,
+        DIGEST_CHARS + 1,
+        MAX_LATEST_EVENT_TEXT_CHARS,
+        MAX_LATEST_EVENT_TEXT_CHARS + 1,
+        20_000,
+    ] {
+        // One character, two that combine, and seven that join.
+        for grapheme in ["日", "e\u{301}", "👩\u{200d}👩\u{200d}👧\u{200d}👦"] {
+            let whole: String = grapheme.chars().cycle().take(length).collect();
+            let kept = presented(&whole, None).message_text.unwrap();
+            assert!(whole.starts_with(&kept));
+            assert!(kept.chars().count() <= MAX_LATEST_EVENT_TEXT_CHARS);
+            assert!(
+                digest_source(&kept) == digest_source(&whole),
+                "{length} characters"
+            );
+        }
+    }
+}
 
-    let latest_event =
-        |snapshot: &MatrixRoomListSnapshot| normalize_rooms(snapshot)[0].latest_event.clone();
-    let preview =
-        |snapshot: &MatrixRoomListSnapshot| latest_event(snapshot).and_then(|event| event.preview);
-    assert_eq!(preview(&snapshot).as_deref(), Some("🦀 Winner: █████."));
-    assert_eq!(
-        latest_event(&snapshot)
-            .and_then(|event| event.message_text)
-            .as_deref(),
-        Some("🦀 Winner: █████."),
-        "the OS notification banner and delivery digest use message_text"
+#[test]
+fn latest_event_text_keeps_the_formulas_it_shows() {
+    let formula = r#"<span data-mx-maths="A">A</span>"#;
+    let kept = presented("see $A$", Some(&format!("see {formula}")));
+    assert_eq!(kept.preview_formulas.len(), 1);
+
+    let lead = "b".repeat(MAX_LATEST_EVENT_TEXT_CHARS);
+    let kept = presented(
+        &format!("$A$ {lead} $A$"),
+        Some(&format!("{formula} {lead} {formula}")),
     );
+    assert_eq!(kept.preview_formulas.len(), 1, "one formula is cut off");
 
-    let latest = snapshot.rooms[0]
-        .latest_event
-        .as_mut()
-        .expect("latest event");
-    latest.formatted_body = Some("<b>Winner</b>: Team Blue.".to_owned());
-    assert_eq!(preview(&snapshot).as_deref(), Some("🦀 Winner: Team Blue."));
-
-    let latest = snapshot.rooms[0]
-        .latest_event
-        .as_mut()
-        .expect("latest event");
-    latest.preview = Some("Winner: ||Team Blue||.".to_owned());
-    latest.message_text = Some("Winner: ||Team Blue||.".to_owned());
-    latest.formatted_body = None;
-    assert_eq!(preview(&snapshot).as_deref(), Some("Winner: █████."));
-    assert_eq!(
-        latest_event(&snapshot)
-            .and_then(|event| event.message_text)
-            .as_deref(),
-        Some("Winner: █████.")
+    let long = "x".repeat(MAX_LATEST_EVENT_TEXT_CHARS + 1);
+    let kept = presented(
+        "see $A$",
+        Some(&format!(r#"see <span data-mx-maths="{long}">A</span>"#)),
     );
+    assert!(kept.preview_formulas.is_empty());
+    assert_eq!(kept.preview.as_deref(), Some("see $A$"));
 }

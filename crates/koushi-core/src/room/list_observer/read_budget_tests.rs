@@ -4,7 +4,9 @@
 //! updates over a real SQLite event store, and count the store's operations by
 //! origin. An empty lookup is an operation too.
 
-use super::{PendingRoomUpdates, drain_pending_room_updates, observe_all_entries};
+use super::{
+    PendingRoomUpdates, drain_pending_room_updates, observe_all_entries, present_latest_event_text,
+};
 use koushi_sdk::{
     MatrixClientSession, MatrixDirectTargetsByRoom, MatrixRoomListSnapshot,
     RoomListProjectionInvalidation, RoomListProjectionState, SdkUnreadTraceLedger,
@@ -214,7 +216,7 @@ impl Fixture {
             server,
             client,
             session,
-            state: RoomListProjectionState::new(),
+            state: RoomListProjectionState::new(present_latest_event_text),
             ledger: SdkUnreadTraceLedger::default(),
             direct: MatrixDirectTargetsByRoom::new(),
             _stores: stores,
@@ -343,7 +345,7 @@ impl Fixture {
         let incremental = self
             .project(&RoomListProjectionInvalidation::default())
             .await;
-        let reference = RoomListProjectionState::new()
+        let reference = RoomListProjectionState::new(present_latest_event_text)
             .project(
                 self.rooms(),
                 Vec::new(),
@@ -449,7 +451,10 @@ fn warm_summaries_of_evicted_rooms_need_no_history_for_ordinary_changes() {
         // restart would load them. Only an encrypted room, which may hold a
         // newer message than those, needs its history.
         let before = fixture.projection_reads();
-        let warm = std::mem::take(&mut fixture.state);
+        let warm = std::mem::replace(
+            &mut fixture.state,
+            RoomListProjectionState::new(present_latest_event_text),
+        );
         fixture
             .project(&RoomListProjectionInvalidation::full_rebuild())
             .await;

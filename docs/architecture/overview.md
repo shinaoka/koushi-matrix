@@ -2990,11 +2990,18 @@ The room list does not need the history of a room to follow it. Owner:
 session, held by the room-list observation task and dropped with it.
 
 - **Summary.** One `CachedRoom` per joined room: the values the list shows, the
-  latest-event preview, the IDs and times of at most four recent conversation
+  text of the latest event as it is presented, the IDs and times of at most four recent conversation
   events, and at most sixteen recently redacted event IDs. It holds no timeline
   handle, subscription, media or event, so the history budget above can unload
   the room, and a summary does not grow with its room's history. Nothing of it
   is stored on disk. Rooms leave with the joined set.
+- **Presented text.** Core's `present_latest_event_text` reads a message once,
+  when its summary is made. It hides the spoilers of the whole message, then
+  cuts the text to 4,097 characters; the other order would show a spoiler that
+  lost its end. The summary keeps that text for the list (`preview`) and for
+  notifications (`message_text`), and neither the HTML nor the hidden text. The
+  bound is one past the 4,096 characters that MCP returns; a digest takes 4,000.
+  Both still see that there was more.
 - **Patches.** An invalidation names facts, and a room is patched for each fact
   on its own: receipts and counts; name, avatar, topic and tags; members;
   parent Spaces; latest event. `RoomSignature::adopt` takes over only the fields

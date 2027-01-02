@@ -7,7 +7,8 @@
 
 use super::{
     MatrixConversationActivity, MatrixDirectTargetsByRoom, MatrixRoomAccessFacts,
-    MatrixRoomListRoom, MatrixRoomTags, MatrixUserProfile, SdkUnreadTrace, SdkUnreadTraceLedger,
+    MatrixRoomListRoom, MatrixRoomTags, MatrixUserProfile, PresentLatestEventText, SdkUnreadTrace,
+    SdkUnreadTraceLedger,
     activity::{
         ActivityFact, ActivityKnowledge, ActivitySummary, LatestRemoteEvent, RecentActivity,
     },
@@ -70,6 +71,7 @@ enum LatestEventState {
 
 /// What one wake says about one room.
 pub(super) struct RoomPatch<'a> {
+    pub(super) present: PresentLatestEventText,
     pub(super) facts: &'a BTreeSet<RoomListFact>,
     pub(super) activity: Option<&'a RecentActivity>,
     pub(super) activity_lost: bool,
@@ -159,7 +161,8 @@ impl CachedRoom {
         let patch_latest_event = facts.contains(&RoomListFact::LatestEvents)
             || (!facts.is_empty() && self.latest_original_missing());
         if patch_latest_event {
-            self.patch_latest_event(room, current, counters).await;
+            self.patch_latest_event(room, current, patch.present, counters)
+                .await;
         }
         if facts.contains(&RoomListFact::Profiles) {
             self.patch_profile(room, counters).await;
@@ -215,6 +218,7 @@ impl CachedRoom {
         &mut self,
         room: &matrix_sdk::Room,
         current: Option<&RoomSignature>,
+        present: PresentLatestEventText,
         counters: &mut RoomListProjectionCounters,
     ) {
         self.room.recency_stamp = room.recency_stamp().map(Into::into);
@@ -240,6 +244,7 @@ impl CachedRoom {
             room,
             value,
             previous.as_ref(),
+            present,
             &mut counters.profile_lookups,
         )
         .await;
@@ -390,8 +395,8 @@ impl CachedRoom {
         );
     }
 
-    /// Bytes this summary retains. The preview text is the part that depends
-    /// on what people wrote.
+    /// Bytes this summary retains. The presented text is the part that depends
+    /// on what people wrote, and its length is bounded.
     pub(super) fn retained_bytes(&self) -> usize {
         fn text(value: &Option<String>) -> usize {
             value.as_ref().map_or(0, String::capacity)
@@ -404,7 +409,6 @@ impl CachedRoom {
                     &latest.sender_label,
                     &latest.sender_avatar_mxc_uri,
                     &latest.preview,
-                    &latest.formatted_body,
                     &latest.message_text,
                     &latest.event_type,
                     &latest.relation_type,
@@ -414,14 +418,11 @@ impl CachedRoom {
                 .into_iter()
                 .map(text)
                 .sum::<usize>()
-                + latest.formatted_mentions.as_ref().map_or(0, |mentions| {
-                    mentions.html.capacity()
-                        + mentions
-                            .user_ids
-                            .iter()
-                            .map(|user_id| size_of::<String>() + user_id.capacity())
-                            .sum::<usize>()
-                })
+                + latest
+                    .preview_formulas
+                    .iter()
+                    .map(|formula| size_of_val(formula) + formula.tex.capacity())
+                    .sum::<usize>()
         });
         size_of::<Self>()
             + room.room_id.capacity()

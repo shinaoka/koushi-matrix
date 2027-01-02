@@ -216,7 +216,7 @@ fn a_stale_latest_event_at_startup_is_replaced() {
             fixture.withdraw_newest_seeded(index).await;
         }
         // The stored room infos still have the withdrawn messages.
-        fixture.state = RoomListProjectionState::new();
+        fixture.state = RoomListProjectionState::new(present_latest_event_text);
         fixture.project_everything().await;
         let before = fixture.projection_reads();
         for index in 0..2 {
@@ -595,7 +595,7 @@ fn a_gap_is_met_once_and_keeps_what_was_known() {
         assert_eq!(fixture.projection_reads(), before, "syncs told of the gap");
 
         // A new session meets the gap in the store, once.
-        fixture.state = RoomListProjectionState::new();
+        fixture.state = RoomListProjectionState::new(present_latest_event_text);
         fixture.project_everything().await;
         let reads = fixture.projection_reads() - before;
         assert!((1..=WALK).contains(&reads), "{reads} reads");
@@ -665,7 +665,7 @@ fn a_store_error_is_no_answer_and_is_asked_again() {
             }],
         )
         .await;
-        fixture.state = RoomListProjectionState::new();
+        fixture.state = RoomListProjectionState::new(present_latest_event_text);
         fixture.project_everything().await;
         let memory = fixture.state.memory();
         assert_eq!(memory.activity_unknown, 1, "{memory:?}");
@@ -989,7 +989,7 @@ fn overlapping_readers_count_for_themselves() {
                 }
             }))
         });
-        fixture.state = RoomListProjectionState::new();
+        fixture.state = RoomListProjectionState::new(present_latest_event_text);
         barrier.wait().await;
         fixture.project_everything().await;
         for reader in readers {
@@ -1105,5 +1105,53 @@ fn summaries_hold_rooms_and_not_their_history() {
             .await;
         assert!(result.snapshot.rooms.is_empty());
         assert_eq!(fixture.state.memory(), Default::default());
+    });
+}
+
+/// The summary keeps what the list shows, not the message it comes from: the
+/// spoilers are hidden before the text is cut, or a cut spoiler would show.
+#[test]
+fn a_summary_keeps_no_hidden_text_and_no_long_message() {
+    const SECRET: &str = "hidden";
+    run(async {
+        let mut fixture = Fixture::new(2).await;
+        let before = fixture.state.memory().retained_bytes;
+        // The spoiler starts before the limit of the kept text and ends after.
+        let (lead, secret) = ("a".repeat(4_000), format!("{SECRET} ").repeat(5_000));
+        let plain = format!("{lead}||{secret}|| end");
+        let html = format!("{lead}<span data-mx-spoiler>{secret}</span> end");
+        let contents = [
+            RoomMessageEventContent::text_plain(plain),
+            RoomMessageEventContent::text_html(format!("{lead}{secret} end"), html),
+        ];
+        for (index, content) in contents.into_iter().enumerate() {
+            let id = room_id(index);
+            let event_id = OwnedEventId::try_from(format!("$long{index}:example.invalid")).unwrap();
+            let event = factory(&id)
+                .event(content)
+                .event_id(&event_id)
+                .server_ts(timestamp(LATER_MS));
+            fixture
+                .sync([JoinedRoomBuilder::new(&id).add_timeline_event(event)])
+                .await;
+            fixture.project_updates().await;
+            fixture.wait_for_latest(index, &event_id).await;
+            let snapshot = fixture.project_observed().await;
+            let room = snapshot
+                .rooms
+                .iter()
+                .find(|room| room.room_id == id.as_str())
+                .unwrap();
+            let latest = room.latest_event.as_ref().unwrap();
+            for text in [&latest.preview, &latest.message_text] {
+                let text = text.as_deref().unwrap();
+                assert!(text.starts_with(&lead));
+                assert!(!text.contains(SECRET), "a hidden text is kept");
+                assert!(text.ends_with("█ end"));
+            }
+        }
+        let grown = fixture.state.memory().retained_bytes - before;
+        assert!(grown < 2 * 2 * 5_000, "{grown} bytes for two messages");
+        fixture.assert_matches_reference().await;
     });
 }

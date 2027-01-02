@@ -905,7 +905,9 @@ async fn normalize_and_project_entries_uses_cached_direct_map_before_timeline_up
         &Arc::new(AtomicBool::new(false)),
         None,
         None,
-        &mut koushi_sdk::RoomListProjectionState::new(),
+        &mut koushi_sdk::RoomListProjectionState::new(
+            crate::room::normalization::present_latest_event_text,
+        ),
         &koushi_sdk::RoomListProjectionInvalidation::default(),
         &mut super::RoomListTraceLedgers::default(),
     )
@@ -1004,7 +1006,9 @@ async fn live_projection_does_not_import_base_client_only_invites() {
         &Arc::new(AtomicBool::new(true)),
         None,
         None,
-        &mut koushi_sdk::RoomListProjectionState::new(),
+        &mut koushi_sdk::RoomListProjectionState::new(
+            crate::room::normalization::present_latest_event_text,
+        ),
         &koushi_sdk::RoomListProjectionInvalidation::default(),
         &mut super::RoomListTraceLedgers::default(),
     )

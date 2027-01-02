@@ -1,5 +1,5 @@
 use super::mentions::user_profile_mention_search_terms;
-use koushi_sdk::MatrixRoomTags;
+use koushi_sdk::{MatrixLatestEventSource, MatrixLatestEventText, MatrixRoomTags};
 use koushi_state::{
     AvatarImage, AvatarThumbnailState, InvitePreview, RoomSummary, RoomTagInfo, RoomTags,
     SpaceSummary, UserProfile,
@@ -8,6 +8,57 @@ use std::{
     collections::BTreeSet,
     sync::{Arc, RwLock},
 };
+
+/// How many characters of a latest event's text a room summary keeps (#2918).
+///
+/// Delivery digests take up to 4000 characters and MCP up to 4096, and both
+/// tell when there was more. One character past the larger of them lets them
+/// answer as they would from the whole text.
+const MAX_LATEST_EVENT_TEXT_CHARS: usize = 4097;
+const _: () = assert!(
+    MAX_LATEST_EVENT_TEXT_CHARS > koushi_state::MAX_NOTIFICATION_DELIVERY_MESSAGE_SOURCE_CHARS
+);
+
+/// What a room summary keeps of its latest event's text: for the sidebar row
+/// and the Activity fallback, and for OS notification banners and delivery
+/// digests. Spoilers are masked on the whole message, as on every other
+/// preview, and only then is the text cut.
+pub(super) fn present_latest_event_text(
+    source: MatrixLatestEventSource<'_>,
+) -> MatrixLatestEventText {
+    let masked = |text: &str| crate::timeline::spoiler_masked_preview(text, source.formatted_body);
+    let mut preview = source.preview.map(|body| {
+        masked(body).unwrap_or_else(|| {
+            crate::timeline::message_preview_from_mention_facts(body, source.formatted_mentions)
+        })
+    });
+    let mut preview_formulas = preview
+        .as_deref()
+        .map(|preview| crate::timeline::preview_formulas(preview, source.formatted_body))
+        .unwrap_or_default();
+    let mut message_text = source
+        .message_text
+        .map(|text| masked(text).unwrap_or_else(|| text.to_owned()));
+    for text in [&mut preview, &mut message_text].into_iter().flatten() {
+        if let Some((end, _)) = text.char_indices().nth(MAX_LATEST_EVENT_TEXT_CHARS) {
+            text.truncate(end);
+        }
+        text.shrink_to_fit();
+    }
+    // The preview stays readable without a formula, so the TeX has the bound
+    // of the text.
+    let kept_bytes = preview.as_deref().map_or(0, str::len);
+    let mut tex_chars = 0;
+    preview_formulas.retain(|formula| {
+        tex_chars += formula.tex.chars().count();
+        formula.range.end <= kept_bytes && tex_chars <= MAX_LATEST_EVENT_TEXT_CHARS
+    });
+    MatrixLatestEventText {
+        preview,
+        preview_formulas,
+        message_text,
+    }
+}
 
 /// Convert `MatrixRoomListSnapshot` spaces into `SpaceSummary` values with
 /// child room id lists. Homeservers may sync one side of the Matrix space
@@ -110,29 +161,7 @@ pub(super) fn normalize_rooms_with_previous(
                     }
                 }),
                 latest_event: room.latest_event.as_ref().map(|event| {
-                    let preview = event.preview.as_deref().map(|body| {
-                        crate::timeline::spoiler_masked_preview(
-                            body,
-                            event.formatted_body.as_deref(),
-                        )
-                        .unwrap_or_else(|| {
-                            crate::timeline::message_preview_from_mention_facts(
-                                body,
-                                event.formatted_mentions.as_ref(),
-                            )
-                        })
-                    });
-                    let preview_formulas = preview
-                        .as_deref()
-                        .map(|preview| {
-                            crate::timeline::preview_formulas(
-                                preview,
-                                event.formatted_body.as_deref(),
-                            )
-                        })
-                        .unwrap_or_default();
                     koushi_state::RoomLatestEventSummary {
-                        preview_formulas,
                         event_id: event.event_id.clone(),
                         relation_type: event.relation_type.clone(),
                         relation_event_id: event.relation_event_id.clone(),
@@ -140,19 +169,12 @@ pub(super) fn normalize_rooms_with_previous(
                         sender_id: event.sender_id.clone(),
                         sender_label: event.sender_label.clone(),
                         sender_avatar: avatar_from_mxc_uri(event.sender_avatar_mxc_uri.as_deref()),
-                        preview,
+                        preview: event.preview.clone(),
+                        preview_formulas: event.preview_formulas.clone(),
                         // #1427: the delivery prefix source, in memory only. The
                         // room-list `preview` above is the sidebar's row and is
-                        // serialized; this field is skipped by serde. It feeds
-                        // OS notification banners and delivery digests, so
-                        // spoilers are masked here as on every other preview.
-                        message_text: event.message_text.as_deref().map(|text| {
-                            crate::timeline::spoiler_masked_preview(
-                                text,
-                                event.formatted_body.as_deref(),
-                            )
-                            .unwrap_or_else(|| text.to_owned())
-                        }),
+                        // serialized; this field is skipped by serde.
+                        message_text: event.message_text.clone(),
                         timestamp_ms: event.timestamp_ms,
                         is_redacted: event.is_redacted,
                     }

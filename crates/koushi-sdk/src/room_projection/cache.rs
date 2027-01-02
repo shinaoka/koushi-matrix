@@ -1,6 +1,6 @@
 use super::{
     MatrixDirectTargetsByRoom, MatrixInvitePreview, MatrixRoomAccessFacts, MatrixRoomListSnapshot,
-    MatrixRoomListSpace, MatrixUserProfile, SdkUnreadTraceLedger,
+    MatrixRoomListSpace, MatrixUserProfile, PresentLatestEventText, SdkUnreadTraceLedger,
     activity::{ActivityKnowledge, RecentActivity},
     matrix_invite_previews_from_rooms, matrix_parent_space_ids, matrix_room_access_facts,
     matrix_room_fully_read_event_id, matrix_room_join_rule_or_default,
@@ -422,6 +422,7 @@ struct CachedInvite {
 
 /// Account-owned reusable per-room room-list facts.
 pub struct RoomListProjectionState {
+    present: PresentLatestEventText,
     rooms: BTreeMap<String, CachedRoom>,
     spaces: BTreeMap<String, CachedSpace>,
     invites: BTreeMap<String, CachedInvite>,
@@ -457,15 +458,11 @@ type DecryptionReports = Pin<
     >,
 >;
 
-impl Default for RoomListProjectionState {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl RoomListProjectionState {
-    pub fn new() -> Self {
+    /// `present` makes what the summaries keep of a message's text.
+    pub fn new(present: PresentLatestEventText) -> Self {
         Self {
+            present,
             rooms: BTreeMap::new(),
             spaces: BTreeMap::new(),
             invites: BTreeMap::new(),
@@ -871,6 +868,7 @@ impl RoomListProjectionState {
                         &room,
                         current.as_ref(),
                         RoomPatch {
+                            present: self.present,
                             facts: &facts,
                             activity: invalidation.activity.get(&room_id),
                             activity_lost: invalidation.activity_lost,
