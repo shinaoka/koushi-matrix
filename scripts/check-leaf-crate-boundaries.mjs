@@ -136,11 +136,17 @@ export function findLeafCrateBoundaryViolations(root) {
   const searchManifest = read(root, "crates/koushi-search/Cargo.toml");
   const mediaManifest = read(root, "crates/koushi-media/Cargo.toml");
   const projectionManifest = read(root, "crates/koushi-core-projection/Cargo.toml");
+  const nativeWorkspace = read(root, "spikes/gpui-client/Cargo.toml") ?? "";
+  const nativeTimelineManifest = read(root, "spikes/gpui-client/timeline/Cargo.toml");
   const ci = read(root, ".github/workflows/ci.yml") ?? "";
   const storeSources = rustSources(root, "crates/koushi-store/src");
   const searchSources = rustSources(root, "crates/koushi-search/src");
   const mediaSources = rustSources(root, "crates/koushi-media/src");
   const projectionSources = rustSources(root, "crates/koushi-core-projection/src");
+  const nativeTimelineSources = rustSources(root, "spikes/gpui-client/timeline/src");
+  const nativeConsumerSources = ["bridge", "app"].flatMap((member) =>
+    rustSources(root, `spikes/gpui-client/${member}/src`)
+  );
   const coreSources = rustSources(root, "crates/koushi-core/src");
   const qaSources = rustSources(root, "crates/koushi-qa/src");
   const coreActorSources = coreSources.filter(([relativePath]) =>
@@ -167,6 +173,10 @@ export function findLeafCrateBoundaryViolations(root) {
     if (!workspace.includes(`"${member}"`)) {
       violations.push(`workspace member missing: ${member}`);
     }
+  }
+
+  if (!/^members\s*=\s*\[[^\]]*"timeline"/mu.test(nativeWorkspace)) {
+    violations.push("native workspace member missing: timeline");
   }
 
   if (storeManifest === null) {
@@ -215,10 +225,21 @@ export function findLeafCrateBoundaryViolations(root) {
   for (const [leaf, manifest, forbidden] of [
     ["koushi-search", searchManifest, pureLeafForbiddenDependencies],
     ["koushi-media", mediaManifest, pureLeafForbiddenDependencies],
-    ["koushi-core-projection", projectionManifest, projectionForbiddenDependencies]
+    ["koushi-core-projection", projectionManifest, projectionForbiddenDependencies],
+    [
+      "koushi-gpui-timeline",
+      nativeTimelineManifest,
+      [
+        ...projectionForbiddenDependencies,
+        "gpui",
+        "gpui-kit",
+        "koushi-gpui-bridge",
+        "koushi-gpui-client"
+      ]
+    ]
   ]) {
     if (manifest === null) {
-      violations.push(`missing crates/${leaf}/Cargo.toml`);
+      violations.push(`missing Cargo.toml: ${leaf}`);
       continue;
     }
     for (const dependency of forbidden) {
@@ -231,7 +252,8 @@ export function findLeafCrateBoundaryViolations(root) {
   for (const [leaf, sources] of [
     ["koushi-search", searchSources],
     ["koushi-media", mediaSources],
-    ["koushi-core-projection", projectionSources]
+    ["koushi-core-projection", projectionSources],
+    ["koushi-gpui-timeline", nativeTimelineSources]
   ]) {
     for (const [relativePath, source] of sources) {
       for (const token of pureLeafForbiddenTokens) {
@@ -270,6 +292,16 @@ export function findLeafCrateBoundaryViolations(root) {
     for (const [relativePath, source] of coreSources) {
       if (new RegExp(`\\bfn\\s+${name}\\s*\\(`, "u").test(source)) {
         violations.push(`${label} implementation remains in Core: ${relativePath}`);
+      }
+    }
+  }
+  for (const definition of ["struct TimelineModel", "enum ListOp"]) {
+    if (!nativeTimelineSources.some(([, source]) => source.includes(`pub ${definition}`))) {
+      violations.push(`koushi-gpui-timeline definition missing: pub ${definition}`);
+    }
+    for (const [relativePath, source] of nativeConsumerSources) {
+      if (new RegExp(`\\b${definition}\\b`, "u").test(source)) {
+        violations.push(`${definition} is defined outside koushi-gpui-timeline: ${relativePath}`);
       }
     }
   }

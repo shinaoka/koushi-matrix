@@ -79,9 +79,10 @@ koushi-search / koushi-media / koushi-key   pure algorithm/key leaves
 matrix-rust-sdk (vendored)                  sync, timeline, send queue, crypto
 
 The native client (spikes/gpui-client, a separate Cargo workspace) replaces the
-top two layers with its own pair over the same koushi-protocol / koushi-core:
+top two layers with its own three crates over the same koushi-protocol / koushi-core:
 koushi-gpui-client (app)                    GPUI rendering and interaction
 koushi-gpui-bridge (bridge)                 async runtime + typed transport
+koushi-gpui-timeline (timeline)             pure timeline rules, re-exported by the bridge
 
 koushi-qa (non-default) consumes koushi-protocol + Core test hooks for the
 headless and real-homeserver QA binaries; it is not in the production stack.
@@ -328,6 +329,9 @@ Crate responsibilities:
   observers, frames, and timers only for mounted presentation lifetime, with
   cleanup in the same effect/controller; product retry and session lifecycle
   remain Rust-owned.
+- `spikes/gpui-client/timeline` (`koushi-gpui-timeline`) — pure timeline rules of
+  the native client (`TimelineModel`, `ListOp`), re-exported by the bridge. It
+  must not depend on the bridge, the app, GPUI, Tokio or Core.
 - `spikes/gpui-client/bridge` (`koushi-gpui-bridge`) — headless half of the
   native client. It owns the Tokio runtime, submits typed commands and turns
   Core events into `BridgeMsg` values for a single-threaded UI.
@@ -415,14 +419,16 @@ The hosts consume the result differently. The Tauri adapter
 React. The native bridge (`pump` in `spikes/gpui-client/bridge/src/lib.rs`) uses
 a delta only as a wake-up and sends the latest snapshot at a bounded rate. It
 forwards timeline events unchanged; `TimelineModel` in
-`spikes/gpui-client/bridge/src/timeline.rs` applies them to its rows and returns
-the `ListOp` values that the GPUI list has to mirror.
+`spikes/gpui-client/timeline/src/timeline.rs` (`koushi-gpui-timeline`,
+re-exported by the bridge) applies them to its rows and returns the `ListOp`
+values that the GPUI list has to mirror.
 
 ### Proposed projection packages (#2899)
 
 Status: in progress. `koushi-core-projection` holds the state delta, event
-projection and the visibility rule; `koushi-gpui-timeline` is still proposed.
-The paths above are the current ones, and each later move updates them in the
+projection and the visibility rule. `koushi-gpui-timeline` holds `TimelineModel`
+and `ListOp`; message-body formatting and link parsing are still to move. The
+paths above are the current ones, and each later move updates them in the
 same PR.
 [#2899](https://github.com/shinaoka/koushi-matrix/issues/2899) holds the
 measurements and acceptance criteria.
@@ -441,14 +447,16 @@ stored data do not change.
 koushi-gpui-client --> koushi-gpui-timeline --> koushi-protocol, koushi-state
         |
         +--> koushi-gpui-bridge --> koushi-core --> koushi-core-projection
-                                                          |
-                                                          +--> koushi-protocol, koushi-state
+                     |                                    |
+                     |                                    +--> koushi-protocol, koushi-state
+                     +--> koushi-gpui-timeline
 ```
 
 Rules for the moves:
 
 - Each rule keeps one production implementation. Core re-exports what moves, so
-  `koushi_core::state_delta` and `koushi_core::build_state_delta` stay valid.
+  `koushi_core::state_delta` and `koushi_core::build_state_delta` stay valid. The
+  bridge re-exports `koushi_gpui_bridge::timeline` in the same way.
 - Event projection and the visibility rule moved in one step. Event projection
   calls the rule, so moving it alone would have made the new package depend on
   Core; moving both removed the mutual dependency between Core's
@@ -464,8 +472,7 @@ Rules for the moves:
   `CoreConnection` and stay in Core. The app keeps the tests that need Core's
   link extraction or formula rendering.
 - The dependency checks (`scripts/check-domain-crate-platform-deps.mjs`,
-  `scripts/check-leaf-crate-boundaries.mjs`) cover `koushi-core-projection` and
-  gain the native package with its move.
+  `scripts/check-leaf-crate-boundaries.mjs`) cover both packages.
   `checkCoreIntegrationNoLegacyModeVocabulary` in
   `scripts/check-rust-test-structure.mjs` reads `state_delta.rs` and
   `event_projection.rs` from the new package.

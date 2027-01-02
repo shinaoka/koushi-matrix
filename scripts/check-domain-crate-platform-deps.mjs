@@ -5,7 +5,8 @@
  * Verifies that pure/domain crates do NOT directly depend on platform/OS
  * crates. The public koushi-protocol crate and koushi-core-projection
  * additionally forbid Matrix SDK, Tauri, and async-runtime dependencies;
- * koushi-core-projection also forbids GPUI and koushi-core itself.
+ * koushi-core-projection also forbids GPUI and koushi-core itself, and the
+ * native workspace's koushi-gpui-timeline its bridge and app too.
  *
  * Coverage: ALL dependency tables are scanned to prevent a platform crate from
  * sneaking in through a target-specific or build dep:
@@ -96,6 +97,14 @@ export const BANNED_PROJECTION_DEPS = [
   "koushi-store",
 ];
 
+// #2899: the bridge and the app consume the native timeline rules.
+export const BANNED_NATIVE_TIMELINE_DEPS = [
+  ...BANNED_PROJECTION_DEPS,
+  "gpui-kit",
+  "koushi-gpui-bridge",
+  "koushi-gpui-client",
+];
+
 // State/key/protocol/projection are sync and pure. Core confines Tokio to its
 // executor/channel plumbing but may not directly regain an OS/platform crate.
 const DOMAIN_CRATES = [
@@ -107,6 +116,11 @@ const DOMAIN_CRATES = [
   { name: "koushi-key", banned: BANNED_PLATFORM_DEPS },
   { name: "koushi-protocol", banned: BANNED_PROTOCOL_DEPS },
   { name: "koushi-core-projection", banned: BANNED_PROJECTION_DEPS },
+  {
+    name: "koushi-gpui-timeline",
+    directory: "spikes/gpui-client/timeline",
+    banned: BANNED_NATIVE_TIMELINE_DEPS,
+  },
 ];
 
 /**
@@ -170,18 +184,15 @@ export function scanManifest(cargoToml, banned) {
   return violations;
 }
 
-function scanCrate(crateName, banned) {
-  const cargoToml = readFileSync(
-    join(repoRoot, "crates", crateName, "Cargo.toml"),
-    "utf-8"
-  );
+function scanCrate({ name, directory = `crates/${name}`, banned }) {
+  const cargoToml = readFileSync(join(repoRoot, directory, "Cargo.toml"), "utf-8");
   return scanManifest(cargoToml, banned);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let failed = false;
   for (const crate of DOMAIN_CRATES) {
-    const violations = scanCrate(crate.name, crate.banned);
+    const violations = scanCrate(crate);
     if (violations.length === 0) {
       console.log(
         `check-domain-crate-platform-deps: ok — ${crate.name} has no banned platform deps.`

@@ -8,7 +8,7 @@ use std::{
     cell::Cell,
 };
 
-use koushi_gpui_bridge::timeline::{ListOp, TimelineModel};
+use koushi_gpui_timeline::timeline::{ListOp, TimelineModel};
 use koushi_protocol::{TimelineEvent, TimelineItem, TimelineItemId, TimelineKey};
 use serde_json::json;
 

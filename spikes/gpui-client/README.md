@@ -6,7 +6,8 @@ Cargo workspace.
 
 | Path | Role |
 |---|---|
-| `bridge` | Headless. Owns the async runtime and Core, submits typed commands, coalesces snapshots, and turns timeline diffs into list operations. |
+| `bridge` | Headless. Owns the async runtime and Core, submits typed commands, and coalesces snapshots. |
+| `timeline` | Pure. Turns timeline diffs into list operations; builds without Core, the Matrix SDK or GPUI. The bridge re-exports it. |
 | `app` | GPUI views. They render Core state and dispatch commands; no product state of their own. |
 | `scripts/sandbox.mjs` | Disposable local Tuwunel seeded with synthetic rooms. |
 | `scripts/drive.sh` | Operates and photographs the real window. |
@@ -155,7 +156,7 @@ macOS shows notification banners only for an application bundle:
 - `ListState::bounds_for_item` knows nothing while a bottom-aligned list rests
   at its end. The view records the bounds of painted rows instead.
 - Core moves its window by removing and re-inserting rows that stay. Replaying
-  those diffs on the list loses the row being read, so the bridge derives the
+  those diffs on the list loses the row being read, so `timeline` derives the
   splices from row identity.
 - A hidden window never paints, so nothing is measured; the view must cope with
   Core moving on without its reports.

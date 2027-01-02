@@ -6118,6 +6118,7 @@ dependencies = [
  "koushi-core",
  "koushi-diagnostics",
  "koushi-gpui-bridge",
+ "koushi-gpui-timeline",
  "koushi-key",
  "koushi-mcp-host",
  "koushi-migration",
@@ -6183,6 +6184,15 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.61.2",
  "zbus 5.19.3",
+]
+
+[[package]]
+name = "koushi-gpui-timeline"
+version = "0.43.0-beta.10"
+dependencies = [
+ "koushi-protocol",
+ "koushi-state",
+ "serde_json",
 ]
 
 [[package]]

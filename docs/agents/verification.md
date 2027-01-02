@@ -84,6 +84,10 @@ A subagent's "gates passed" claim is not evidence — re-run the gate yourself.
   rather than in `koushi-core`:
   `KACHE_EXPLAIN_MISS=1 cargo test -p koushi-core-projection --lib state_delta::`
   (or `event_projection::`, which also covers the visibility rule).
+- The native client's timeline model and list operations live in
+  `koushi-gpui-timeline`, which builds without Core, the Matrix SDK or GPUI. From
+  `spikes/gpui-client`, iterate with
+  `KACHE_EXPLAIN_MISS=1 cargo test -p koushi-gpui-timeline --lib timeline::`.
 - When running a focused Rust integration test, target the integration-test
   binary with `--test <name>` instead of using only a package-wide name filter.
   Example: use `cargo test -p koushi-state --profile ci --test state search_state::`,
