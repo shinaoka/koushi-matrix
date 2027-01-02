@@ -2070,6 +2070,7 @@ export const zhHant: Catalog = {
   "sync.reasonInternal": "內部錯誤",
   "sync.reasonNetworkError": "網路問題",
   "sync.reasonNetworkOffline": "網路離線",
+  "sync.reasonStalled": "同步持續失敗，正在延長重試間隔",
   "sync.reasonStore": "本機儲存區問題",
   "sync.reconnecting": "正在重新連線",
   "sync.reconnectingWithReason": "同步正在重新連線：{reason}",

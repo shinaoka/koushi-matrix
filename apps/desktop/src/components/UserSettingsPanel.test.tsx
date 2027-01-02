@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { avatarColorClass } from "./Shell";
 import { UserSettingsPanel, AppSettingsDialog } from "./UserSettingsPanel";
+import { syncStatePresentation } from "../app/uiShared";
 import { readyDesktopSnapshotFixture } from "../test/desktopApiFixture";
 import type { NotificationAuthorization } from "../domain/desktopNotification";
 import type {
@@ -14,7 +15,8 @@ import type {
   NotificationDeliverySettings,
   ProfileState,
   RoomSummary,
-  SecureBackupGateState
+  SecureBackupGateState,
+  SyncState
 } from "../domain/types";
 import { setActiveLocaleProfile, t } from "../i18n/messages";
 import {
@@ -611,7 +613,7 @@ describe("UserSettingsPanel", () => {
     const onRefreshCurrentSessionStatus = vi.fn();
     const onRestartSync = vi.fn();
     const onRetryRuntimeAlert = vi.fn();
-    render(
+    const view = (runtimeAlertRetrying: boolean, settingsBusy = false) => (
       <UserSettingsPanel
         initialCategory="sessions"
         currentSession={{
@@ -645,7 +647,15 @@ describe("UserSettingsPanel", () => {
           title: "Backup retry available",
           detail: "The runtime could not inspect backup state.",
           retryable: true
+        }, {
+          kind: "sync",
+          severity: "warning",
+          title: t("sessionStatus.sync"),
+          detail: t("sync.reasonStalled"),
+          retryable: true
         }]}
+        runtimeAlertRetrying={runtimeAlertRetrying}
+        settingsBusy={settingsBusy}
         canRestartSync
         onRefreshCurrentSessionStatus={onRefreshCurrentSessionStatus}
         onRestartSync={onRestartSync}
@@ -655,6 +665,7 @@ describe("UserSettingsPanel", () => {
         {...handlers}
       />
     );
+    const { rerender } = render(view(false));
 
     expect(screen.getByText("Koushi on macOS")).toBeTruthy();
     expect(screen.getByText(t("sessionStatus.authPassword"))).toBeTruthy();
@@ -666,7 +677,71 @@ describe("UserSettingsPanel", () => {
     expect(onRestartSync).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: t("gate.secureBackupRetry") }));
     expect(onRetryRuntimeAlert).toHaveBeenCalledWith("secureBackup");
+    // #2894: a backup recheck waits for sync, so it must not block the sync retry.
+    rerender(view(true));
+    fireEvent.click(screen.getByRole("button", { name: t("sessionStatus.retry") }));
+    expect(onRetryRuntimeAlert).toHaveBeenLastCalledWith("sync");
+    // A restart in flight disables it, like the restart button.
+    rerender(view(false, true));
+    const syncRetry = screen.getByRole("button", { name: t("sessionStatus.retry") });
+    expect((syncRetry as HTMLButtonElement).disabled).toBe(true);
   });
+
+  // #2894: the panel gets the sync alert and `canRestartSync` the way App builds
+  // them from the sync state.
+  test.each([
+    { name: "stalled", sync: { reconnecting: "sync_stalled" }, retry: true, restart: true },
+    { name: "failed", sync: { failed: "sync_failed_internal" }, retry: true, restart: true },
+    { name: "failed on HTTP", sync: { failed: "sync_failed_http" }, retry: true, restart: true },
+    { name: "offline", sync: { reconnecting: "network_offline" }, retry: false, restart: true },
+    { name: "failed authentication", sync: { failed: "sync_failed_auth" }, retry: false, restart: false },
+    { name: "reconnecting on authentication", sync: { reconnecting: "sync_failed_auth" }, retry: false, restart: false }
+  ] satisfies { name: string; sync: SyncState; retry: boolean; restart: boolean }[])(
+    "offers the sync recovery actions that can help: $name",
+    ({ sync, retry, restart }) => {
+      const status = syncStatePresentation(sync);
+      const onRetryRuntimeAlert = vi.fn();
+      render(
+        <UserSettingsPanel
+          initialCategory="sessions"
+          currentSession={{
+            homeserver: "https://example.invalid",
+            user_id: "@demo-user:example.invalid",
+            device_id: "FAKEDEVICE"
+          }}
+          currentSessionStatus={{ status: "idle" }}
+          e2eeTrust={idleE2eeTrust}
+          localEncryption={{ kind: "healthy" }}
+          platform="linux"
+          accountManagement={idleAccountManagement}
+          accountManagementCapabilities={idleAccountManagementCapabilities}
+          runtimeAlerts={[{
+            kind: "sync",
+            severity: "error",
+            title: t("sessionStatus.sync"),
+            detail: status.ariaLabel,
+            retryable: status.offersRetry
+          }]}
+          canRestartSync={status.restartable}
+          onRetryRuntimeAlert={onRetryRuntimeAlert}
+          profile={profile}
+          settings={settings}
+          {...handlers}
+        />
+      );
+
+      // The alert is always shown, with a translated reason.
+      expect(screen.getByText(status.ariaLabel)).toBeTruthy();
+      expect(status.ariaLabel).not.toMatch(/sync_|network_/);
+      const retryButton = screen.queryByRole("button", { name: t("sessionStatus.retry") });
+      expect(retryButton !== null).toBe(retry);
+      if (retryButton) {
+        fireEvent.click(retryButton);
+        expect(onRetryRuntimeAlert).toHaveBeenCalledExactlyOnceWith("sync");
+      }
+      expect(screen.queryByRole("button", { name: t("action.restartSync") }) !== null).toBe(restart);
+    }
+  );
 
   // #2537: the device ID copy must not turn a denied clipboard into an unhandled
   // rejection.

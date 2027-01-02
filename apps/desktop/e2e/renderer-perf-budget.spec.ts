@@ -54,6 +54,14 @@ const SCROLL_STEP_PX = 160;
 const SCROLL_EVENTS_PER_STEP = 10;
 const IDLE_WINDOW_MS = 3000;
 const BURST_EVENTS = 5000;
+/**
+ * Playwright's default test timeout is 30 s. On a shared ubuntu-24.04 runner
+ * this 20-step WebKit scroll test measured 29.7 s on a pass and 30.3 s when it
+ * timed out (2026-12-26, #2748); Chromium measured 22.2 s on the worker host.
+ * 120 s leaves about 4x the slowest observed run so a shared-runner stall fails
+ * on a budget or assertion, not on the runner's clock.
+ */
+const SCROLL_TEST_TIMEOUT_MS = 120_000;
 
 type Engine = "chromium" | "webkit";
 type Budgets = Readonly<Record<string, number>>;
@@ -87,8 +95,10 @@ const ENGINE_BUDGETS: Record<
     // #1892: 13 commits, one more than before, because the first viewport
     // observation is coalesced onto its own frame instead of running inside the
     // open's render. That frame is worth it: the same change takes a scroll from
-    // 5-8 observations per frame to one.
-    openBusy: { layoutReads: 1500, commits: 14 },
+    // 5-8 observations per frame to one. #2748: measured 14 commits on the
+    // worker host (Chromium, 2026-12-26), so the ceiling is the highest observed
+    // plus about 15 % (16), matching the calibration rule above.
+    openBusy: { layoutReads: 1500, commits: 16 },
     // Per switch, worst of five: 1489 / 14 commits. Refs #1889.
     switchRoom: { layoutReads: 1800, commits: 18 },
     // Per step of 10 scroll events: 1055 / 8 commits / 1 anchor write. Refs #1894.
@@ -100,8 +110,11 @@ const ENGINE_BUDGETS: Record<
   webkit: {
     // 14 / 209 / 1 row / 78 nodes.
     startup: { commits: 18, layoutReads: 270, rows: 4, timelineSubtree: 100 },
-    // 1127 reads / 8 commits.
-    openBusy: { layoutReads: 1500, commits: 12 },
+    // 1127 reads / 8 commits before #1892. That change adds the coalesced
+    // viewport-observation commit, and a shared ubuntu-24.04 runner measured 13
+    // commits on 2026-12-26 (#2748, run 51936647153), one over the old ceiling.
+    // 16 is the highest observed 13 plus about 20 %, the calibration rule above.
+    openBusy: { layoutReads: 1500, commits: 16 },
     // Per switch, worst of five: 1362 / 13 commits.
     switchRoom: { layoutReads: 1800, commits: 18 },
     // Per step of 10 scroll events: 1055 / 5 commits / 1 anchor write.
@@ -148,6 +161,28 @@ function report(scenario: string, read: RendererBudgetRead): void {
         .slice(0, 5)
         .map((bucket) => `${bucket.key}(${bucket.count})`)
         .join(",")}`
+  );
+}
+
+/**
+ * Print the measured value, its ceiling and the elapsed time for the cases
+ * #2748 saw fail on shared runners, so the CI log shows the margin even on a
+ * passing run and a future failure names the overshoot and the host's speed.
+ */
+function logBudgetMargin(
+  scenario: string,
+  elapsedMs: number,
+  checks: ReadonlyArray<{ name: string; measured: number; budget: number }>,
+  notes: readonly string[] = []
+): void {
+  const details = checks
+    .map(
+      ({ name, measured, budget }) =>
+        `${name} measured ${measured}, budget ${budget}, margin ${budget - measured}`
+    )
+    .concat(notes);
+  console.log(
+    `renderer budget ${scenario}: elapsed ${Math.round(elapsedMs)}ms; ${details.join("; ")}`
   );
 }
 
@@ -204,7 +239,9 @@ test("opening a 120-row room mounts a window, not every row (#1890)", async ({
   page
 }, testInfo) => {
   await gotoBudgetApp(page);
+  const startedAt = performance.now();
   const read = await measure(page, () => openBudgetRoom(page, BUDGET_ROOMS.busy));
+  const elapsedMs = performance.now() - startedAt;
   report("open busy", read);
 
   const viewportHeight = await page.evaluate(
@@ -213,17 +250,27 @@ test("opening a 120-row room mounts a window, not every row (#1890)", async ({
   expect(viewportHeight).toBeGreaterThan(0);
   // Before #1890 every row of a room at the replay cap mounted; the ratchet is
   // now the viewport, so a room of 120 rows and one of 200 mount alike.
+  const rowBound = windowRowBound(viewportHeight);
+  expectWithinBudget("open busy rows", read.rows, rowBound, read.layoutReadBuckets);
+  expect(read.rows).toBeLessThan(BUDGET_ROOMS.busy.rowCount);
+  const { openBusy } = budgetsFor(testInfo);
+  logBudgetMargin("open busy", elapsedMs, [
+    { name: "rows", measured: read.rows, budget: rowBound },
+    { name: "commits", measured: read.commits, budget: openBusy.commits },
+    { name: "layoutReads", measured: read.layoutReads, budget: openBusy.layoutReads }
+  ]);
   expectWithinBudget(
-    "open busy rows",
-    read.rows,
-    windowRowBound(viewportHeight),
+    "open busy layoutReads",
+    read.layoutReads,
+    openBusy.layoutReads,
     read.layoutReadBuckets
   );
-  expect(read.rows).toBeLessThan(BUDGET_ROOMS.busy.rowCount);
-  await expectBudget(page, "open busy", {
-    layoutReads: budgetsFor(testInfo).openBusy.layoutReads,
-    commits: budgetsFor(testInfo).openBusy.commits
-  });
+  expectWithinBudget(
+    "open busy commits",
+    read.commits,
+    openBusy.commits,
+    read.layoutReadBuckets
+  );
 });
 
 test("opening a virtualized room mounts one window plus overscan", async ({ page }) => {
@@ -290,6 +337,8 @@ async function anchorWriteCount(page: Page): Promise<number> {
 test("scrolling a virtualized room stays inside its per-step budget", async ({
   page
 }, testInfo) => {
+  test.setTimeout(SCROLL_TEST_TIMEOUT_MS);
+  const testStartedAt = performance.now();
   await gotoBudgetApp(page);
   await measure(page, () => openBudgetRoom(page, BUDGET_ROOMS.long));
   const { scrollStep } = budgetsFor(testInfo);
@@ -298,8 +347,11 @@ test("scrolling a virtualized room stays inside its per-step budget", async ({
   let worstCommits = 0;
   let worstAnchorWrites = 0;
   let worstBuckets: RendererBudgetRead["layoutReadBuckets"] = [];
+  let worstStepMs = 0;
+  const loopStartedAt = performance.now();
   for (let step = 0; step < SCROLL_STEPS; step += 1) {
     const writesBefore = await anchorWriteCount(page);
+    const stepStartedAt = performance.now();
     // A native wheel would put engine-specific input handling between the test
     // and the app (the recorded WebKit flake, #1507), so move the scrollport
     // directly and dispatch the scrolls the app listens for — many of them, as
@@ -319,6 +371,7 @@ test("scrolling a virtualized room stays inside its per-step budget", async ({
         { delta: SCROLL_STEP_PX, events: SCROLL_EVENTS_PER_STEP }
       );
     });
+    worstStepMs = Math.max(worstStepMs, performance.now() - stepStartedAt);
     const anchorWrites = (await anchorWriteCount(page)) - writesBefore;
     worstAnchorWrites = Math.max(worstAnchorWrites, anchorWrites);
     report(`scroll step ${step}`, read);
@@ -335,6 +388,21 @@ test("scrolling a virtualized room stays inside its per-step budget", async ({
         .join(", ")}`
     ).toBe(0);
   }
+  const elapsedMs = performance.now() - loopStartedAt;
+  const testElapsedMs = performance.now() - testStartedAt;
+  logBudgetMargin(
+    "scroll step",
+    elapsedMs,
+    [
+      { name: "layoutReads", measured: worstReads, budget: scrollStep.layoutReads },
+      { name: "commits", measured: worstCommits, budget: scrollStep.commits },
+      { name: "anchorWrites", measured: worstAnchorWrites, budget: scrollStep.anchorWrites }
+    ],
+    [
+      `worst step ${Math.round(worstStepMs)}ms`,
+      `test timeout ${SCROLL_TEST_TIMEOUT_MS}ms, elapsed from test start ${Math.round(testElapsedMs)}ms, margin ${SCROLL_TEST_TIMEOUT_MS - Math.round(testElapsedMs)}ms`
+    ]
+  );
 
   expectWithinBudget("scroll step layoutReads", worstReads, scrollStep.layoutReads, worstBuckets);
   expectWithinBudget("scroll step commits", worstCommits, scrollStep.commits, worstBuckets);

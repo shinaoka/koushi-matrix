@@ -115,9 +115,10 @@ pub use sliding_sync_diagnostics::{
     SlidingSyncDiscoveryDiagnostic, SlidingSyncDiscoverySource, SlidingSyncDiscoveryState,
     SlidingSyncEngine, SlidingSyncFailureDiagnostic, SlidingSyncFailureKind,
     SlidingSyncFailureOrigin, SlidingSyncFailureRetryability, SlidingSyncFailureStage,
-    SlidingSyncHttpErrorSource, SlidingSyncHttpStatus, SlidingSyncHttpStatusClass,
-    SlidingSyncLifecycle, SlidingSyncMatrixErrorKind, SlidingSyncProvisionalHandoffBucket,
-    SlidingSyncRequestSchema, SlidingSyncSdkVersion, SyncDiagnosticsOwner,
+    SlidingSyncFailureVariant, SlidingSyncHttpErrorSource, SlidingSyncHttpStatus,
+    SlidingSyncHttpStatusClass, SlidingSyncLifecycle, SlidingSyncMatrixErrorKind,
+    SlidingSyncProvisionalHandoffBucket, SlidingSyncRequestSchema, SlidingSyncSdkVersion,
+    SyncDiagnosticsOwner,
 };
 pub use state_delta::build_state_delta;
 

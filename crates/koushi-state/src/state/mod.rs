@@ -130,7 +130,7 @@ pub use account_notifications::{
 };
 
 // ── Re-exports: sync ────────────────────────────────────────────────────────
-pub use sync::{SyncLifecycleStatus, SyncState};
+pub use sync::{SYNC_REASON_STALLED, SyncLifecycleStatus, SyncState};
 
 // ── Re-exports: auth failure vocabulary (#1268) ─────────────────────────────
 pub use auth_failure::{

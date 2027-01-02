@@ -146,6 +146,99 @@ pub enum SlidingSyncFailureStage {
     Supervisor,
 }
 
+/// Which SDK error a sync failure was (#2894).
+///
+/// `kind` groups many SDK variants (`sync_failed_internal` is everything that
+/// fits no other kind), so it cannot name the failing path. This tag does,
+/// with fixed tokens only: never the error's text, which can carry room,
+/// event and user identifiers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlidingSyncFailureVariant {
+    #[default]
+    None,
+    Http,
+    Timeout,
+    AuthenticationRequired,
+    InsufficientData,
+    StateStore,
+    EventCacheStore,
+    MediaStore,
+    CryptoStore,
+    NoOlmMachine,
+    Olm,
+    Megolm,
+    CrossProcessLock,
+    Serialization,
+    Identifier,
+    Url,
+    Io,
+    WrongRoomState,
+    ConcurrentRequestFailed,
+    Unknown,
+    EventCacheRoomNotFound,
+    EventCacheStorage,
+    EventCacheLock,
+    EventCacheClientDropped,
+    EventCacheStateConflict,
+    EventCacheLinkedChunk,
+    EventCacheInvalidEvent,
+    EventCacheOther,
+    SlidingSyncBadResponse,
+    SlidingSyncResponseTaskPanicked,
+    SlidingSyncResponseTaskCancelled,
+    SlidingSyncUploadTaskFailed,
+    SlidingSyncOther,
+    RoomListUnknownList,
+    RoomListRoomNotFound,
+    Supervisor,
+    Other,
+}
+
+impl SlidingSyncFailureVariant {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Http => "http",
+            Self::Timeout => "timeout",
+            Self::AuthenticationRequired => "authentication_required",
+            Self::InsufficientData => "insufficient_data",
+            Self::StateStore => "state_store",
+            Self::EventCacheStore => "event_cache_store",
+            Self::MediaStore => "media_store",
+            Self::CryptoStore => "crypto_store",
+            Self::NoOlmMachine => "no_olm_machine",
+            Self::Olm => "olm",
+            Self::Megolm => "megolm",
+            Self::CrossProcessLock => "cross_process_lock",
+            Self::Serialization => "serialization",
+            Self::Identifier => "identifier",
+            Self::Url => "url",
+            Self::Io => "io",
+            Self::WrongRoomState => "wrong_room_state",
+            Self::ConcurrentRequestFailed => "concurrent_request_failed",
+            Self::Unknown => "unknown",
+            Self::EventCacheRoomNotFound => "event_cache_room_not_found",
+            Self::EventCacheStorage => "event_cache_storage",
+            Self::EventCacheLock => "event_cache_lock",
+            Self::EventCacheClientDropped => "event_cache_client_dropped",
+            Self::EventCacheStateConflict => "event_cache_state_conflict",
+            Self::EventCacheLinkedChunk => "event_cache_linked_chunk",
+            Self::EventCacheInvalidEvent => "event_cache_invalid_event",
+            Self::EventCacheOther => "event_cache_other",
+            Self::SlidingSyncBadResponse => "sliding_sync_bad_response",
+            Self::SlidingSyncResponseTaskPanicked => "sliding_sync_response_task_panicked",
+            Self::SlidingSyncResponseTaskCancelled => "sliding_sync_response_task_cancelled",
+            Self::SlidingSyncUploadTaskFailed => "sliding_sync_upload_task_failed",
+            Self::SlidingSyncOther => "sliding_sync_other",
+            Self::RoomListUnknownList => "room_list_unknown_list",
+            Self::RoomListRoomNotFound => "room_list_room_not_found",
+            Self::Supervisor => "supervisor",
+            Self::Other => "other",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SlidingSyncHttpErrorSource {
@@ -212,10 +305,31 @@ pub struct SlidingSyncFailureDiagnostic {
     pub origin: SlidingSyncFailureOrigin,
     pub kind: SlidingSyncFailureKind,
     pub stage: SlidingSyncFailureStage,
+    pub variant: SlidingSyncFailureVariant,
     pub http_error_source: SlidingSyncHttpErrorSource,
     pub http_status: SlidingSyncHttpStatus,
     pub matrix_error_kind: SlidingSyncMatrixErrorKind,
     pub retryability: SlidingSyncFailureRetryability,
+}
+
+impl SlidingSyncFailureDiagnostic {
+    /// What this failure says about reaching the server: a response, even a
+    /// refusal, is an answer; a transport error or a 5xx (often a proxy's) is
+    /// none. `None`: the failure is not about the server.
+    fn server_reachable(&self) -> Option<bool> {
+        match self.http_error_source {
+            SlidingSyncHttpErrorSource::ServerResponse
+            | SlidingSyncHttpErrorSource::ResponseDecode => {
+                Some(self.http_status != SlidingSyncHttpStatus::ServerError)
+            }
+            SlidingSyncHttpErrorSource::Transport | SlidingSyncHttpErrorSource::Tls => Some(false),
+            SlidingSyncHttpErrorSource::None
+            | SlidingSyncHttpErrorSource::RequestBuild
+            | SlidingSyncHttpErrorSource::TokenRefresh
+            | SlidingSyncHttpErrorSource::Cached
+            | SlidingSyncHttpErrorSource::NotHttp => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
@@ -340,13 +454,19 @@ pub struct SlidingSyncDiagnosticsSnapshot {
     pub provisional_stopped_before_first_response: bool,
     pub provisional_to_normal_handoff_bucket: SlidingSyncProvisionalHandoffBucket,
     pub lifecycle: SlidingSyncLifecycle,
+    /// The current workers committed a response (#2894: cleared on every loss).
     pub connectivity_proven: bool,
+    /// The server answered when it was last asked. Reachability is not sync
+    /// progress: `/versions` can answer while every sync request fails, and a
+    /// refused sync request is an answer too.
+    pub server_reachable: bool,
     pub committed_generation: u64,
     pub last_success_age_bucket: DiagnosticAgeBucket,
     pub consecutive_failure_count: u64,
     pub last_failure_origin: SlidingSyncFailureOrigin,
     pub last_failure_kind: SlidingSyncFailureKind,
     pub last_failure_stage: SlidingSyncFailureStage,
+    pub last_failure_variant: SlidingSyncFailureVariant,
     pub last_http_error_source: SlidingSyncHttpErrorSource,
     pub last_http_status: SlidingSyncHttpStatus,
     pub last_matrix_error_kind: SlidingSyncMatrixErrorKind,
@@ -388,12 +508,14 @@ impl Default for SlidingSyncDiagnosticsSnapshot {
             provisional_to_normal_handoff_bucket: SlidingSyncProvisionalHandoffBucket::Never,
             lifecycle: SlidingSyncLifecycle::Stopped,
             connectivity_proven: false,
+            server_reachable: false,
             committed_generation: 0,
             last_success_age_bucket: DiagnosticAgeBucket::Never,
             consecutive_failure_count: 0,
             last_failure_origin: SlidingSyncFailureOrigin::None,
             last_failure_kind: SlidingSyncFailureKind::None,
             last_failure_stage: SlidingSyncFailureStage::None,
+            last_failure_variant: SlidingSyncFailureVariant::None,
             last_http_error_source: SlidingSyncHttpErrorSource::None,
             last_http_status: SlidingSyncHttpStatus::None,
             last_matrix_error_kind: SlidingSyncMatrixErrorKind::None,
@@ -600,11 +722,16 @@ impl SlidingSyncDiagnostics {
     pub fn sync_offline(&self, failure: SlidingSyncFailureDiagnostic) {
         self.update(|state| {
             state.snapshot.lifecycle = SlidingSyncLifecycle::Reconnecting;
+            state.snapshot.connectivity_proven = false;
+            if let Some(reachable) = failure.server_reachable() {
+                state.snapshot.server_reachable = reachable;
+            }
             state.snapshot.consecutive_failure_count =
                 state.snapshot.consecutive_failure_count.saturating_add(1);
             state.snapshot.last_failure_origin = failure.origin;
             state.snapshot.last_failure_kind = failure.kind;
             state.snapshot.last_failure_stage = failure.stage;
+            state.snapshot.last_failure_variant = failure.variant;
             state.snapshot.last_http_error_source = failure.http_error_source;
             state.snapshot.last_http_status = failure.http_status;
             state.snapshot.last_matrix_error_kind = failure.matrix_error_kind;
@@ -614,10 +741,39 @@ impl SlidingSyncDiagnostics {
         });
     }
 
+    /// #2894: the consecutive failures of the failing connection. The other
+    /// connection can prove a run `Running` again in between; that must not
+    /// hide how long this one has made no progress.
+    pub fn failures_without_progress(&self, failures: u32) {
+        self.update(|state| {
+            state.snapshot.consecutive_failure_count = state
+                .snapshot
+                .consecutive_failure_count
+                .max(u64::from(failures));
+        });
+    }
+
+    /// #2894: the workers run again after a failure. Nothing is committed yet.
+    /// `server_answered`: the restart waited for an answer of the server.
+    pub fn workers_restarted(&self, server_answered: bool) {
+        self.update(|state| {
+            state.snapshot.server_reachable |= server_answered;
+            state.snapshot.room_list_task_running = true;
+            state.snapshot.encryption_task_running = true;
+        });
+    }
+
+    /// #2894: the run ended after too many restarts without progress. The
+    /// failure itself is already recorded and counted.
+    pub fn gave_up(&self) {
+        self.update(|state| state.snapshot.lifecycle = SlidingSyncLifecycle::Failed);
+    }
+
     pub fn response_committed(&self, generation: u64, pos_present: bool) {
         self.update(|state| {
             state.snapshot.lifecycle = SlidingSyncLifecycle::Running;
             state.snapshot.connectivity_proven = true;
+            state.snapshot.server_reachable = true;
             state.snapshot.committed_generation = generation;
             state.snapshot.consecutive_failure_count = 0;
             state.snapshot.room_list_task_running = true;
@@ -630,11 +786,13 @@ impl SlidingSyncDiagnostics {
     pub fn failed(&self, failure: SlidingSyncFailureDiagnostic) {
         self.update(|state| {
             state.snapshot.lifecycle = SlidingSyncLifecycle::Failed;
+            state.snapshot.connectivity_proven = false;
             state.snapshot.consecutive_failure_count =
                 state.snapshot.consecutive_failure_count.saturating_add(1);
             state.snapshot.last_failure_origin = failure.origin;
             state.snapshot.last_failure_kind = failure.kind;
             state.snapshot.last_failure_stage = failure.stage;
+            state.snapshot.last_failure_variant = failure.variant;
             state.snapshot.last_http_error_source = failure.http_error_source;
             state.snapshot.last_http_status = failure.http_status;
             state.snapshot.last_matrix_error_kind = failure.matrix_error_kind;
@@ -647,6 +805,7 @@ impl SlidingSyncDiagnostics {
     pub fn stopped(&self) {
         self.update(|state| {
             state.snapshot.lifecycle = SlidingSyncLifecycle::Stopped;
+            state.snapshot.connectivity_proven = false;
             state.snapshot.room_list_task_running = false;
             state.snapshot.encryption_task_running = false;
         });

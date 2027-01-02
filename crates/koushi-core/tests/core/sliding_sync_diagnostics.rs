@@ -1,9 +1,9 @@
 use koushi_core::{
     DirectAccountDataSource, SlidingSyncDiagnostics, SlidingSyncDiscoveryDiagnostic,
     SlidingSyncFailureDiagnostic, SlidingSyncFailureKind, SlidingSyncFailureOrigin,
-    SlidingSyncFailureRetryability, SlidingSyncFailureStage, SlidingSyncHttpErrorSource,
-    SlidingSyncHttpStatus, SlidingSyncLifecycle, SlidingSyncMatrixErrorKind,
-    SlidingSyncProvisionalHandoffBucket, SlidingSyncSdkVersion,
+    SlidingSyncFailureRetryability, SlidingSyncFailureStage, SlidingSyncFailureVariant,
+    SlidingSyncHttpErrorSource, SlidingSyncHttpStatus, SlidingSyncLifecycle,
+    SlidingSyncMatrixErrorKind, SlidingSyncProvisionalHandoffBucket, SlidingSyncSdkVersion,
 };
 
 #[test]
@@ -43,6 +43,7 @@ fn snapshot_is_latest_wins_and_tracks_actionable_sync_failure() {
         origin: SlidingSyncFailureOrigin::RoomList,
         kind: SlidingSyncFailureKind::Auth,
         stage: SlidingSyncFailureStage::RoomListSlidingSync,
+        variant: SlidingSyncFailureVariant::Http,
         http_error_source: SlidingSyncHttpErrorSource::ServerResponse,
         http_status: SlidingSyncHttpStatus::BadRequest,
         matrix_error_kind: SlidingSyncMatrixErrorKind::BadJson,
@@ -63,6 +64,10 @@ fn snapshot_is_latest_wins_and_tracks_actionable_sync_failure() {
     assert_eq!(
         snapshot.last_failure_stage,
         SlidingSyncFailureStage::RoomListSlidingSync
+    );
+    assert_eq!(
+        snapshot.last_failure_variant,
+        SlidingSyncFailureVariant::Http
     );
     assert_eq!(
         snapshot.last_http_error_source,
@@ -102,6 +107,66 @@ fn snapshot_is_latest_wins_and_tracks_actionable_sync_failure() {
     assert!(recovered.pos_present);
     assert!(recovered.room_list_task_running);
     assert!(recovered.encryption_task_running);
+}
+
+/// #2894: reachability follows what the failure says about the server, and a
+/// failure count survives a commit of the other connection.
+#[test]
+fn snapshot_separates_reachability_from_progress_during_a_stall() {
+    let diagnostics = SlidingSyncDiagnostics::default();
+    let failure = |http_error_source, http_status| SlidingSyncFailureDiagnostic {
+        http_error_source,
+        http_status,
+        ..SlidingSyncFailureDiagnostic::default()
+    };
+    diagnostics.sync_started(7);
+    for (source, status, reachable) in [
+        (
+            SlidingSyncHttpErrorSource::ServerResponse,
+            SlidingSyncHttpStatus::BadRequest,
+            true,
+        ),
+        // Not about the server: what was known stays.
+        (
+            SlidingSyncHttpErrorSource::None,
+            SlidingSyncHttpStatus::None,
+            true,
+        ),
+        (
+            SlidingSyncHttpErrorSource::Transport,
+            SlidingSyncHttpStatus::None,
+            false,
+        ),
+        (
+            SlidingSyncHttpErrorSource::None,
+            SlidingSyncHttpStatus::None,
+            false,
+        ),
+        (
+            SlidingSyncHttpErrorSource::ServerResponse,
+            SlidingSyncHttpStatus::ServerError,
+            false,
+        ),
+    ] {
+        diagnostics.sync_offline(failure(source, status));
+        let snapshot = diagnostics.snapshot();
+        assert_eq!(
+            snapshot.server_reachable, reachable,
+            "{source:?} {status:?}"
+        );
+        assert!(!snapshot.connectivity_proven);
+    }
+    diagnostics.workers_restarted(false);
+    assert!(!diagnostics.snapshot().server_reachable);
+    diagnostics.workers_restarted(true);
+    assert!(diagnostics.snapshot().server_reachable);
+
+    diagnostics.response_committed(7, true);
+    diagnostics.sync_offline(SlidingSyncFailureDiagnostic::default());
+    diagnostics.failures_without_progress(3);
+    assert_eq!(diagnostics.snapshot().consecutive_failure_count, 3);
+    diagnostics.failures_without_progress(1);
+    assert_eq!(diagnostics.snapshot().consecutive_failure_count, 3);
 }
 
 #[test]

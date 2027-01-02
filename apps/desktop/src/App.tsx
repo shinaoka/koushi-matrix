@@ -8301,7 +8301,7 @@ function AccountContent({
       severity: "reconnecting" in snapshot.state.domain.sync ? "warning" : "error",
       title: t("sessionStatus.sync"),
       detail: syncStatus.ariaLabel,
-      retryable: false
+      retryable: syncStatus.offersRetry
     });
   }
   if (snapshot.state.domain.current_session_status.status === "failed") {
@@ -8881,6 +8881,8 @@ function AccountContent({
           onRetryRuntimeAlert={(kind) => {
             if (kind === "secureBackup") {
               runInBackground(retrySecureBackupInspection());
+            } else if (kind === "sync") {
+              runInBackground(restartSync());
             }
           }}
           settingsScope={settingsScope ?? "account"}
