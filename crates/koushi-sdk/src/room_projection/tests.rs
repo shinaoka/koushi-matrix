@@ -347,7 +347,16 @@ async fn remote_replacement_latest_case(unload: bool) {
         );
     }
 
-    let (latest, activity) = matrix_room_latest_event_projection(&room).await;
+    let (latest, activity) = matrix_room_latest_event_projection(&room, |source| {
+        let mentions = source.formatted_mentions.expect("replacement mentions");
+        assert_eq!(mentions.user_ids, ["@bob:example.invalid"]);
+        assert!(mentions.html.contains(">Bob</a>"));
+        crate::MatrixLatestEventText {
+            preview: source.preview.map(str::to_owned),
+            ..Default::default()
+        }
+    })
+    .await;
     let latest = latest.expect("latest replacement projection");
     assert_eq!(latest.event_id, "$original:example.invalid");
     assert_eq!(latest.sender_id.as_deref(), Some("@sender:example.invalid"));
@@ -358,11 +367,6 @@ async fn remote_replacement_latest_case(unload: bool) {
         latest.preview.as_deref(),
         Some("[Bob](https://matrix.to/#/@bob:example.invalid) after")
     );
-    let facts = latest
-        .formatted_mentions
-        .expect("replacement mention facts for Activity");
-    assert_eq!(facts.user_ids, ["@bob:example.invalid"]);
-    assert!(facts.html.contains(">Bob</a>"));
     assert!(!latest.has_reactions);
     assert_eq!(activity.map(|activity| activity.timestamp_ms), Some(42));
 }
@@ -456,7 +460,8 @@ async fn thread_reply_latest_event_carries_its_thread_root() {
         .await
         .expect("latest event update must be event-driven");
 
-    let (latest, _) = matrix_room_latest_event_projection(&room).await;
+    let (latest, _) =
+        matrix_room_latest_event_projection(&room, crate::MatrixLatestEventText::withheld).await;
     let latest = latest.expect("latest thread reply projection");
     assert_eq!(latest.event_id, "$reply:example.invalid");
     assert_eq!(latest.relation_type.as_deref(), Some("m.thread"));
@@ -933,10 +938,13 @@ async fn stale_server_counts_still_lose_to_a_matching_read_marker() {
     // not as an unrelated count mismatch.
     let mut projected_event_id = None;
     for _ in 0..100 {
-        projected_event_id = super::matrix_room_latest_event_projection(&room)
-            .await
-            .0
-            .map(|latest| latest.event_id);
+        projected_event_id = super::matrix_room_latest_event_projection(
+            &room,
+            crate::MatrixLatestEventText::withheld,
+        )
+        .await
+        .0
+        .map(|latest| latest.event_id);
         if projected_event_id.is_some() {
             break;
         }
@@ -1195,8 +1203,7 @@ fn unread_diagnostic_snapshot_rejects_private_synthetic_inputs() {
         sender_id: Some("@user:example.invalid".to_owned()),
         sender_label: None,
         sender_avatar_mxc_uri: None,
-        formatted_body: None,
-        formatted_mentions: None,
+        preview_formulas: Vec::new(),
         preview: Some("secret message".to_owned()),
         message_text: Some("secret message".to_owned()),
         timestamp_ms: 42,
@@ -1253,8 +1260,7 @@ fn test_latest_event(event_id: &str) -> crate::MatrixRoomLatestEventSummary {
         sender_id: None,
         sender_label: None,
         sender_avatar_mxc_uri: None,
-        formatted_body: None,
-        formatted_mentions: None,
+        preview_formulas: Vec::new(),
         preview: None,
         message_text: None,
         timestamp_ms: 42,

@@ -410,7 +410,8 @@ async fn localized_projection_matches_full_recomputation_and_acknowledges() {
     let authoritative = Arc::new(AtomicBool::new(false));
     let diagnostics = crate::SlidingSyncDiagnostics::default();
     let mut reconciliation = LiveRoomListReconciliation::default();
-    let mut projection_state = RoomListProjectionState::new();
+    let mut projection_state =
+        RoomListProjectionState::new(crate::room::normalization::present_latest_event_text);
     let mut traced = RoomListTraceLedgers::default();
     let mut invalidation = RoomListProjectionInvalidation::default();
     invalidation.mark_full();
@@ -500,7 +501,8 @@ async fn localized_projection_matches_full_recomputation_and_acknowledges() {
         "room-list projection must not decode persisted event bytes"
     );
 
-    let mut full_state = RoomListProjectionState::new();
+    let mut full_state =
+        RoomListProjectionState::new(crate::room::normalization::present_latest_event_text);
     let mut full_traced = RoomListTraceLedgers::default();
     let mut full_invalidation = RoomListProjectionInvalidation::default();
     full_invalidation.mark_full();
@@ -569,7 +571,8 @@ async fn localized_projection_matches_full_recomputation_and_acknowledges() {
     )
     .await;
     assert!(matches!(reset_ack, RoomListReconcileAck::Reconciled { .. }));
-    let mut fresh_state = RoomListProjectionState::new();
+    let mut fresh_state =
+        RoomListProjectionState::new(crate::room::normalization::present_latest_event_text);
     let mut fresh_traced = RoomListTraceLedgers::default();
     let mut fresh_reconciliation = LiveRoomListReconciliation::default();
     let (fresh_action_tx, mut fresh_action_rx) = mpsc::channel(8);
@@ -705,7 +708,8 @@ async fn live_observer_incremental_equivalence_covers_room_list_facts() {
     let authoritative = Arc::new(AtomicBool::new(false));
     let diagnostics = crate::SlidingSyncDiagnostics::default();
     let mut reconciliation = LiveRoomListReconciliation::default();
-    let mut state = RoomListProjectionState::new();
+    let mut state =
+        RoomListProjectionState::new(crate::room::normalization::present_latest_event_text);
     let mut traced = RoomListTraceLedgers::default();
     let mut warm = RoomListProjectionInvalidation::default();
     warm.mark_full();
@@ -791,7 +795,8 @@ async fn live_observer_incremental_equivalence_covers_room_list_facts() {
                 $label
             );
 
-            let mut full_state = RoomListProjectionState::new();
+            let mut full_state =
+                RoomListProjectionState::new(crate::room::normalization::present_latest_event_text);
             let mut full_traced = RoomListTraceLedgers::default();
             let mut full_invalidation = RoomListProjectionInvalidation::default();
             full_invalidation.mark_full();
@@ -1107,7 +1112,8 @@ async fn live_observer_incremental_equivalence_covers_room_list_facts() {
     assert!(matches!(ack, RoomListReconcileAck::Reconciled { .. }));
     assert!(state.counters().room_projections >= 1);
     assert!(state.counters().space_projections >= 1);
-    let mut fresh_state = RoomListProjectionState::new();
+    let mut fresh_state =
+        RoomListProjectionState::new(crate::room::normalization::present_latest_event_text);
     let mut fresh_traced = RoomListTraceLedgers::default();
     let mut fresh_invalidation = RoomListProjectionInvalidation::default();
     fresh_invalidation.mark_full();

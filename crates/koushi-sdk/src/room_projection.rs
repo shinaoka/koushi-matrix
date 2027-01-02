@@ -33,11 +33,14 @@ use std::{
 };
 use thiserror::Error;
 
+mod activity;
 mod cache;
+mod summary;
 
+pub use activity::RecentActivity;
 pub use cache::{
     RoomListFact, RoomListProjectionCounters, RoomListProjectionInvalidation,
-    RoomListProjectionResult, RoomListProjectionState,
+    RoomListProjectionResult, RoomListProjectionState, RoomListSummaryMemory,
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -165,18 +168,58 @@ pub fn formatted_message_html(
     (formatted.format == MessageFormat::Html).then_some(formatted.body.as_str())
 }
 
+/// The text of a room's latest event as it was sent. It lives only while a
+/// [`PresentLatestEventText`] reads it.
+#[derive(Clone, Copy)]
+pub struct MatrixLatestEventSource<'a> {
+    /// The body, or a placeholder for an event that has none.
+    pub preview: Option<&'a str>,
+    /// See [`MatrixRoomLatestEventSummary::message_text`].
+    pub message_text: Option<&'a str>,
+    /// `None` for anything that is not an HTML message.
+    pub formatted_body: Option<&'a str>,
+    pub formatted_mentions: Option<&'a MatrixFormattedMentions>,
+}
+
+/// What a summary keeps of the text of a room's latest event (#2918): its
+/// spoilers are hidden and its length is bounded.
+#[derive(Clone, Default, Eq, PartialEq)]
+pub struct MatrixLatestEventText {
+    pub preview: Option<String>,
+    pub preview_formulas: Vec<koushi_state::PreviewFormula>,
+    pub message_text: Option<String>,
+}
+
+impl MatrixLatestEventText {
+    /// Keep no text, for a caller that shows none.
+    pub fn withheld(_: MatrixLatestEventSource<'_>) -> Self {
+        Self::default()
+    }
+
+    fn show_in(self, summary: MatrixRoomLatestEventSummary) -> MatrixRoomLatestEventSummary {
+        MatrixRoomLatestEventSummary {
+            preview: self.preview,
+            preview_formulas: self.preview_formulas,
+            message_text: self.message_text,
+            ..summary
+        }
+    }
+}
+
+/// How the application presents the text of a latest event. It must hide the
+/// spoilers before it cuts the text: a spoiler that lost its end would show.
+pub type PresentLatestEventText = fn(MatrixLatestEventSource<'_>) -> MatrixLatestEventText;
+
 #[derive(Clone, Eq, PartialEq)]
 pub struct MatrixRoomLatestEventSummary {
     pub event_id: String,
     pub sender_id: Option<String>,
     pub sender_label: Option<String>,
     pub sender_avatar_mxc_uri: Option<String>,
+    /// Presented text: see [`MatrixLatestEventText`].
     pub preview: Option<String>,
-    /// HTML of the message the preview was read from, so Core can hide its
-    /// spoiler spans (#2515). `None` for anything that is not an HTML message.
-    pub formatted_body: Option<String>,
-    pub formatted_mentions: Option<MatrixFormattedMentions>,
-    /// #1427: the decrypted body when the latest event is a plain text message this
+    pub preview_formulas: Vec<koushi_state::PreviewFormula>,
+    /// #1427: the decrypted text, presented as well, when the latest event is a plain text message this
     /// device can read, and `None` for anything else. The room-list `preview` above is
     /// a display value that may be a localized placeholder ("Unable to decrypt
     /// message", "Message deleted") or a non-message event type, so it cannot be used
@@ -215,10 +258,6 @@ impl fmt::Debug for MatrixRoomLatestEventSummary {
                 &self.sender_avatar_mxc_uri.as_ref().map(|_| "MxcUri(..)"),
             )
             .field("preview", &self.preview.as_ref().map(|_| "Preview(..)"))
-            .field(
-                "formatted_body",
-                &self.formatted_body.as_ref().map(|_| "FormattedBody(..)"),
-            )
             .field(
                 "message_text",
                 &self.message_text.as_ref().map(|_| "MessageText(..)"),
@@ -2681,7 +2720,7 @@ async fn matrix_room_list_snapshot_from_rooms(
     rooms: impl IntoIterator<Item = matrix_sdk::Room>,
     ledger: &mut SdkUnreadTraceLedger,
 ) -> MatrixRoomListSnapshot {
-    let mut state = cache::RoomListProjectionState::new();
+    let mut state = cache::RoomListProjectionState::new(MatrixLatestEventText::withheld);
     let invalidation = cache::RoomListProjectionInvalidation::full_rebuild();
     state
         .project(
@@ -2885,6 +2924,7 @@ pub(super) fn matrix_room_name_placeholder(
     clippy::too_many_arguments,
     reason = "pre-existing internal signature; grouping its inputs is a separate refactor"
 )]
+#[cfg(test)]
 pub(super) fn matrix_room_list_room_from_counts(
     room_id: String,
     display_name: String,
@@ -2905,16 +2945,12 @@ pub(super) fn matrix_room_list_room_from_counts(
     is_encrypted: bool,
     joined_members: u64,
 ) -> MatrixRoomListRoom {
-    let marker_covers_latest =
-        !marked_unread && read_marker_matches_latest(&latest_event, &fully_read_event_id);
-    let marker_covers_latest = marker_covers_latest
-        || (!marked_unread
-            && read_marker_matches_latest(&latest_event, &private_read_receipt_event_id));
-    let (unread_count, notification_count, highlight_count) = if marker_covers_latest {
-        (0, 0, 0)
-    } else {
-        (unread_messages, notification_count, highlight_count)
-    };
+    let (unread_count, notification_count, highlight_count) = counts_after_read_marker(
+        (unread_messages, notification_count, highlight_count),
+        marked_unread,
+        &latest_event,
+        [&fully_read_event_id, &private_read_receipt_event_id],
+    );
     MatrixRoomListRoom {
         display_name_placeholder: None,
         room_id,
@@ -2934,6 +2970,20 @@ pub(super) fn matrix_room_list_room_from_counts(
         is_encrypted,
         joined_members,
     }
+}
+
+/// A read marker on the latest event means that nothing is unread.
+fn counts_after_read_marker(
+    counts: (u64, u64, u64),
+    marked_unread: bool,
+    latest_event: &Option<MatrixRoomLatestEventSummary>,
+    read_markers: [&Option<String>; 2],
+) -> (u64, u64, u64) {
+    let covered = !marked_unread
+        && read_markers
+            .into_iter()
+            .any(|marker| read_marker_matches_latest(latest_event, marker));
+    if covered { (0, 0, 0) } else { counts }
 }
 
 fn read_marker_matches_latest(
@@ -3034,20 +3084,76 @@ fn matrix_timeline_event_relation(
     (relation_type, relation_event_id)
 }
 
+/// What a list shows of a room's latest event.
+#[derive(Default)]
+struct MatrixLatestEventFacts {
+    summary: Option<MatrixRoomLatestEventSummary>,
+    /// The event's own conversation activity.
+    activity: Option<MatrixConversationActivity>,
+    /// The event is an edit of a message that is not stored.
+    original_missing: bool,
+}
+
+impl MatrixLatestEventFacts {
+    fn new(
+        summary: Option<MatrixRoomLatestEventSummary>,
+        activity: Option<MatrixConversationActivity>,
+    ) -> Self {
+        Self {
+            summary,
+            activity,
+            original_missing: false,
+        }
+    }
+}
+
 async fn matrix_room_latest_remote_event_projection(
     room: &matrix_sdk::Room,
     timeline_event: matrix_sdk::deserialized_responses::TimelineEvent,
-    cached_conversation_activity: Option<MatrixConversationActivity>,
+    previous: Option<&MatrixRoomLatestEventSummary>,
+    present: PresentLatestEventText,
     profile_lookups: &mut u64,
-) -> (
-    Option<MatrixRoomLatestEventSummary>,
-    Option<MatrixConversationActivity>,
-) {
+) -> MatrixLatestEventFacts {
     let is_redacted = matrix_timeline_event_is_redacted(&timeline_event);
     let replacement_target = {
         let (relation_type, relation_event_id) = matrix_timeline_event_relation(&timeline_event);
         (relation_type.as_deref() == Some("m.replace")).then_some(relation_event_id)
     };
+
+    // An edit keeps the identity, time and relations of its message. When the
+    // summary already shows that message, only the text is new, and the
+    // original need not be looked up in the history. A local echo lacks some
+    // of these facts, and has no converted content either.
+    let known_original = replacement_target
+        .as_ref()
+        .and_then(Option::as_deref)
+        .and_then(|target| {
+            previous.filter(|previous| {
+                !is_redacted
+                    && previous.event_id == target
+                    && previous.content_converted
+                    && !previous.is_redacted
+            })
+        });
+    if let Some(original) = known_original {
+        let edit =
+            matrix_sdk_ui::timeline::TimelineItemContent::from_event(room, timeline_event.clone())
+                .await;
+        let text = matrix_latest_event_text(
+            edit.as_ref(),
+            matrix_replacement_mentions(&timeline_event),
+            present,
+        );
+        let activity = matrix_conversation_activity_source(
+            original.event_type.as_deref().unwrap_or_default(),
+            original.relation_type.as_deref(),
+        )
+        .map(|source| MatrixConversationActivity {
+            timestamp_ms: original.timestamp_ms,
+            source,
+        });
+        return MatrixLatestEventFacts::new(Some(text.show_in(original.clone())), activity);
+    }
 
     let mut replacement_mentions = None;
     let (identity_event, preview_content, facts_content) = if is_redacted {
@@ -3057,10 +3163,13 @@ async fn matrix_room_latest_remote_event_projection(
         (timeline_event, content.clone(), content)
     } else if let Some(relation_event_id) = replacement_target.flatten() {
         let Some(original_event) = matrix_room_event_by_id(room, &relation_event_id).await else {
-            return (None, cached_conversation_activity);
+            return MatrixLatestEventFacts {
+                original_missing: true,
+                ..Default::default()
+            };
         };
         if matrix_timeline_event_is_redacted(&original_event) {
-            return (None, cached_conversation_activity);
+            return MatrixLatestEventFacts::default();
         }
         let original_event_type = matrix_timeline_event_type(&original_event);
         let (original_relation_type, _) = matrix_timeline_event_relation(&original_event);
@@ -3070,7 +3179,7 @@ async fn matrix_room_latest_remote_event_projection(
         )
         .is_none()
         {
-            return (None, cached_conversation_activity);
+            return MatrixLatestEventFacts::default();
         }
 
         let facts_content =
@@ -3079,19 +3188,7 @@ async fn matrix_room_latest_remote_event_projection(
         let preview_content =
             matrix_sdk_ui::timeline::TimelineItemContent::from_event(room, timeline_event.clone())
                 .await;
-        // The SDK's content-only conversion keeps the replacement msgtype but
-        // drops its mentions. Read the full final set from m.new_content.
-        use matrix_sdk::ruma::events::room::message::{Relation, RoomMessageEventContent};
-        if let Ok(Some(content)) = timeline_event
-            .raw()
-            .get_field::<RoomMessageEventContent>("content")
-            && let Some(Relation::Replacement(edit)) = content.relates_to
-        {
-            replacement_mentions = MatrixFormattedMentions::from_message(
-                &edit.new_content.msgtype,
-                edit.new_content.mentions.as_ref(),
-            );
-        }
+        replacement_mentions = matrix_replacement_mentions(&timeline_event);
         (original_event, preview_content, facts_content)
     } else {
         let content =
@@ -3104,7 +3201,7 @@ async fn matrix_room_latest_remote_event_projection(
         .event_id()
         .map(|event_id| event_id.to_string())
     else {
-        return (None, cached_conversation_activity);
+        return MatrixLatestEventFacts::default();
     };
     let sender = identity_event.sender();
     let timestamp_ms = identity_event
@@ -3153,43 +3250,22 @@ async fn matrix_room_latest_remote_event_projection(
     // profile events (for example m.room.member display-name/avatar changes)
     // must not replace a real conversation event there.
     if !is_redacted && conversation_activity.is_none() {
-        return (None, cached_conversation_activity);
+        return MatrixLatestEventFacts::default();
     }
+    // A redacted event has no body to read, whatever the preview says.
+    let text = matrix_latest_event_text(
+        preview_content.as_ref().filter(|_| !is_redacted),
+        replacement_mentions,
+        present,
+    );
     let latest_event = MatrixRoomLatestEventSummary {
         event_id,
         sender_id: sender.map(|sender| sender.to_string()),
         sender_label,
         sender_avatar_mxc_uri,
-        preview: (!is_redacted)
-            .then(|| {
-                preview_content
-                    .as_ref()
-                    .and_then(matrix_latest_event_preview)
-            })
-            .flatten(),
-        formatted_body: preview_content
-            .as_ref()
-            .filter(|_| !is_redacted)
-            .and_then(|content| content.as_message())
-            .and_then(|message| formatted_message_html(message.msgtype()))
-            .map(str::to_owned),
-        formatted_mentions: replacement_mentions.or_else(|| {
-            preview_content
-                .as_ref()
-                .filter(|_| !is_redacted)
-                .and_then(|content| content.as_message())
-                .and_then(|message| {
-                    MatrixFormattedMentions::from_message(message.msgtype(), message.mentions())
-                })
-        }),
-        // A redacted event has no body to read, whatever the preview says.
-        message_text: (!is_redacted)
-            .then(|| {
-                preview_content
-                    .as_ref()
-                    .and_then(matrix_latest_event_message_text)
-            })
-            .flatten(),
+        preview: None,
+        preview_formulas: Vec::new(),
+        message_text: None,
         timestamp_ms,
         event_type,
         relation_type,
@@ -3203,9 +3279,47 @@ async fn matrix_room_latest_remote_event_projection(
         has_reactions: false,
         is_redacted,
     };
-    (
-        Some(latest_event),
-        newest_conversation_activity(cached_conversation_activity, conversation_activity),
+    MatrixLatestEventFacts::new(Some(text.show_in(latest_event)), conversation_activity)
+}
+
+fn matrix_latest_event_text(
+    content: Option<&matrix_sdk_ui::timeline::TimelineItemContent>,
+    replacement_mentions: Option<MatrixFormattedMentions>,
+    present: PresentLatestEventText,
+) -> MatrixLatestEventText {
+    let message = content.and_then(|content| content.as_message());
+    let mentions = replacement_mentions.or_else(|| {
+        message.and_then(|message| {
+            MatrixFormattedMentions::from_message(message.msgtype(), message.mentions())
+        })
+    });
+    present(MatrixLatestEventSource {
+        preview: content.and_then(matrix_latest_event_preview).as_deref(),
+        message_text: content
+            .and_then(matrix_latest_event_message_text)
+            .as_deref(),
+        formatted_body: message.and_then(|message| formatted_message_html(message.msgtype())),
+        formatted_mentions: mentions.as_ref(),
+    })
+}
+
+/// The SDK's content-only conversion keeps the replacement msgtype but drops
+/// its mentions. Read the full final set from m.new_content.
+fn matrix_replacement_mentions(
+    timeline_event: &matrix_sdk::deserialized_responses::TimelineEvent,
+) -> Option<MatrixFormattedMentions> {
+    use matrix_sdk::ruma::events::room::message::{Relation, RoomMessageEventContent};
+    let content = timeline_event
+        .raw()
+        .get_field::<RoomMessageEventContent>("content")
+        .ok()
+        .flatten()?;
+    let Some(Relation::Replacement(edit)) = content.relates_to else {
+        return None;
+    };
+    MatrixFormattedMentions::from_message(
+        &edit.new_content.msgtype,
+        edit.new_content.mentions.as_ref(),
     )
 }
 
@@ -3252,15 +3366,12 @@ fn matrix_local_latest_event_projection(
     event_id: Option<&str>,
     value: &matrix_sdk::latest_events::LocalLatestEventValue,
     sender_id: Option<String>,
-    cached_conversation_activity: Option<MatrixConversationActivity>,
-) -> (
-    Option<MatrixRoomLatestEventSummary>,
-    Option<MatrixConversationActivity>,
-) {
+    present: PresentLatestEventText,
+) -> MatrixLatestEventFacts {
     let (_, event_type) = value.content.raw();
     let relation_type = matrix_local_latest_event_relation_type(&value.content);
     if relation_type.as_deref() == Some("m.replace") {
-        return (None, cached_conversation_activity);
+        return MatrixLatestEventFacts::default();
     }
     let timestamp_ms = u64::from(value.timestamp.get());
     let conversation_activity =
@@ -3271,24 +3382,19 @@ fn matrix_local_latest_event_projection(
             }
         });
     if conversation_activity.is_none() {
-        return (None, cached_conversation_activity);
+        return MatrixLatestEventFacts::default();
     }
     let Some(event_id) = event_id else {
-        return (
-            None,
-            newest_conversation_activity(cached_conversation_activity, conversation_activity),
-        );
+        return MatrixLatestEventFacts::new(None, conversation_activity);
     };
-    let (preview, formatted_mentions) = matrix_local_latest_event_preview(&value.content);
     let latest_event = MatrixRoomLatestEventSummary {
         event_id: event_id.to_owned(),
         sender_id: sender_id.clone(),
         sender_label: sender_id,
         sender_avatar_mxc_uri: None,
-        preview,
-        formatted_body: matrix_local_latest_event_formatted_body(&value.content),
-        formatted_mentions,
-        message_text: matrix_local_latest_event_message_text(&value.content),
+        preview: None,
+        preview_formulas: Vec::new(),
+        message_text: None,
         timestamp_ms,
         event_type: Some(event_type.to_owned()),
         relation_type,
@@ -3302,67 +3408,74 @@ fn matrix_local_latest_event_projection(
         has_reactions: false,
         is_redacted: false,
     };
-    (
-        Some(latest_event),
-        newest_conversation_activity(cached_conversation_activity, conversation_activity),
-    )
+    let text = matrix_local_latest_event_text(&value.content, present);
+    MatrixLatestEventFacts::new(Some(text.show_in(latest_event)), conversation_activity)
 }
 
 #[cfg(test)]
 async fn matrix_room_latest_event_projection(
     room: &matrix_sdk::Room,
+    present: PresentLatestEventText,
 ) -> (
     Option<MatrixRoomLatestEventSummary>,
     Option<MatrixConversationActivity>,
 ) {
-    let mut profile_lookups = 0;
-    matrix_room_latest_event_projection_counted(room, &mut profile_lookups).await
+    matrix_room_listen_to_latest_event(room).await;
+    let stored = match activity::read_newest_activity(room, &[]).await {
+        Some(matrix_sdk::event_cache::RFindMapOutcome::Found(fact)) => Some(fact.activity),
+        _ => None,
+    };
+    let latest =
+        matrix_room_latest_event_facts(room, room.latest_event(), None, present, &mut 0).await;
+    (
+        latest.summary,
+        newest_conversation_activity(stored, latest.activity),
+    )
 }
 
-async fn matrix_room_latest_event_projection_counted(
-    room: &matrix_sdk::Room,
-    profile_lookups: &mut u64,
-) -> (
-    Option<MatrixRoomLatestEventSummary>,
-    Option<MatrixConversationActivity>,
-) {
-    let client = room.client();
-    if let Some(latest_events) = client.latest_events().await {
+/// Have the SDK keep the latest event of the room. Repeating this is free.
+async fn matrix_room_listen_to_latest_event(room: &matrix_sdk::Room) {
+    if let Some(latest_events) = room.client().latest_events().await {
         let _ = latest_events.listen_to_room(room.room_id()).await;
     }
-    let cached_conversation_activity = matrix_room_cached_conversation_activity(room).await;
-    let latest_event = room.latest_event();
+}
+
+/// The preview of a room's latest event, and that event's own conversation
+/// activity. `previous` is the preview shown so far.
+async fn matrix_room_latest_event_facts(
+    room: &matrix_sdk::Room,
+    latest_event: matrix_sdk::latest_events::LatestEventValue,
+    previous: Option<&MatrixRoomLatestEventSummary>,
+    present: PresentLatestEventText,
+    profile_lookups: &mut u64,
+) -> MatrixLatestEventFacts {
+    use matrix_sdk::latest_events::LatestEventValue;
+    let own_user_id = || room.client().user_id().map(|user_id| user_id.to_string());
     match latest_event {
-        matrix_sdk::latest_events::LatestEventValue::Remote(timeline_event) => {
+        LatestEventValue::Remote(timeline_event) => {
             matrix_room_latest_remote_event_projection(
                 room,
                 timeline_event,
-                cached_conversation_activity,
+                previous,
+                present,
                 profile_lookups,
             )
             .await
         }
-        matrix_sdk::latest_events::LatestEventValue::LocalHasBeenSent { event_id, value } => {
+        LatestEventValue::LocalHasBeenSent { event_id, value } => {
             matrix_local_latest_event_projection(
                 Some(event_id.as_str()),
                 &value,
-                room.client().user_id().map(|user_id| user_id.to_string()),
-                cached_conversation_activity,
+                own_user_id(),
+                present,
             )
         }
-        matrix_sdk::latest_events::LatestEventValue::LocalIsSending(value) => {
-            matrix_local_latest_event_projection(
-                None,
-                &value,
-                room.client().user_id().map(|user_id| user_id.to_string()),
-                cached_conversation_activity,
-            )
+        LatestEventValue::LocalIsSending(value) => {
+            matrix_local_latest_event_projection(None, &value, own_user_id(), present)
         }
-        matrix_sdk::latest_events::LatestEventValue::None
-        | matrix_sdk::latest_events::LatestEventValue::RemoteInvite { .. }
-        | matrix_sdk::latest_events::LatestEventValue::LocalCannotBeSent(_) => {
-            (None, cached_conversation_activity)
-        }
+        LatestEventValue::None
+        | LatestEventValue::RemoteInvite { .. }
+        | LatestEventValue::LocalCannotBeSent(_) => MatrixLatestEventFacts::default(),
     }
 }
 
@@ -3385,27 +3498,6 @@ fn matrix_timeline_event_is_redacted(
 
 /// Stored chunks the cached-activity lookup may read on an unloaded room.
 const CACHED_ACTIVITY_MAX_STORED_CHUNKS: usize = 2;
-
-async fn matrix_room_cached_conversation_activity(
-    room: &matrix_sdk::Room,
-) -> Option<MatrixConversationActivity> {
-    let (event_cache, _drop_handles) = room
-        .client()
-        .event_cache()?
-        .room(room.room_id())
-        .await
-        .ok()?;
-    // #2614: an unloaded room keeps nothing in memory; read its persisted
-    // tail transiently (a bounded number of stored chunks, never resident).
-    event_cache
-        .rfind_map_event_with_store_by(
-            CACHED_ACTIVITY_MAX_STORED_CHUNKS,
-            matrix_conversation_activity_from_timeline_event,
-        )
-        .await
-        .ok()
-        .flatten()
-}
 
 fn matrix_conversation_activity_from_timeline_event(
     timeline_event: &matrix_sdk::deserialized_responses::TimelineEvent,
@@ -3541,42 +3633,25 @@ fn matrix_message_text_from_msgtype(
     }
 }
 
-/// The body of a local echo that is a plain text message, for the same reason as
-/// [`matrix_latest_event_message_text`].
-fn matrix_local_latest_event_message_text(
+/// The text of a local echo, for the same reasons as in
+/// [`matrix_latest_event_text`].
+fn matrix_local_latest_event_text(
     content: &matrix_sdk::store::SerializableEventContent,
-) -> Option<String> {
-    let content: matrix_sdk::ruma::events::AnyMessageLikeEventContent =
-        content.deserialize().ok()?;
-    match content {
-        matrix_sdk::ruma::events::AnyMessageLikeEventContent::RoomMessage(message) => {
-            matrix_message_text_from_msgtype(&message.msgtype, message.body())
-        }
-        _ => None,
-    }
-}
-
-fn matrix_local_latest_event_preview(
-    content: &matrix_sdk::store::SerializableEventContent,
-) -> (Option<String>, Option<MatrixFormattedMentions>) {
-    match content.deserialize() {
-        Ok(matrix_sdk::ruma::events::AnyMessageLikeEventContent::RoomMessage(message)) => (
-            Some(message.body().to_owned()),
-            MatrixFormattedMentions::from_message(&message.msgtype, message.mentions.as_ref()),
-        ),
-        _ => (None, None),
-    }
-}
-
-fn matrix_local_latest_event_formatted_body(
-    content: &matrix_sdk::store::SerializableEventContent,
-) -> Option<String> {
-    match content.deserialize() {
-        Ok(matrix_sdk::ruma::events::AnyMessageLikeEventContent::RoomMessage(message)) => {
-            formatted_message_html(&message.msgtype).map(str::to_owned)
-        }
-        _ => None,
-    }
+    present: PresentLatestEventText,
+) -> MatrixLatestEventText {
+    let Ok(matrix_sdk::ruma::events::AnyMessageLikeEventContent::RoomMessage(message)) =
+        content.deserialize()
+    else {
+        return MatrixLatestEventText::default();
+    };
+    let mentions =
+        MatrixFormattedMentions::from_message(&message.msgtype, message.mentions.as_ref());
+    present(MatrixLatestEventSource {
+        preview: Some(message.body()),
+        message_text: matrix_message_text_from_msgtype(&message.msgtype, message.body()).as_deref(),
+        formatted_body: formatted_message_html(&message.msgtype),
+        formatted_mentions: mentions.as_ref(),
+    })
 }
 
 async fn matrix_room_tags(room: &matrix_sdk::Room) -> MatrixRoomTags {

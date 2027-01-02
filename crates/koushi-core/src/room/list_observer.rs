@@ -4,7 +4,7 @@ use super::actor::{
 };
 use super::normalization::{
     normalize_invites, normalize_rooms_with_previous, normalize_spaces, normalize_user_profiles,
-    replace_known_room_ids,
+    present_latest_event_text, replace_known_room_ids,
 };
 use crate::direct_message_classification::{DirectAccountDataSource, DirectClassificationState};
 use crate::executor;
@@ -611,6 +611,39 @@ fn record_direct_event_stream_closed(state: &DirectClassificationState) {
     );
 }
 
+/// What the room summaries retain, and how many of them know their newest
+/// conversation event (#2918).
+fn record_summary_memory(memory: koushi_sdk::RoomListSummaryMemory) {
+    record(
+        DiagnosticEvent::new(DiagnosticLevel::Debug, "core.room", "room_summaries")
+            .field(DiagnosticField::count("rooms", memory.rooms))
+            .field(DiagnosticField::count(
+                "retained_bytes",
+                memory.retained_bytes,
+            ))
+            .field(DiagnosticField::count(
+                "activity_known",
+                memory.activity_known,
+            ))
+            .field(DiagnosticField::count(
+                "activity_proven_empty",
+                memory.activity_proven_empty,
+            ))
+            .field(DiagnosticField::count(
+                "activity_behind_gap",
+                memory.activity_behind_gap,
+            ))
+            .field(DiagnosticField::count(
+                "activity_beyond_limit",
+                memory.activity_beyond_limit,
+            ))
+            .field(DiagnosticField::count(
+                "activity_unknown",
+                memory.activity_unknown,
+            )),
+    );
+}
+
 fn observe_all_entries(
     entries: &eyeball_im::Vector<matrix_sdk_ui::room_list_service::RoomListItem>,
     invalidation: &mut RoomListProjectionInvalidation,
@@ -823,6 +856,7 @@ fn observe_room_updates(
                 invalidate_timeline_event(room_id, event_type.as_deref(), invalidation);
             }
         }
+        invalidation.observe_timeline(room_id, update.timeline.limited, &update.timeline.events);
         for event in &update.account_data {
             let event_type = raw_event_type(event);
             invalidate_account_data_event(room_id, event_type.as_deref(), invalidation);
@@ -917,7 +951,7 @@ impl PendingRoomUpdates {
     fn mark_lagged(&mut self) {
         self.lagged = true;
         self.projection_required = true;
-        self.invalidation.mark_full();
+        self.invalidation.mark_lagged();
     }
 
     async fn finish_side_effects(
@@ -1278,7 +1312,7 @@ async fn run_live_room_list_observation_with_sources(
     // #1915: session-owned trace dedup. This task is created per session start
     // and dropped on restart, so its ledgers die with the session they describe.
     let mut traced = RoomListTraceLedgers::default();
-    let mut projection_state = RoomListProjectionState::new();
+    let mut projection_state = RoomListProjectionState::new(present_latest_event_text);
     // Invalidation hints that arrive on a wake which does not itself project
     // (for example account-data/timeline base updates without state changes)
     // are kept here and drained into the next projection.
@@ -1706,6 +1740,7 @@ async fn run_live_room_list_observation_with_sources(
 
                 base_wake_count = base_wake_count.saturating_add(1);
                 if base_wake_count.is_power_of_two() {
+                    record_summary_memory(projection_state.memory());
                     record(
                         DiagnosticEvent::new(
                             DiagnosticLevel::Debug,
@@ -2513,5 +2548,7 @@ impl RoomActor {
 
 #[cfg(test)]
 mod projection_cache_tests;
+#[cfg(test)]
+mod read_budget_tests;
 #[cfg(test)]
 mod tests;

@@ -638,26 +638,22 @@ async fn run_crawl_turn(
             result = async {
                 if let Some(gap) = gap_to_resolve.take() {
                     turn.counts.interrupted_requests = 1;
-                    let gap_started = std::time::Instant::now();
-                    let gap_before = koushi_sdk::persisted_read_sample(&session).await;
-                    let outcome = koushi_sdk::resolve_persisted_gap(
-                        &session,
-                        &checkpoint.room_id,
-                        &gap,
-                        batch_size as u16,
-                    )
-                    .await;
-                    let gap_after = koushi_sdk::persisted_read_sample(&session).await;
-                    koushi_sdk::record_persisted_read_delta(
+                    let outcome = koushi_sdk::measure_history_reads(
                         HistoryOrigin::GapRepair,
-                        gap_before,
-                        gap_after,
-                        gap_started.elapsed(),
-                        outcome
-                            .as_ref()
-                            .map_or(0, |outcome| outcome.counts.server_events),
-                    );
-                    let outcome = outcome.map_err(|_| ())?;
+                        koushi_sdk::resolve_persisted_gap(
+                            &session,
+                            &checkpoint.room_id,
+                            &gap,
+                            batch_size as u16,
+                        ),
+                        |outcome| {
+                            outcome
+                                .as_ref()
+                                .map_or(0, |outcome| outcome.counts.server_events)
+                        },
+                    )
+                    .await
+                    .map_err(|_| ())?;
                     turn.counts.interrupted_requests = 0;
                     turn.counts.server += outcome.counts;
                     resolved = Some(outcome.transition);

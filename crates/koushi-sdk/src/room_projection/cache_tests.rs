@@ -154,7 +154,7 @@ async fn full_projection(
     super::MatrixRoomListSnapshot,
     std::collections::BTreeMap<String, super::MatrixRoomAccessFacts>,
 ) {
-    let mut state = RoomListProjectionState::new();
+    let mut state = RoomListProjectionState::new(crate::MatrixLatestEventText::withheld);
     let mut invalidation = RoomListProjectionInvalidation::default();
     invalidation.mark_full();
     let result = state
@@ -176,7 +176,7 @@ async fn duplicate_and_reorder_do_no_sdk_work_and_space_membership_is_localized(
         let space_id = room_id!("!space:example.invalid");
         let own = client.user_id().expect("own user").to_owned();
         let direct = direct_targets(true);
-        let mut state = RoomListProjectionState::new();
+        let mut state = RoomListProjectionState::new(crate::MatrixLatestEventText::withheld);
         let mut ledger = SdkUnreadTraceLedger::default();
         let mut invalidation = RoomListProjectionInvalidation::default();
         invalidation.mark_full();
@@ -292,7 +292,7 @@ async fn localized_room_change_projects_only_that_room_for_varying_counts() {
         let changed_id = room_id!("!changed:example.invalid");
         let own = client.user_id().expect("own user").to_owned();
         let direct = direct_targets(true);
-        let mut state = RoomListProjectionState::new();
+        let mut state = RoomListProjectionState::new(crate::MatrixLatestEventText::withheld);
         let mut ledger = SdkUnreadTraceLedger::default();
         let mut invalidation = RoomListProjectionInvalidation::default();
         invalidation.mark_full();
@@ -339,8 +339,8 @@ async fn localized_room_change_projects_only_that_room_for_varying_counts() {
         assert_eq!(counters.membership_enumerations, 0, "count={count}");
         assert_eq!(counters.profile_lookups, 0, "count={count}");
         assert_eq!(
-            counters.receipt_reads, 2,
-            "count={count}: changed room only"
+            counters.receipt_reads, 0,
+            "count={count}: a rename does not touch the receipts"
         );
         assert_eq!(counters.invite_projections, 0, "count={count}");
     }
@@ -402,7 +402,7 @@ async fn incremental_projection_matches_full_recomputation_for_each_invalidation
         .await;
 
     let direct = direct_targets(true);
-    let mut state = RoomListProjectionState::new();
+    let mut state = RoomListProjectionState::new(crate::MatrixLatestEventText::withheld);
     let mut ledger = SdkUnreadTraceLedger::default();
     let mut invalidation = RoomListProjectionInvalidation::default();
     invalidation.mark_full();
@@ -710,7 +710,7 @@ async fn warm_state(
     client: &Client,
     direct: &MatrixDirectTargetsByRoom,
 ) -> (RoomListProjectionState, SdkUnreadTraceLedger) {
-    let mut state = RoomListProjectionState::new();
+    let mut state = RoomListProjectionState::new(crate::MatrixLatestEventText::withheld);
     let mut ledger = SdkUnreadTraceLedger::default();
     let mut invalidation = RoomListProjectionInvalidation::default();
     invalidation.mark_full();

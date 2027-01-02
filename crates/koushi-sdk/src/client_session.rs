@@ -154,6 +154,7 @@ impl MatrixClientStoreConfig {
         &self,
         builder: matrix_sdk::ClientBuilder,
     ) -> matrix_sdk::ClientBuilder {
+        crate::history_reads::observe_persisted_reads();
         let sqlite_config = matrix_sdk::SqliteStoreConfig::new(&self.path)
             .pool_max_size(DESKTOP_SQLITE_STORE_POOL_MAX_SIZE)
             .key(Some(self.key.expose_key()));

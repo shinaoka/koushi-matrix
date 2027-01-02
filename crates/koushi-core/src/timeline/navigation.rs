@@ -24,10 +24,7 @@ use koushi_protocol::failure::{CoreFailure, TimelineFailureKind};
 use koushi_protocol::ids::{
     RequestId, TimelineBatchId, TimelineGeneration, TimelineKey, TimelineKind,
 };
-use koushi_sdk::{
-    MatrixLiveTailRefreshOutcome as LiveTailRefreshOutcome, persisted_read_sample,
-    record_persisted_read_delta,
-};
+use koushi_sdk::MatrixLiveTailRefreshOutcome as LiveTailRefreshOutcome;
 
 // BEGIN GENERATED SIBLING IMPORTS
 use super::actor::{TimelineActor, TimelineActorControl, TimelineActorMessage};
@@ -1581,13 +1578,11 @@ impl TimelineActor {
         let actor_tx = self.msg_tx.clone();
         let account_work = self.account_work.clone();
         let focused_cache = self.focused_cache.clone();
-        let session = self.session.clone();
         let task = executor::spawn(async move {
             let completion = Box::pin(Self::paginate_once_for(
                 request_id,
                 key,
                 timeline,
-                session,
                 event_tx,
                 timeline_actor_generations,
                 actor_generation,
@@ -1621,7 +1616,6 @@ impl TimelineActor {
         request_id: RequestId,
         key: TimelineKey,
         timeline: Arc<Timeline>,
-        session: Arc<koushi_sdk::MatrixClientSession>,
         event_tx: broadcast::Sender<CoreEvent>,
         timeline_actor_generations: Arc<TimelineActorGenerationGate>,
         actor_generation: u64,
@@ -1667,28 +1661,21 @@ impl TimelineActor {
                 None,
             );
             let paginate_started = Some(startup_trace::now());
-            let read_started = std::time::Instant::now();
-            let read_before = persisted_read_sample(&session).await;
             // #1239: bound the SDK await so a stalled relationship request can
             // never leave the pane in `Paginating` for the life of the timeline.
-            // Diagnostic sampling stays outside this timeout so it cannot turn
-            // a successful pagination into a timeout.
             let trace_started = Some(std::time::Instant::now());
-            let outcome = Box::pin(bounded_paginate_with(TIMELINE_PAGINATION_TIMEOUT, async {
+            let paginate = bounded_paginate_with(TIMELINE_PAGINATION_TIMEOUT, async {
                 match direction {
                     PaginationDirection::Backward => timeline.paginate_backwards(event_count).await,
                     PaginationDirection::Forward => timeline.paginate_forwards(event_count).await,
                 }
-            }))
-            .await;
-            let read_after = persisted_read_sample(&session).await;
-            record_persisted_read_delta(
+            });
+            let outcome = Box::pin(koushi_sdk::measure_history_reads(
                 HistoryOrigin::Pagination,
-                read_before,
-                read_after,
-                read_started.elapsed(),
-                0,
-            );
+                paginate,
+                |_| 0,
+            ))
+            .await;
             trace_timeline_paginate(
                 "sdk_finish",
                 request_id,

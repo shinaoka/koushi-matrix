@@ -1251,16 +1251,12 @@ export function checkSdkRoomManagementMethods() {
 
 export function checkSdkJoinedRoomListDirectDetection() {
   const rule = "sdk.room_projection.async_direct_detection";
-  const cache = readRustSource("crates/koushi-sdk/src/room_projection/cache.rs");
-  const bodies = [
-    ["project_room_full", rustItemBody(cache, "async fn project_room_full")],
-    ["project_room_direct_fields", rustItemBody(cache, "async fn project_room_direct_fields")],
-  ];
+  // New and changed rooms share one implementation (#2918).
+  const name = "project_room_direct_fields";
+  const body = rustItemBody(readRustSource("crates/koushi-sdk/src/room_projection/summary.rs"), `async fn ${name}`);
   const failures = [];
-  for (const [name, body] of bodies) {
-    for (const fragment of ["room.is_direct().await", "unwrap_or_else(|_| room.is_dm())"]) {
-      if (!body?.includes(fragment)) failures.push(sourceContractFailure(rule, `${name} is missing ${fragment}`));
-    }
+  for (const fragment of ["room.is_direct().await", "unwrap_or_else(|_| room.is_dm())"]) {
+    if (!body?.includes(fragment)) failures.push(sourceContractFailure(rule, `${name} is missing ${fragment}`));
   }
   return failures;
 }
@@ -1271,8 +1267,9 @@ export function checkSdkJoinedRoomListAvoidsFullMemberScans() {
   const cache = readRustSource("crates/koushi-sdk/src/room_projection/cache.rs");
   const body = [
     rustItemBody(projection, "async fn matrix_room_list_snapshot_from_rooms"),
-    rustItemBody(cache, "async fn project_room_full"),
     rustItemBody(cache, "async fn project_space_full"),
+    // Every per-fact patch of a room.
+    readRustSource("crates/koushi-sdk/src/room_projection/summary.rs"),
   ].filter(Boolean).join("\n");
   const failures = [];
   if (!body.includes("room.joined_members_count()")) {
@@ -1411,6 +1408,7 @@ const sdkLibrarySourcePaths = [
   "src/client_session.rs",
   "src/contact_security.rs",
   "src/e2ee.rs",
+  "src/history_reads.rs",
   "src/image_packs.rs",
   "src/lib.rs",
   "src/login_store.rs",

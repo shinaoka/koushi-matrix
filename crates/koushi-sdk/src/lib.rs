@@ -27,8 +27,10 @@ pub use contact_security::{
 };
 
 mod e2ee;
+mod history_reads;
 mod image_packs;
 
+pub use history_reads::{attribute_history_reads, measure_history_reads};
 pub use image_packs::{
     LEGACY_ROOM_EMOTES_STATE_TYPE, MAX_IMAGE_PACK_UPLOAD_BYTES, ROOM_IMAGE_PACK_STATE_TYPE,
     USER_EMOTES_ACCOUNT_DATA_TYPE, add_image_to_pack, build_sticker_event_content,
@@ -195,19 +197,20 @@ pub use room_projection::{
     MatrixActiveMemberSnapshot, MatrixAllowTarget, MatrixAllowTargetKind,
     MatrixCachedDirectAccountData, MatrixConversationActivity, MatrixConversationActivitySource,
     MatrixDirectTargetsByRoom, MatrixFormattedMentions, MatrixInvitePreview,
-    MatrixRestrictedCompleteness, MatrixRoomAccessFacts, MatrixRoomLatestEventSummary,
-    MatrixRoomListError, MatrixRoomListRoom, MatrixRoomListSnapshot, MatrixRoomListSpace,
-    MatrixRoomMemberRoleOption, MatrixRoomMemberSummary, MatrixRoomTagInfo, MatrixRoomTagKind,
-    MatrixRoomTags, MatrixSpaceMemberEntry, MatrixSpaceMemberRoleOption,
-    MatrixSpaceMembersProjection, MatrixUserProfile, RoomListFact, RoomListProjectionCounters,
-    RoomListProjectionInvalidation, RoomListProjectionResult, RoomListProjectionState,
-    SdkUnreadTraceLedger, cached_direct_account_data_targets_by_room,
-    direct_account_data_targets_by_room, formatted_message_html, matrix_invite_previews_from_rooms,
-    matrix_is_joined_verified_space, matrix_room_access_facts, matrix_room_is_dm,
-    matrix_room_join_rule_or_default, matrix_space_members_projection,
-    room_attention_summary_from_counts, room_attention_summary_from_room, room_list_snapshot,
-    room_list_snapshot_blocking, room_list_snapshot_from_sdk_rooms,
-    room_list_snapshot_from_sdk_rooms_with_direct_targets,
+    MatrixLatestEventSource, MatrixLatestEventText, MatrixRestrictedCompleteness,
+    MatrixRoomAccessFacts, MatrixRoomLatestEventSummary, MatrixRoomListError, MatrixRoomListRoom,
+    MatrixRoomListSnapshot, MatrixRoomListSpace, MatrixRoomMemberRoleOption,
+    MatrixRoomMemberSummary, MatrixRoomTagInfo, MatrixRoomTagKind, MatrixRoomTags,
+    MatrixSpaceMemberEntry, MatrixSpaceMemberRoleOption, MatrixSpaceMembersProjection,
+    MatrixUserProfile, PresentLatestEventText, RecentActivity, RoomListFact,
+    RoomListProjectionCounters, RoomListProjectionInvalidation, RoomListProjectionResult,
+    RoomListProjectionState, RoomListSummaryMemory, SdkUnreadTraceLedger,
+    cached_direct_account_data_targets_by_room, direct_account_data_targets_by_room,
+    formatted_message_html, matrix_invite_previews_from_rooms, matrix_is_joined_verified_space,
+    matrix_room_access_facts, matrix_room_is_dm, matrix_room_join_rule_or_default,
+    matrix_space_members_projection, room_attention_summary_from_counts,
+    room_attention_summary_from_room, room_list_snapshot, room_list_snapshot_blocking,
+    room_list_snapshot_from_sdk_rooms, room_list_snapshot_from_sdk_rooms_with_direct_targets,
     room_list_snapshot_from_sdk_rooms_with_invites, timeline_event_thread_root,
 };
 
@@ -225,11 +228,10 @@ pub use search::{
     cached_invalid_replacement_ids, cached_redacted_event_ids, index_room_events_now,
     index_room_events_now_for_origin, index_room_events_now_for_origin_committed,
     live_search_batch_delay, live_search_pending_deadlines, merge_room_index,
-    merge_room_index_for_origin, persisted_event_read_diagnostics, persisted_read_sample,
-    persisted_room_event_page, persisted_room_event_page_validated, record_persisted_read_delta,
-    resolve_cached_message, resolve_persisted_gap, search_message_candidates,
-    search_message_candidates_blocking, search_message_candidates_scoped,
-    validate_persisted_room_cursor,
+    merge_room_index_for_origin, persisted_event_read_diagnostics, persisted_room_event_page,
+    persisted_room_event_page_validated, resolve_cached_message, resolve_persisted_gap,
+    search_message_candidates, search_message_candidates_blocking,
+    search_message_candidates_scoped, validate_persisted_room_cursor,
 };
 
 pub use sync::{

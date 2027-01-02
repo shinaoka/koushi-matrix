@@ -2653,3 +2653,44 @@ top of `cce4ab7fd`, with no upstream sync and no behaviour change.
   with the next sync (#1677).
 - **Two SDK tests failed on the earlier pins** because they contradict the #1714
   fix above. The counts are right; the stale expected values are corrected.
+
+## 2027-01-02 (#2918): each read of the event store counts for who asked
+
+The event store had three counters for all its readers together. A caller that
+wanted its own share took the difference around its work, and got the reads of
+every task that ran at the same time as well.
+
+The fork branch `koushi/2918-read-origins` (one commit, `42cd24092`, on top of
+`318128ce5`, the pin of #2903) adds:
+
+- `matrix_sdk_base::event_cache::store::read_attribution`: a task-local origin,
+  captured when the store is called and carried into the SQLite closure. Each
+  read is recorded once, when it ends, also if it found nothing, failed or was
+  cancelled. The snapshot has the calls per origin and operation, rows, bytes,
+  event bodies opened, chunks read again, and time. It has a fixed size and
+  knows no identifier; repeated chunks are told apart by a hash with a random
+  key per store.
+- `EventCacheStoreLock::persisted_read_attribution()` reads the snapshot without
+  the store lock, and `set_persisted_read_observer` passes each record to the
+  embedder.
+- Origins for the SDK's own work: sync, latest event, receipts, late decryption,
+  live indexing, pinned events, shrinking, pagination and gap repair.
+- `RoomEventCache::rfind_map_event_until_gap_by` and `RFindMapOutcome` are
+  public. They say whether a walk found an event or met a gap, the start of the
+  room or its limit. The fork-only `rfind_map_event_with_store_by` of #2614,
+  which answered `None` for the last three, is gone.
+
+What is stored, and when, does not change. Consumer:
+`crates/koushi-sdk/src/history_reads.rs` and the room summaries. Retire it when
+upstream counts the reads of its stores by caller.
+
+Upstreaming intent: none for the counts. The distinction of `RFindMapOutcome`
+already exists upstream as a private type. Nothing has been opened.
+
+**Found on the way, not changed:** `listen_to_updates` in
+`crates/matrix-sdk/src/latest_events/mod.rs` treats every `recv` error of its
+three broadcast channels as a closed channel, `Lagged` included, and its task
+stops. The room-info channel holds 500 updates. A sync that changes more rooms
+than that can therefore end the computation of latest events for the rest of the
+session. The #2918 budget test delivers its 1,000 rooms in parts of 50 for this
+reason.

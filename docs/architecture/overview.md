@@ -2983,6 +2983,74 @@ every room that received sync, shrink on last subscriber drop); this desktop
 divergence is opt-in on the fork and documented in
 [SDK feedback](../upstream/matrix-rust-sdk-feedback.md).
 
+### Room summaries and history reads (#2918)
+
+The room list does not need the history of a room to follow it. Owner:
+`RoomListProjectionState` in `crates/koushi-sdk/src/room_projection/`, one per
+session, held by the room-list observation task and dropped with it.
+
+- **Summary.** One `CachedRoom` per joined room: the values the list shows, the
+  text of the latest event as it is presented, the IDs and times of at most four recent conversation
+  events, and at most sixteen recently redacted event IDs. It holds no timeline
+  handle, subscription, media or event, so the history budget above can unload
+  the room, and a summary does not grow with its room's history. Nothing of it
+  is stored on disk. Rooms leave with the joined set.
+- **Presented text.** Core's `present_latest_event_text` reads a message once,
+  when its summary is made. It hides the spoilers of the whole message, then
+  cuts the text to 4,097 characters; the other order would show a spoiler that
+  lost its end. The summary keeps that text for the list (`preview`) and for
+  notifications (`message_text`), and neither the HTML nor the hidden text. The
+  bound is one past the 4,096 characters that MCP returns; a digest takes 4,000.
+  Both still see that there was more.
+- **Patches.** An invalidation names facts, and a room is patched for each fact
+  on its own: receipts and counts; name, avatar, topic and tags; members;
+  parent Spaces; latest event. `RoomSignature::adopt` takes over only the fields
+  of the patched facts, from the signature read before the first await, so a
+  change that lands during a patch is seen by the next wake. The latest event is
+  compared by a digest of its whole value: an edit, a decryption and a redaction
+  keep the event ID.
+- **Conversation activity.** The observer passes on the conversation events,
+  redactions and gaps of each sync, merged in order per wake. The list orders by
+  the last event of the timeline, not by the largest timestamp. What a summary
+  knows is one of: known, proven empty, behind a gap, beyond the read limit,
+  unresolved, failed. Only the last two lead to a read.
+- **When the history is read.** At most two stored chunks, transiently, when no
+  sync can answer: a room not seen in this session, a redaction of every
+  remembered event, a late decryption of a remembered event, a latest event that
+  disappeared, a changed latest event of a room without known activity, missed
+  syncs (one question per room), a move of the SDK's latest event that no sync
+  explains (a redaction or a message that came with a live-tail refresh or a
+  back-pagination), and a failed read, at the next change of its room. In a room
+  known to be unencrypted the SDK's latest event answers instead. An edit takes
+  the facts of its message from the preview it replaces; only an edit of a
+  message that is not shown looks that message up. The same question is not
+  asked twice at the same boundary.
+- **When the SDK goes back.** If its latest event moves to an older event, to
+  none, or is redacted in place, and no sync told why, the summary forgets every
+  readable event from the one it left down to the new one. An event in between
+  that could not be read stays only until the history answers. What came after
+  the event it left stays, as the SDK may not have seen it yet. A sticker is no
+  conversation activity, but it counts as such a move if it is older.
+- **Known limits.** When a gap is filled with nothing but messages that cannot be
+  decrypted, no sync and no latest event tells the summary, so the room keeps its
+  place until its next message. The same holds when a message that cannot be
+  decrypted is redacted without a sync telling. A late decryption that changes
+  the order of the list but no preview shows with the next update of the list.
+- **Single owner.** All of this runs inside one projection at a time, on the
+  observation task. Requests that arrive meanwhile are merged into the next one,
+  and no result can arrive from an older one.
+- **Attribution.** Every read of the event store is counted once, where it is
+  done, for the innermost origin that asked (`attribute_history_reads`; the
+  SDK's own tasks name theirs), with the outer origin as its caller. Reads
+  without an origin count as `unknown`, so the origins always add up to the
+  store's work. Empty and failed reads count. The ledger has a fixed size and
+  holds counts only. Reads at startup and during sync are told apart by taking
+  the difference of two snapshots.
+- **Budgets.** `list_observer/read_budget_tests.rs` drives the observer's
+  invalidation over a SQLite store: 1,000 evicted rooms need no history for
+  receipts, renames, avatars, tags, Space relations, repeated requests and a new
+  message. `read_budget_tests/recovery.rs` bounds each read listed above.
+
 ### Displayed room history limit (#2713)
 
 Scrolling back loads history into the SDK event cache, the SDK timeline and
