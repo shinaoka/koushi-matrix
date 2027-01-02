@@ -135,10 +135,12 @@ export function findLeafCrateBoundaryViolations(root) {
   const testkitManifest = read(root, "crates/koushi-core-testkit/Cargo.toml");
   const searchManifest = read(root, "crates/koushi-search/Cargo.toml");
   const mediaManifest = read(root, "crates/koushi-media/Cargo.toml");
+  const projectionManifest = read(root, "crates/koushi-core-projection/Cargo.toml");
   const ci = read(root, ".github/workflows/ci.yml") ?? "";
   const storeSources = rustSources(root, "crates/koushi-store/src");
   const searchSources = rustSources(root, "crates/koushi-search/src");
   const mediaSources = rustSources(root, "crates/koushi-media/src");
+  const projectionSources = rustSources(root, "crates/koushi-core-projection/src");
   const coreSources = rustSources(root, "crates/koushi-core/src");
   const qaSources = rustSources(root, "crates/koushi-qa/src");
   const coreActorSources = coreSources.filter(([relativePath]) =>
@@ -161,7 +163,7 @@ export function findLeafCrateBoundaryViolations(root) {
   if (defaultMembers.includes('"crates/koushi-core-testkit"')) {
     violations.push("koushi-core-testkit must not be a default workspace member");
   }
-  for (const member of ["crates/koushi-search", "crates/koushi-media"]) {
+  for (const member of ["crates/koushi-search", "crates/koushi-media", "crates/koushi-core-projection"]) {
     if (!workspace.includes(`"${member}"`)) {
       violations.push(`workspace member missing: ${member}`);
     }
@@ -206,15 +208,20 @@ export function findLeafCrateBoundaryViolations(root) {
     "nix",
     "windows-sys"
   ];
-  for (const [leaf, manifest] of [
-    ["koushi-search", searchManifest],
-    ["koushi-media", mediaManifest]
+  // #2899: the projection rules read protocol DTOs, which the other leaves may not.
+  const projectionForbiddenDependencies = pureLeafForbiddenDependencies.filter(
+    (dependency) => dependency !== "koushi-protocol"
+  );
+  for (const [leaf, manifest, forbidden] of [
+    ["koushi-search", searchManifest, pureLeafForbiddenDependencies],
+    ["koushi-media", mediaManifest, pureLeafForbiddenDependencies],
+    ["koushi-core-projection", projectionManifest, projectionForbiddenDependencies]
   ]) {
     if (manifest === null) {
       violations.push(`missing crates/${leaf}/Cargo.toml`);
       continue;
     }
-    for (const dependency of pureLeafForbiddenDependencies) {
+    for (const dependency of forbidden) {
       if (manifestHasDependency(manifest, dependency)) {
         violations.push(`${leaf} has forbidden dependency: ${dependency}`);
       }
@@ -223,7 +230,8 @@ export function findLeafCrateBoundaryViolations(root) {
   const pureLeafForbiddenTokens = ["matrix_sdk", "tauri::", "tokio::", "std::fs", "PathBuf"];
   for (const [leaf, sources] of [
     ["koushi-search", searchSources],
-    ["koushi-media", mediaSources]
+    ["koushi-media", mediaSources],
+    ["koushi-core-projection", projectionSources]
   ]) {
     for (const [relativePath, source] of sources) {
       for (const token of pureLeafForbiddenTokens) {
@@ -248,6 +256,14 @@ export function findLeafCrateBoundaryViolations(root) {
   for (const required of ["pub struct ImageKind", "pub fn image_kind"]) {
     if (!mediaSources.some(([, source]) => source.includes(required))) {
       violations.push(`koushi-media definition missing: ${required}`);
+    }
+  }
+  if (!projectionSources.some(([, source]) => source.includes("pub fn build_state_delta"))) {
+    violations.push("koushi-core-projection definition missing: pub fn build_state_delta");
+  }
+  for (const [relativePath, source] of coreSources) {
+    if (/\bfn\s+build_state_delta\s*\(/u.test(source)) {
+      violations.push(`state delta implementation remains in Core: ${relativePath}`);
     }
   }
   if (fs.existsSync(path.join(root, "crates/koushi-core/src/cached_image.rs"))) {

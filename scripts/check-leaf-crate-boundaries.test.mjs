@@ -29,7 +29,7 @@ function fixture() {
   write(
     root,
     "Cargo.toml",
-    '[workspace]\nmembers = ["crates/koushi-store", "crates/koushi-core", "crates/koushi-core-testkit", "crates/koushi-search", "crates/koushi-media", "crates/koushi-qa"]\ndefault-members = ["crates/koushi-store", "crates/koushi-core"]\n'
+    '[workspace]\nmembers = ["crates/koushi-store", "crates/koushi-core", "crates/koushi-core-testkit", "crates/koushi-search", "crates/koushi-media", "crates/koushi-core-projection", "crates/koushi-qa"]\ndefault-members = ["crates/koushi-store", "crates/koushi-core"]\n'
   );
   write(
     root,
@@ -56,6 +56,16 @@ function fixture() {
     root,
     "crates/koushi-media/src/lib.rs",
     "pub struct ImageKind;\npub fn image_kind() {}\n"
+  );
+  write(
+    root,
+    "crates/koushi-core-projection/Cargo.toml",
+    '[package]\nname = "koushi-core-projection"\n[dependencies]\nkoushi-protocol = { path = "../koushi-protocol" }\nkoushi-state = { path = "../koushi-state" }\n'
+  );
+  write(
+    root,
+    "crates/koushi-core-projection/src/state_delta.rs",
+    "pub fn build_state_delta() {}\n"
   );
   write(
     root,
@@ -217,6 +227,36 @@ test("detects pure search/media dependency and classifier ownership violations",
   assert(violations.includes("cached image classifier remains in koushi-core"));
   assert(violations.some((item) => item.includes("image kind classifier function remains in Core")));
   assert(violations.includes("Core renderable thumbnails must use koushi-media image_kind"));
+});
+
+test("detects projection dependencies on Core and a state delta left in Core", () => {
+  const root = fixture();
+  fs.appendFileSync(
+    path.join(root, "crates/koushi-core-projection/Cargo.toml"),
+    'koushi-core = { path = "../koushi-core" }\n'
+  );
+  fs.writeFileSync(
+    path.join(root, "crates/koushi-core-projection/src/state_delta.rs"),
+    "pub fn bad() { tokio::spawn(async {}); }\n"
+  );
+  write(root, "crates/koushi-core/src/state_delta.rs", "pub fn build_state_delta() {}\n");
+
+  const violations = findLeafCrateBoundaryViolations(root);
+  assert(violations.includes("koushi-core-projection has forbidden dependency: koushi-core"));
+  assert(!violations.some((item) => item.includes("forbidden dependency: koushi-protocol")));
+  assert(
+    violations.some((item) =>
+      item.includes("koushi-core-projection source contains forbidden token tokio::")
+    )
+  );
+  assert(
+    violations.includes("koushi-core-projection definition missing: pub fn build_state_delta")
+  );
+  assert(
+    violations.includes(
+      "state delta implementation remains in Core: crates/koushi-core/src/state_delta.rs"
+    )
+  );
 });
 
 test("detects Core runtime reverse edges, concrete child construction, and misplaced owners", () => {
