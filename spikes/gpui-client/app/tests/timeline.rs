@@ -8,7 +8,7 @@ use gpui_kit::{
     component::Root, div, px,
 };
 use koushi_gpui_bridge::{
-    Bridge,
+    Bridge, BridgeMsg,
     protocol::{
         AccountKey, ReadStateFailureKind, TimelineBatchId, TimelineDiff, TimelineEvent,
         TimelineGeneration, TimelineItem, TimelineItemId, TimelineKey, TimelineNavigationSnapshot,
@@ -41,7 +41,11 @@ impl Render for Frame {
     }
 }
 
+#[path = "timeline/status_anchor.rs"]
+mod status_anchor;
+
 struct Harness {
+    updates: futures::channel::mpsc::UnboundedSender<BridgeMsg>,
     store: Entity<Store>,
     view: Entity<TimelineView>,
     media: Entity<MediaCache>,
@@ -82,7 +86,8 @@ fn open<'a>(
         std::env::temp_dir().join(format!("koushi-gpui-timeline-{tag}-{}", std::process::id()));
     let (bridge, rx) = Bridge::start(dir.clone()).unwrap();
     drop(rx);
-    let store = cx.new(|cx| Store::new(bridge, futures::stream::pending(), cx));
+    let (updates, messages) = futures::channel::mpsc::unbounded();
+    let store = cx.new(|cx| Store::new(bridge, messages, cx));
     let media = cx.new(|_| MediaCache::new(store.clone()));
     let key = TimelineKey::room(
         AccountKey("@me:example.invalid".into()),
@@ -101,6 +106,7 @@ fn open<'a>(
         Root::new(frame, window, cx)
     });
     let mut harness = Harness {
+        updates,
         store,
         view: view.unwrap(),
         media,
