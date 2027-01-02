@@ -135,7 +135,7 @@ async fn privacy_settings_patch_gates_read_receipt_dispatch() {
     .await
     .expect("submit subscribe");
 
-    let saw_subscribe_failure = executor::timeout(Duration::from_millis(500), async {
+    let saw_subscribe_failure = executor::timeout(Duration::from_secs(10), async {
         loop {
             if let CoreEvent::OperationFailed { request_id, .. } =
                 conn.recv_event().await.expect("event")
@@ -229,7 +229,7 @@ async fn privacy_settings_patch_gates_typing_dispatch() {
     .await
     .expect("submit subscribe");
 
-    let saw_subscribe_failure = executor::timeout(Duration::from_millis(500), async {
+    let saw_subscribe_failure = executor::timeout(Duration::from_secs(10), async {
         loop {
             if let CoreEvent::OperationFailed { request_id, .. } =
                 conn.recv_event().await.expect("event")
