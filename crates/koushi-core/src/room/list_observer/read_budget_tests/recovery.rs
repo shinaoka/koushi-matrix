@@ -81,7 +81,7 @@ fn a_redacted_newest_message_is_looked_up_once() {
             let redaction = factory(&id)
                 .redaction(&*seeded_event_id(0, redacted))
                 .event_id(
-                    &OwnedEventId::try_from(format!("$redacts{redacted}:example.invalid")).unwrap(),
+                    OwnedEventId::try_from(format!("$redacts{redacted}:example.invalid")).unwrap(),
                 );
             fixture
                 .sync([JoinedRoomBuilder::new(&id).add_timeline_event(redaction)])
@@ -111,7 +111,7 @@ fn redacting_a_message_that_syncs_brought_needs_no_history() {
         let message = |name: &str, time: u64| {
             factory(&id)
                 .text_msg(name)
-                .event_id(&OwnedEventId::try_from(format!("${name}:example.invalid")).unwrap())
+                .event_id(OwnedEventId::try_from(format!("${name}:example.invalid")).unwrap())
                 .server_ts(timestamp(time))
         };
         fixture
@@ -161,7 +161,7 @@ fn an_edit_changes_the_preview_and_nothing_else() {
                 let event = factory(&id)
                     .text_msg(format!("* {edit}"))
                     .edit(
-                        &seeded_event_id(index, newest_seeded()),
+                        seeded_event_id(index, newest_seeded()),
                         RoomMessageEventContent::text_plain(edit).into(),
                     )
                     .event_id(&edit_id)
@@ -305,7 +305,7 @@ fn a_gap_is_met_once_and_keeps_what_was_known() {
                 .set_timeline_prev_batch("before")
                 .add_timeline_event(
                     factory(&id)
-                        .reaction(&seeded_event_id(0, 0), "+1")
+                        .reaction(seeded_event_id(0, 0), "+1")
                         .event_id(event_id!("$reaction:example.invalid")),
                 )])
             .await;
@@ -759,7 +759,7 @@ fn summaries_hold_rooms_and_not_their_history() {
                     factory(&id)
                         .text_msg(format!("seeded {}", event % 10))
                         .event_id(
-                            &OwnedEventId::try_from(format!(
+                            OwnedEventId::try_from(format!(
                                 "$more{index:02}-{event:02}:example.invalid"
                             ))
                             .unwrap(),

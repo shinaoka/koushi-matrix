@@ -106,7 +106,7 @@ fn store_directory() -> tempfile::TempDir {
 /// Every other room is encrypted. There, the newest conversation event may be
 /// one that the SDK's latest event leaves out.
 fn is_encrypted(index: usize) -> bool {
-    index % 2 == 0
+    index.is_multiple_of(2)
 }
 
 impl Fixture {
@@ -391,7 +391,7 @@ async fn seed_history(client: &Client, index: usize) {
                 .map(|position| {
                     let event = chunk * EVENTS_PER_CHUNK + position;
                     f.text_msg(format!("seeded {event}"))
-                        .event_id(&seeded_event_id(index, event))
+                        .event_id(seeded_event_id(index, event))
                         .server_ts(timestamp(1_000 * index as u64 + event + 1))
                         .into_event()
                 })
@@ -507,7 +507,7 @@ fn warm_summaries_of_evicted_rooms_need_no_history_for_ordinary_changes() {
             )
             .unwrap();
             fixture
-                .sync([JoinedRoomBuilder::new(&room_id(202)).add_account_data(tags)])
+                .sync([JoinedRoomBuilder::new(room_id(202)).add_account_data(tags)])
                 .await;
             fixture.project_updates().await;
             fixture.project_observed().await;
