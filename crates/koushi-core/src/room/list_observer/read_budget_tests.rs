@@ -12,7 +12,7 @@ use koushi_sdk::{
 use koushi_state::SessionInfo;
 use matrix_sdk::{
     Client,
-    linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update},
+    linked_chunk::{ChunkContent, ChunkIdentifier, LinkedChunkId, Position, Update},
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId, UInt, event_id,
         events::receipt::{ReceiptThread, ReceiptType},
@@ -21,15 +21,20 @@ use matrix_sdk::{
     test_utils::mocks::MatrixMockServer,
 };
 use matrix_sdk_base::{
-    event_cache::store::{
-        EventCacheStoreLockState,
-        read_attribution::{PersistedReadAttribution, PersistedReadOrigin},
+    event_cache::{
+        Event, Gap,
+        store::{
+            EventCacheStoreLockState,
+            read_attribution::{PersistedReadAttribution, PersistedReadOrigin},
+        },
     },
     sync::RoomUpdates,
 };
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
 use std::time::Duration;
 use tokio::sync::broadcast;
+
+mod recovery;
 
 const CHUNKS: u64 = 3;
 const EVENTS_PER_CHUNK: u64 = 2;
@@ -38,6 +43,10 @@ const LATER_MS: u64 = 1_000_000;
 
 fn room_id(index: usize) -> OwnedRoomId {
     OwnedRoomId::try_from(format!("!room{index:04}:example.invalid")).unwrap()
+}
+
+fn space_id() -> OwnedRoomId {
+    OwnedRoomId::try_from("!space:example.invalid").unwrap()
 }
 
 fn seeded_event_id(index: usize, event: u64) -> OwnedEventId {
@@ -66,10 +75,24 @@ struct Fixture {
     _stores: [tempfile::TempDir; 2],
 }
 
+/// A directory for a store. Most of the time of these tests would be spent in
+/// waiting for the disk; a memory file system runs the same SQLite code.
+fn store_directory() -> tempfile::TempDir {
+    tempfile::tempdir_in("/dev/shm")
+        .or_else(|_| tempfile::tempdir())
+        .unwrap()
+}
+
+/// Every other room is encrypted. There, the newest conversation event may be
+/// one that the SDK's latest event leaves out.
+fn is_encrypted(index: usize) -> bool {
+    index % 2 == 0
+}
+
 impl Fixture {
     async fn new(rooms: usize) -> Self {
         let server = MatrixMockServer::new().await;
-        let stores = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let stores = [store_directory(), store_directory()];
         let client = server
             .client_builder()
             .on_builder(|builder| {
@@ -94,34 +117,37 @@ impl Fixture {
                 for index in 0..rooms {
                     let room_id = room_id(index);
                     let f = EventFactory::new().room(&room_id).sender(&own);
-                    builder.add_joined_room(
-                        JoinedRoomBuilder::new(&room_id)
-                            .add_state_event(f.room_name(format!("Room {index}")))
-                            .add_state_event(f.member(&own)),
-                    );
+                    let mut room = JoinedRoomBuilder::new(&room_id)
+                        .add_state_event(f.room_name(format!("Room {index}")))
+                        .add_state_event(f.member(&own));
+                    if is_encrypted(index) {
+                        room = room.add_state_event(f.room_encryption());
+                    }
+                    builder.add_joined_room(room);
                 }
+                let space = space_id();
+                let f = EventFactory::new().room(&space).sender(&own);
+                builder.add_joined_room(
+                    JoinedRoomBuilder::new(&space)
+                        .add_state_event(
+                            f.create(&own, matrix_sdk::ruma::RoomVersionId::V10)
+                                .with_space_type(),
+                        )
+                        .add_state_event(f.member(&own)),
+                );
             })
             .await;
 
-        let session = MatrixClientSession::from_client_for_testing(
-            client.clone(),
-            SessionInfo {
-                homeserver: server.uri(),
-                user_id: own.to_string(),
-                device_id: "BUDGET".to_owned(),
-                authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
-            },
-        );
-        let mut fixture = Self {
-            updates: client.subscribe_to_all_room_updates(),
-            server,
-            client,
-            session,
-            state: RoomListProjectionState::new(),
-            ledger: SdkUnreadTraceLedger::default(),
-            direct: MatrixDirectTargetsByRoom::new(),
-            _stores: stores,
-        };
+        // Sliding sync tells this when it asks for the encryption state.
+        for index in (0..rooms).filter(|index| !is_encrypted(*index)) {
+            let room = client.get_room(&room_id(index)).unwrap();
+            room.update_room_info(|mut info| {
+                info.mark_encryption_state_synced();
+                (info, Default::default())
+            })
+            .await;
+        }
+        let mut fixture = Self::around(server, client, stores);
 
         // The first projection asks the SDK for the latest events. Project
         // again once it has them all, as the entries stream would.
@@ -141,6 +167,29 @@ impl Fixture {
         fixture.assert_matches_reference().await;
         fixture.state.reset_counters();
         fixture
+    }
+
+    /// A room list that was never projected.
+    fn around(server: MatrixMockServer, client: Client, stores: [tempfile::TempDir; 2]) -> Self {
+        let session = MatrixClientSession::from_client_for_testing(
+            client.clone(),
+            SessionInfo {
+                homeserver: server.uri(),
+                user_id: client.user_id().unwrap().to_string(),
+                device_id: "BUDGET".to_owned(),
+                authentication_method: koushi_state::SessionAuthenticationMethod::Unknown,
+            },
+        );
+        Self {
+            updates: client.subscribe_to_all_room_updates(),
+            server,
+            client,
+            session,
+            state: RoomListProjectionState::new(),
+            ledger: SdkUnreadTraceLedger::default(),
+            direct: MatrixDirectTargetsByRoom::new(),
+            _stores: stores,
+        }
     }
 
     fn rooms(&self) -> Vec<matrix_sdk::Room> {
@@ -225,7 +274,41 @@ impl Fixture {
             .total_calls(PersistedReadOrigin::RoomProjection)
     }
 
-    /// Compare with a projection that remembers nothing.
+    /// The timestamp of the newest stored conversation event after the last
+    /// gap, from all chunks of the room and with no code of the projection.
+    async fn stored_activity(&self, room_id: &RoomId) -> Option<u64> {
+        let (EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store)) =
+            self.client.event_cache_store().lock().await.unwrap();
+        let chunks = store
+            .load_all_chunks(LinkedChunkId::Room(room_id))
+            .await
+            .unwrap();
+        let mut last = chunks.iter().find(|chunk| chunk.next.is_none());
+        while let Some(chunk) = last {
+            let ChunkContent::Items(events) = &chunk.content else {
+                return None;
+            };
+            for event in events.iter().rev() {
+                let event: serde_json::Value = event.raw().deserialize_as_unchecked().unwrap();
+                let relation = event["content"]["m.relates_to"]["rel_type"].as_str();
+                if matches!(
+                    event["type"].as_str(),
+                    Some("m.room.message" | "m.room.encrypted")
+                ) && !matches!(relation, Some("m.replace" | "m.annotation"))
+                    && event["unsigned"]["redacted_because"].is_null()
+                {
+                    return event["origin_server_ts"].as_u64();
+                }
+            }
+            last = chunks
+                .iter()
+                .find(|previous| Some(previous.identifier) == chunk.previous);
+        }
+        None
+    }
+
+    /// Compare with a projection that remembers nothing, and the order with
+    /// what is stored.
     async fn assert_matches_reference(&mut self) {
         let incremental = self
             .project(&RoomListProjectionInvalidation::default())
@@ -244,6 +327,28 @@ impl Fixture {
             assert_eq!(ours, theirs);
         }
         assert_eq!(incremental, reference);
+        for room in &incremental.rooms {
+            let stored = self
+                .stored_activity(&RoomId::parse(&room.room_id).unwrap())
+                .await;
+            let latest = room.latest_event.as_ref().map(|latest| latest.timestamp_ms);
+            assert_eq!(
+                room.conversation_activity
+                    .map(|activity| activity.timestamp_ms),
+                stored.max(latest),
+                "activity of {}",
+                room.room_id
+            );
+        }
+    }
+
+    /// Reads of every origin.
+    fn all_reads(&self) -> Vec<(PersistedReadOrigin, u64)> {
+        let reads = self.reads();
+        PersistedReadOrigin::ALL
+            .into_iter()
+            .map(|origin| (origin, reads.total_calls(origin)))
+            .collect()
     }
 }
 
@@ -272,10 +377,14 @@ async fn seed_history(client: &Client, index: usize) {
                 .collect(),
         });
     }
+    update_history(client, &room_id, updates).await;
+}
+
+async fn update_history(client: &Client, room_id: &RoomId, updates: Vec<Update<Event, Gap>>) {
     let (EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store)) =
         client.event_cache_store().lock().await.unwrap();
     store
-        .handle_linked_chunk_updates(LinkedChunkId::Room(&room_id), updates)
+        .handle_linked_chunk_updates(LinkedChunkId::Room(room_id), updates)
         .await
         .unwrap();
 }
@@ -302,18 +411,36 @@ async fn warm_summaries_of_evicted_rooms_need_no_history_for_ordinary_changes() 
     const CHANGED: usize = 100;
     let mut fixture = Fixture::new(ROOMS).await;
     let own = fixture.client.user_id().unwrap().to_owned();
+    println!("BUDGET2918 startup {:?}", fixture.all_reads());
+    // The next session has the SDK's latest events from the start. Only an
+    // encrypted room may hold a newer message than those.
+    let before = fixture.projection_reads();
+    let warm = std::mem::take(&mut fixture.state);
+    fixture
+        .project(&RoomListProjectionInvalidation::full_rebuild())
+        .await;
+    let reads = fixture.projection_reads() - before;
+    println!("BUDGET2918 next_session projection_reads={reads}");
+    assert_eq!(reads, ROOMS as u64 / 2);
+    fixture.state = warm;
     let mut projected = Vec::new();
 
     macro_rules! measure {
         ($label:literal, $rooms:expr, $project:expr) => {{
             let before = (fixture.projection_reads(), fixture.reads());
             let counters = fixture.state.counters();
+            let cpu = koushi_diagnostics::process_cpu_nanos();
             $project;
             let reads = fixture.projection_reads() - before.0;
             let rooms = fixture.state.counters().room_projections - counters.room_projections;
+            let work = fixture.reads().work(PersistedReadOrigin::RoomProjection);
+            let work_before = before.1.work(PersistedReadOrigin::RoomProjection);
             println!(
-                "BUDGET2918 {} projection_reads={reads} rooms={rooms}",
-                $label
+                "BUDGET2918 {} projection_reads={reads} rooms={rooms} bodies={} bytes={} cpu_ms={}",
+                $label,
+                work.body_opens - work_before.body_opens,
+                work.bytes - work_before.bytes,
+                (koushi_diagnostics::process_cpu_nanos() - cpu) / 1_000_000,
             );
             projected.push(($label, reads, rooms, $rooms as u64));
         }};
@@ -363,15 +490,29 @@ async fn warm_summaries_of_evicted_rooms_need_no_history_for_ordinary_changes() 
         fixture.project_updates().await;
         fixture.project_observed().await;
     });
-    measure!("space_relations", 2, {
+    measure!("space_relations", 1, {
         let child = room_id(203);
-        let parent = room_id(204);
-        let relation = EventFactory::new()
-            .room(&child)
-            .sender(&own)
-            .space_parent(parent.clone(), child.clone());
+        let space = space_id();
+        let content = serde_json::json!({ "via": ["example.invalid"] });
+        let relation = |kind: &str, state_key: &RoomId| {
+            matrix_sdk::ruma::serde::Raw::<matrix_sdk::ruma::events::AnySyncStateEvent>::from_json_string(
+                serde_json::json!({
+                    "type": kind,
+                    "state_key": state_key,
+                    "sender": own,
+                    "event_id": format!("${kind}:example.invalid"),
+                    "origin_server_ts": 1,
+                    "content": content,
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
         fixture
-            .sync([JoinedRoomBuilder::new(&child).add_state_event(relation)])
+            .sync([
+                JoinedRoomBuilder::new(&space).add_state_event(relation("m.space.child", &child)),
+                JoinedRoomBuilder::new(&child).add_state_event(relation("m.space.parent", &space)),
+            ])
             .await;
         fixture.project_updates().await;
         fixture.project_observed().await;
@@ -384,7 +525,8 @@ async fn warm_summaries_of_evicted_rooms_need_no_history_for_ordinary_changes() 
             fixture.project_observed().await;
         }
     });
-    measure!("new_message", 1, {
+    // The sync and the SDK's latest event may reach the observer in two wakes.
+    measure!("new_message", 2, {
         let id = room_id(300);
         let message = factory(&id)
             .text_msg("ordinary")
@@ -416,6 +558,7 @@ async fn warm_summaries_of_evicted_rooms_need_no_history_for_ordinary_changes() 
     assert_eq!(room(200).display_name, "Renamed");
     assert!(room(201).avatar_mxc_uri.is_some());
     assert!(room(202).tags.favourite.is_some());
+    assert_eq!(room(203).parent_space_ids, [space_id().as_str()]);
     assert_eq!(room(0).unread_count, 0);
     let newest = snapshot
         .rooms
