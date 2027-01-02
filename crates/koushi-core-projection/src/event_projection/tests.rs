@@ -14,7 +14,7 @@ fn fake_rid(sequence: u64) -> RequestId {
         sequence,
     }
 }
-pub(super) fn timeline_item_fixture(event_id: &str, is_redacted: bool) -> TimelineItem {
+fn timeline_item_fixture(event_id: &str, is_redacted: bool) -> TimelineItem {
     TimelineItem {
         request_state: None,
         id: TimelineItemId::Event {

@@ -141,9 +141,6 @@ pub(crate) use focused_build::gated_manager::{
     GatedFocusedBuildManager, spawn_gated_focused_build_manager,
 };
 pub use item_projection::sdk_item_to_timeline_item;
-/// #1110: the single authoritative row-visibility policy, shared by the
-/// timeline actor's projection and the consumer export.
-pub(crate) use item_projection::timeline_item_is_hidden;
 pub(crate) use item_projection::{
     mention_marked_message_preview, message_preview_from_mention_facts, raw_content_formatted_body,
     raw_content_spoiler_preview, spoiler_masked_preview,

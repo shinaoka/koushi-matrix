@@ -258,12 +258,19 @@ export function findLeafCrateBoundaryViolations(root) {
       violations.push(`koushi-media definition missing: ${required}`);
     }
   }
-  if (!projectionSources.some(([, source]) => source.includes("pub fn build_state_delta"))) {
-    violations.push("koushi-core-projection definition missing: pub fn build_state_delta");
-  }
-  for (const [relativePath, source] of coreSources) {
-    if (/\bfn\s+build_state_delta\s*\(/u.test(source)) {
-      violations.push(`state delta implementation remains in Core: ${relativePath}`);
+  // #2899: one production implementation per projection rule.
+  for (const [label, name] of [
+    ["state delta", "build_state_delta"],
+    ["event projection", "project_timeline_event_display_labels"],
+    ["visibility rule", "timeline_item_is_hidden"]
+  ]) {
+    if (!projectionSources.some(([, source]) => source.includes(`pub fn ${name}`))) {
+      violations.push(`koushi-core-projection definition missing: pub fn ${name}`);
+    }
+    for (const [relativePath, source] of coreSources) {
+      if (new RegExp(`\\bfn\\s+${name}\\s*\\(`, "u").test(source)) {
+        violations.push(`${label} implementation remains in Core: ${relativePath}`);
+      }
     }
   }
   if (fs.existsSync(path.join(root, "crates/koushi-core/src/cached_image.rs"))) {

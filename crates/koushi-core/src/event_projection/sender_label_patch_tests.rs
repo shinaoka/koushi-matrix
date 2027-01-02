@@ -2,20 +2,31 @@
 //! room, through the same Rust label policy as the initial projection, so a
 //! genuine per-room SDK name is never replaced by one account-wide string.
 
-use super::tests::timeline_item_fixture;
-use super::*;
+use super::{derive_display_label_updates_for_user_ids, timeline_projection_own_user_id};
 use koushi_protocol::event::{
     CoreEvent, ReactionGroup, ReactionSender, ThreadSummaryDto, TimelineEvent, TimelineItem,
 };
 use koushi_protocol::ids::{AccountKey, TimelineGeneration, TimelineKey};
 use koushi_protocol::state_update::VersionedAppStateSnapshot;
-use koushi_state::{ReplyQuote, ReplyQuoteState, SessionInfo, SessionState, UserProfile};
+use koushi_state::{AppState, ReplyQuote, ReplyQuoteState, SessionInfo, SessionState, UserProfile};
 use std::collections::BTreeSet;
 
 const PEER: &str = "@peer:example.invalid";
 const ROOM_A: &str = "!room-a:example.invalid";
 const ROOM_B: &str = "!room-b:example.invalid";
 const OWN: &str = "@me:example.invalid";
+
+/// Minimal visible row. Every other field has a serde default.
+fn timeline_item_fixture(event_id: &str) -> TimelineItem {
+    serde_json::from_value(serde_json::json!({
+        "id": { "Event": { "event_id": event_id } },
+        "sender": "@alice:example.invalid",
+        "body": "visible body",
+        "timestamp_ms": 1,
+        "in_reply_to_event_id": null,
+    }))
+    .expect("timeline item fixture")
+}
 
 fn ready_state() -> AppState {
     AppState {
@@ -32,7 +43,7 @@ fn ready_state() -> AppState {
 /// A peer message whose SDK sender profile supplied `hint`, with the peer's
 /// own reaction on it carrying the same hint.
 fn peer_item(event_id: &str, hint: &str) -> TimelineItem {
-    let mut item = timeline_item_fixture(event_id, false);
+    let mut item = timeline_item_fixture(event_id);
     item.sender = Some(PEER.to_owned());
     item.sender_label = Some(hint.to_owned());
     item.reactions.push(ReactionGroup {
@@ -179,7 +190,7 @@ async fn profile_patch_uses_the_room_member_name_like_the_initial_projection() {
 
     // Message, reply quote and thread summary all name the peer without a
     // hint; the pending-send style id-as-hint is not a name either.
-    let mut item = timeline_item_fixture("$a", false);
+    let mut item = timeline_item_fixture("$a");
     item.sender = Some(PEER.to_owned());
     item.sender_label = Some(PEER.to_owned());
     item.reply_quote = Some(ReplyQuote {

@@ -69,6 +69,16 @@ function fixture() {
   );
   write(
     root,
+    "crates/koushi-core-projection/src/event_projection.rs",
+    "pub fn project_timeline_event_display_labels() {}\n"
+  );
+  write(
+    root,
+    "crates/koushi-core-projection/src/timeline_visibility.rs",
+    "pub fn timeline_item_is_hidden() {}\n"
+  );
+  write(
+    root,
     "crates/koushi-core/Cargo.toml",
     '[package]\nname = "koushi-core"\n[dependencies]\nkoushi-store = { path = "../koushi-store" }\n[features]\ntest-hooks = ["koushi-store/test-hooks"]\n'
   );
@@ -257,6 +267,27 @@ test("detects projection dependencies on Core and a state delta left in Core", (
       "state delta implementation remains in Core: crates/koushi-core/src/state_delta.rs"
     )
   );
+});
+
+test("detects event projection and the visibility rule left in Core", () => {
+  const root = fixture();
+  for (const [file, name] of [
+    ["event_projection.rs", "project_timeline_event_display_labels"],
+    ["timeline_visibility.rs", "timeline_item_is_hidden"]
+  ]) {
+    fs.rmSync(path.join(root, "crates/koushi-core-projection/src", file));
+    write(root, `crates/koushi-core/src/${file}`, `pub(crate) fn ${name}() {}\n`);
+  }
+
+  const violations = findLeafCrateBoundaryViolations(root);
+  for (const expected of [
+    "koushi-core-projection definition missing: pub fn project_timeline_event_display_labels",
+    "event projection implementation remains in Core: crates/koushi-core/src/event_projection.rs",
+    "koushi-core-projection definition missing: pub fn timeline_item_is_hidden",
+    "visibility rule implementation remains in Core: crates/koushi-core/src/timeline_visibility.rs"
+  ]) {
+    assert(violations.includes(expected), expected);
+  }
 });
 
 test("detects Core runtime reverse edges, concrete child construction, and misplaced owners", () => {
