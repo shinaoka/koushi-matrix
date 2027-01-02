@@ -1814,6 +1814,18 @@ describe("desktop integration source guards", () => {
     expect(paneSource).toContain("onOpenThreadsStable");
   });
 
+  test("the sync alert's retry restarts sync, and only when it can help (#2894)", () => {
+    const source = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+    expect(source).toMatch(/kind: "sync",[^}]*retryable: syncStatus\.offersRetry\s*\}/);
+    expect(source).toMatch(
+      /onRetryRuntimeAlert=\{\(kind\) => \{[\s\S]{0,200}?kind === "sync"\) \{\s*runInBackground\(restartSync\(\)\);/
+    );
+    expect(source).toContain(
+      "canRestartSync={syncStatePresentation(snapshot.state.domain.sync).restartable}"
+    );
+    expect(source).toMatch(/async function restartSync\(\) \{[^}]*settleCommand\(api\.restartSync\(\)\)/);
+  });
+
   test("no selected room renders the empty-state pane instead of a fake room timeline", () => {
     // #1545: the empty-state string used to become the room name, avatar
     // initial and composer placeholder of a TimelinePane whose Send was a

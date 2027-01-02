@@ -1571,6 +1571,29 @@ async fn retry_during_a_pause_replaces_the_waiting_run() {
     harness.shutdown().await;
 }
 
+/// #2894: giving up is final. Without the user's retry nothing restarts sync
+/// again, even when the server has recovered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn giving_up_ends_the_restarts() {
+    let mut harness = harness().await;
+    harness.start_running().await;
+    harness.fail_requests("room-list", RequestFailure::Refused);
+    harness.wait_status("restarts exhausted", is_failed).await;
+
+    let requests = harness.fixture.read(|state| state.failed_requests.len());
+    // Longer than any pause: a further restart would show up.
+    let quiet = restart_budget::stalled_restart_pause(u32::MAX) * 3;
+    executor::sleep(quiet).await;
+    assert_eq!(
+        harness.fixture.read(|state| state.failed_requests.len()),
+        requests
+    );
+    harness.heal();
+    executor::sleep(quiet).await;
+    assert!(harness.drain_statuses().is_empty());
+    harness.shutdown().await;
+}
+
 /// Sign-out and explicit stop: a pause is cancelled and nothing restarts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_during_a_stall_ends_the_restarts() {
