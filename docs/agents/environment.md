@@ -286,6 +286,25 @@ can refill the removed directories without recompiling.
 Do not use that cleanup for source files, `Cargo.lock`, `node_modules`, QA
 artifacts, or uncommitted work. Rebuild the needed target after cleanup.
 
+## Local GPUI builds
+
+For a local test install, check the SDK gitlink as above, then run from the
+repository root in a subshell so rustup selects the native toolchain.
+
+```bash
+(
+  cd spikes/gpui-client &&
+  KACHE_EXPLAIN_MISS=1 cargo build --locked --profile trial -p koushi-gpui-client --features official
+)
+```
+
+Use the repository's `target/trial/koushi-gpui-client` (with `.exe` on Windows)
+as the client input to the platform bundler. Keep the usual updater key,
+signing and helper steps. The helper binaries use the root workspace's
+`target/release`. The trial profile inherits release checks and disables LTO.
+Use the release profile for distribution and release-performance measurements.
+Keep the standard test and lint commands for their respective gates.
+
 ## kache miss diagnostics
 
 When investigating a Rust build cache miss, set `KACHE_EXPLAIN_MISS=1` on the

@@ -86,10 +86,11 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: clippy
+      # .cargo/config.toml puts target at the repository root. The mapping is relative to the workspace.
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: spikes/gpui-client -> target
-          shared-key: koushi-native-client
+          workspaces: spikes/gpui-client -> ../../target
+          shared-key: koushi-native-client-v2
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Credentials in the system's store and no local-qa feature: what a user runs.
@@ -168,9 +169,9 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: spikes/gpui-client -> target
-          shared-key: koushi-native-client
-          save-if: false
+          workspaces: spikes/gpui-client -> ../../target
+          shared-key: koushi-native-trial-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check SDK and native version
         id: native
         run: |
@@ -223,14 +224,14 @@ jobs:
           $env:MAKENSIS = $makensis
       - name: Build the official client
         working-directory: spikes/gpui-client
-        run: cargo build --release --locked -p koushi-gpui-client --features official
+        run: cargo build --profile trial --locked -p koushi-gpui-client --features official
       - name: Build the programs for assistants
         run: cargo build --release --locked -p koushi-mcp --bins
       - name: Build the Windows installer
         env:
           VERSION: ${{ steps.native.outputs.version }}
         run: |
-          node spikes/gpui-client/scripts/release-windows.mjs "$env:VERSION" target/release target/release/koushi-gpui-client.exe release-assets
+          node spikes/gpui-client/scripts/release-windows.mjs "$env:VERSION" target/release target/trial/koushi-gpui-client.exe release-assets
       - name: Download the released Tauri client (0.42.6)
         run: |
           $url = 'https://github.com/shinaoka/koushi-matrix/releases/download/v0.42.6/Koushi-windows-x64-unsigned.exe'
@@ -264,6 +265,7 @@ jobs:
       - name: Windows installer, update over Tauri 0.42.6, and hand-over checks
         run: |
           pwsh -NoProfile -File spikes/gpui-client/scripts/test-windows-install.ps1 `
+            -ClientExe 'target/trial/koushi-gpui-client.exe' `
             -Installer release-assets/Koushi-windows-x64-unsigned.exe `
             -TauriInstaller "$env:KOUSHI_TAURI_INSTALLER" `
             -Version "${{ steps.native.outputs.version }}"
@@ -297,8 +299,8 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: spikes/gpui-client -> target
-          shared-key: koushi-native-client
+          workspaces: spikes/gpui-client -> ../../target
+          shared-key: koushi-native-trial-v1
           save-if: false
       - name: Check SDK and native version
         id: native
@@ -402,12 +404,12 @@ jobs:
             [System.IO.File]::WriteAllText($lockPath, $oldLock, $utf8)
             Push-Location 'spikes/gpui-client'
             try {
-              & cargo build --release --locked -p koushi-gpui-client --features updater-qa
+              & cargo build --profile trial --locked -p koushi-gpui-client --features updater-qa
               if ($LASTEXITCODE -ne 0) { throw 'previous beta client build failed' }
             } finally {
               Pop-Location
             }
-            Copy-Item -LiteralPath 'target/release/koushi-gpui-client.exe' `
+            Copy-Item -LiteralPath 'target/trial/koushi-gpui-client.exe' `
               -Destination (Join-Path $assetsRoot 'old/koushi-gpui-client.exe') -Force
           } finally {
             [System.IO.File]::WriteAllText($manifestPath, $manifestText, $utf8)
@@ -415,12 +417,12 @@ jobs:
           }
           Push-Location 'spikes/gpui-client'
           try {
-            & cargo build --release --locked -p koushi-gpui-client --features updater-qa
+            & cargo build --profile trial --locked -p koushi-gpui-client --features updater-qa
             if ($LASTEXITCODE -ne 0) { throw 'new beta client build failed' }
           } finally {
             Pop-Location
           }
-          Copy-Item -LiteralPath 'target/release/koushi-gpui-client.exe' `
+          Copy-Item -LiteralPath 'target/trial/koushi-gpui-client.exe' `
             -Destination (Join-Path $assetsRoot 'new/koushi-gpui-client.exe') -Force
           node spikes/gpui-client/scripts/release-windows.mjs $oldVersion target/release `
             (Join-Path $assetsRoot 'old/koushi-gpui-client.exe') (Join-Path $assetsRoot 'old')
