@@ -1,8 +1,10 @@
 use crate::MatrixClientSession;
+use crate::history_reads::{attribute_history_reads, micros, persisted_read_origin};
 use futures_util::{StreamExt as _, pin_mut};
 use koushi_diagnostics::{
     HistoryMetric, HistoryOrigin, HistoryWorkSample, record_history_metric, record_history_work,
 };
+use matrix_sdk_base::event_cache::store::read_attribution::PersistedReadWork;
 use matrix_sdk_search::error::IndexError;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -812,17 +814,13 @@ impl PageReadWork {
         &self,
         origin: HistoryOrigin,
         events: &[matrix_sdk::deserialized_responses::TimelineEvent],
-        before: matrix_sdk_base::event_cache::store::PersistedEventReadDiagnostics,
-        after: matrix_sdk_base::event_cache::store::PersistedEventReadDiagnostics,
+        before: PersistedReadWork,
+        after: PersistedReadWork,
         lock_wait: std::time::Duration,
         elapsed: std::time::Duration,
     ) -> MatrixPersistedEventPageDiagnostics {
-        let decoded_bodies = after
-            .body_rows_decoded
-            .saturating_sub(before.body_rows_decoded);
-        let sqlite_bytes = after
-            .body_bytes_decoded
-            .saturating_sub(before.body_bytes_decoded);
+        let decoded_bodies = after.rows.saturating_sub(before.rows);
+        let sqlite_bytes = after.bytes.saturating_sub(before.bytes);
         let decoded_bytes = events
             .iter()
             .map(|event| event.kind.raw().json().get().len() as u64)
@@ -844,9 +842,6 @@ impl PageReadWork {
         record_history_work(
             origin,
             HistoryWorkSample {
-                sqlite_rows: decoded_bodies,
-                sqlite_bytes,
-                decoded_bodies,
                 decoded_bytes,
                 statement_work: self.statement_work,
                 metadata_rows: self.metadata_rows,
@@ -857,10 +852,6 @@ impl PageReadWork {
         );
         diagnostics
     }
-}
-
-fn micros(duration: std::time::Duration) -> u64 {
-    duration.as_micros().min(u128::from(u64::MAX)) as u64
 }
 
 /// Files can use older local events immediately. The crawler must first
@@ -963,6 +954,20 @@ pub async fn persisted_room_event_page(
     max_events: usize,
     origin: HistoryOrigin,
 ) -> Result<MatrixPersistedEventPage, MatrixSearchError> {
+    attribute_history_reads(
+        origin,
+        persisted_room_event_page_for_origin(session, room_id, cursor, max_events, origin),
+    )
+    .await
+}
+
+async fn persisted_room_event_page_for_origin(
+    session: &MatrixClientSession,
+    room_id: &str,
+    cursor: Option<MatrixPersistedEventCursor>,
+    max_events: usize,
+    origin: HistoryOrigin,
+) -> Result<MatrixPersistedEventPage, MatrixSearchError> {
     use matrix_sdk::linked_chunk::LinkedChunkId;
     use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
 
@@ -983,7 +988,12 @@ pub async fn persisted_room_event_page(
     let guard = match state {
         EventCacheStoreLockState::Clean(guard) | EventCacheStoreLockState::Dirty(guard) => guard,
     };
-    let read_before = guard.persisted_event_read_diagnostics();
+    let origin_reads = || {
+        guard
+            .persisted_read_attribution()
+            .work(persisted_read_origin(origin))
+    };
+    let read_before = origin_reads();
     let mut work = PageReadWork::default();
 
     let max_events = max_events.max(1);
@@ -1020,7 +1030,7 @@ pub async fn persisted_room_event_page(
         &mut work,
     )
     .await?;
-    let read_after = guard.persisted_event_read_diagnostics();
+    let read_after = origin_reads();
     page.diagnostics = work.finish(
         origin,
         &page.events,
@@ -1059,6 +1069,28 @@ pub async fn persisted_room_event_page_validated(
     max_events: usize,
     origin: HistoryOrigin,
 ) -> Result<MatrixPersistedEventPageOutcome, MatrixSearchError> {
+    attribute_history_reads(
+        origin,
+        persisted_room_event_page_validated_for_origin(
+            session,
+            room_id,
+            cursor,
+            expected_tail_event_id,
+            max_events,
+            origin,
+        ),
+    )
+    .await
+}
+
+async fn persisted_room_event_page_validated_for_origin(
+    session: &MatrixClientSession,
+    room_id: &str,
+    cursor: Option<(MatrixPersistedEventCursor, &str)>,
+    expected_tail_event_id: Option<&str>,
+    max_events: usize,
+    origin: HistoryOrigin,
+) -> Result<MatrixPersistedEventPageOutcome, MatrixSearchError> {
     use matrix_sdk::linked_chunk::{ChunkContent, LinkedChunkId, RawChunk};
     use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
 
@@ -1087,7 +1119,12 @@ pub async fn persisted_room_event_page_validated(
     let guard = match state {
         EventCacheStoreLockState::Clean(guard) | EventCacheStoreLockState::Dirty(guard) => guard,
     };
-    let read_before = guard.persisted_event_read_diagnostics();
+    let origin_reads = || {
+        guard
+            .persisted_read_attribution()
+            .work(persisted_read_origin(origin))
+    };
+    let read_before = origin_reads();
     let mut work = PageReadWork::default();
 
     let result: Result<MatrixPersistedEventPageOutcome, MatrixSearchError> = async {
@@ -1366,7 +1403,7 @@ pub async fn persisted_room_event_page_validated(
     }
     .await;
 
-    let read_after = guard.persisted_event_read_diagnostics();
+    let read_after = origin_reads();
     match result {
         Ok(MatrixPersistedEventPageOutcome::Page(mut page)) => {
             page.diagnostics = work.finish(
@@ -1428,45 +1465,6 @@ pub async fn persisted_event_read_diagnostics(
         body_bytes_decoded: counters.body_bytes_decoded,
         body_read_cpu_nanos: counters.body_read_cpu_nanos,
     })
-}
-
-pub async fn persisted_read_sample(
-    session: &MatrixClientSession,
-) -> Option<MatrixPersistedEventReadDiagnostics> {
-    persisted_event_read_diagnostics(session).await.ok()
-}
-
-pub fn record_persisted_read_delta(
-    origin: HistoryOrigin,
-    before: Option<MatrixPersistedEventReadDiagnostics>,
-    after: Option<MatrixPersistedEventReadDiagnostics>,
-    elapsed: std::time::Duration,
-    event_rows: u64,
-) {
-    let elapsed_micros = micros(elapsed);
-    if let (Some(before), Some(after)) = (before, after) {
-        let decoded = after
-            .body_rows_decoded
-            .saturating_sub(before.body_rows_decoded);
-        record_history_work(
-            origin,
-            HistoryWorkSample {
-                sqlite_rows: decoded,
-                sqlite_bytes: after
-                    .body_bytes_decoded
-                    .saturating_sub(before.body_bytes_decoded),
-                decoded_bodies: decoded,
-                statement_work: after
-                    .chunk_body_opens
-                    .saturating_sub(before.chunk_body_opens),
-                elapsed_micros,
-                ..HistoryWorkSample::default()
-            },
-        );
-    } else {
-        record_history_metric(origin, HistoryMetric::ElapsedMicros, elapsed_micros);
-    }
-    record_history_metric(origin, HistoryMetric::EventCacheRows, event_rows);
 }
 
 /// Validate a durable [`MatrixPersistedEventCursor`] before resuming a

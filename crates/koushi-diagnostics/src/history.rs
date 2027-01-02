@@ -27,10 +27,16 @@ pub enum HistoryOrigin {
     Maintenance,
     Receipts,
     LateDecryption,
+    /// The room list asked for a fact its cache does not hold.
+    RoomProjection,
+    /// The SDK computed a room's or a thread's latest event.
+    LatestEvent,
+    /// No code on the way named itself.
+    Unknown,
 }
 
 impl HistoryOrigin {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::Pagination,
         Self::GapRepair,
         Self::Hydration,
@@ -40,6 +46,9 @@ impl HistoryOrigin {
         Self::Maintenance,
         Self::Receipts,
         Self::LateDecryption,
+        Self::RoomProjection,
+        Self::LatestEvent,
+        Self::Unknown,
     ];
 
     pub const fn index(self) -> usize {
@@ -53,6 +62,9 @@ impl HistoryOrigin {
             Self::Maintenance => 6,
             Self::Receipts => 7,
             Self::LateDecryption => 8,
+            Self::RoomProjection => 9,
+            Self::LatestEvent => 10,
+            Self::Unknown => 11,
         }
     }
 
@@ -67,6 +79,9 @@ impl HistoryOrigin {
             Self::Maintenance => "maintenance",
             Self::Receipts => "receipts",
             Self::LateDecryption => "late_decryption",
+            Self::RoomProjection => "room_projection",
+            Self::LatestEvent => "latest_event",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -120,10 +135,25 @@ pub enum HistoryMetric {
     CrawlerFailureCommitQueryEmpty,
     CrawlerFailureCommitUnsupportedRedactedPrep,
     CrawlerRetriesSuppressed,
+    StoreTailReads,
+    StorePreviousReads,
+    StorePartialReads,
+    StoreAllChunksReads,
+    StoreTopologyReads,
+    StorePointReads,
+    StoreRelationReads,
+    StoreRoomEventsReads,
+    StoreSearchBacklogReads,
+    StoreMetadataReads,
+    StoreNestedReads,
+    StoreBodyOpens,
+    StoreRepeatedChunks,
+    StoreChangedChunks,
+    StoreReadMicros,
 }
 
 impl HistoryMetric {
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 61] = [
         Self::SqliteRows,
         Self::SqliteBytes,
         Self::DecodedBodies,
@@ -170,6 +200,21 @@ impl HistoryMetric {
         Self::CrawlerFailureCommitQueryEmpty,
         Self::CrawlerFailureCommitUnsupportedRedactedPrep,
         Self::CrawlerRetriesSuppressed,
+        Self::StoreTailReads,
+        Self::StorePreviousReads,
+        Self::StorePartialReads,
+        Self::StoreAllChunksReads,
+        Self::StoreTopologyReads,
+        Self::StorePointReads,
+        Self::StoreRelationReads,
+        Self::StoreRoomEventsReads,
+        Self::StoreSearchBacklogReads,
+        Self::StoreMetadataReads,
+        Self::StoreNestedReads,
+        Self::StoreBodyOpens,
+        Self::StoreRepeatedChunks,
+        Self::StoreChangedChunks,
+        Self::StoreReadMicros,
     ];
 
     pub const COUNT: usize = Self::ALL.len();
@@ -222,6 +267,21 @@ impl HistoryMetric {
             Self::CrawlerFailureCommitQueryEmpty => 43,
             Self::CrawlerFailureCommitUnsupportedRedactedPrep => 44,
             Self::CrawlerRetriesSuppressed => 45,
+            Self::StoreTailReads => 46,
+            Self::StorePreviousReads => 47,
+            Self::StorePartialReads => 48,
+            Self::StoreAllChunksReads => 49,
+            Self::StoreTopologyReads => 50,
+            Self::StorePointReads => 51,
+            Self::StoreRelationReads => 52,
+            Self::StoreRoomEventsReads => 53,
+            Self::StoreSearchBacklogReads => 54,
+            Self::StoreMetadataReads => 55,
+            Self::StoreNestedReads => 56,
+            Self::StoreBodyOpens => 57,
+            Self::StoreRepeatedChunks => 58,
+            Self::StoreChangedChunks => 59,
+            Self::StoreReadMicros => 60,
         }
     }
 
@@ -277,21 +337,83 @@ impl HistoryMetric {
                 "crawler_failure_commit_unsupported_redacted_prep"
             }
             Self::CrawlerRetriesSuppressed => "crawler_retries_suppressed",
+            Self::StoreTailReads => "store_tail_reads",
+            Self::StorePreviousReads => "store_previous_reads",
+            Self::StorePartialReads => "store_partial_reads",
+            Self::StoreAllChunksReads => "store_all_chunks_reads",
+            Self::StoreTopologyReads => "store_topology_reads",
+            Self::StorePointReads => "store_point_reads",
+            Self::StoreRelationReads => "store_relation_reads",
+            Self::StoreRoomEventsReads => "store_room_events_reads",
+            Self::StoreSearchBacklogReads => "store_search_backlog_reads",
+            Self::StoreMetadataReads => "store_metadata_reads",
+            Self::StoreNestedReads => "store_nested_reads",
+            Self::StoreBodyOpens => "store_body_opens",
+            Self::StoreRepeatedChunks => "store_repeated_chunks",
+            Self::StoreChangedChunks => "store_changed_chunks",
+            Self::StoreReadMicros => "store_read_us",
         }
     }
 }
 
-/// One persisted/decoded read sample attributed to an origin.
+/// Work around the reads of an origin. The reads themselves are counted by the
+/// store, see [`HistoryStoreRead`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct HistoryWorkSample {
-    pub sqlite_rows: u64,
-    pub sqlite_bytes: u64,
-    pub decoded_bodies: u64,
     pub decoded_bytes: u64,
     pub statement_work: u64,
     pub metadata_rows: u64,
     pub chain_hops: u64,
     pub lock_wait_micros: u64,
+    pub elapsed_micros: u64,
+}
+
+/// What one read asked the event store for.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum HistoryStoreOperation {
+    Tail,
+    Previous,
+    Partial,
+    AllChunks,
+    Topology,
+    Point,
+    Relations,
+    RoomEvents,
+    SearchBacklog,
+    Metadata,
+}
+
+impl HistoryStoreOperation {
+    /// The metric that counts this operation.
+    pub const fn metric(self) -> HistoryMetric {
+        match self {
+            Self::Tail => HistoryMetric::StoreTailReads,
+            Self::Previous => HistoryMetric::StorePreviousReads,
+            Self::Partial => HistoryMetric::StorePartialReads,
+            Self::AllChunks => HistoryMetric::StoreAllChunksReads,
+            Self::Topology => HistoryMetric::StoreTopologyReads,
+            Self::Point => HistoryMetric::StorePointReads,
+            Self::Relations => HistoryMetric::StoreRelationReads,
+            Self::RoomEvents => HistoryMetric::StoreRoomEventsReads,
+            Self::SearchBacklog => HistoryMetric::StoreSearchBacklogReads,
+            Self::Metadata => HistoryMetric::StoreMetadataReads,
+        }
+    }
+}
+
+/// One finished read of the event store (#2918).
+#[derive(Clone, Copy, Debug)]
+pub struct HistoryStoreRead {
+    pub operation: HistoryStoreOperation,
+    /// Another origin asked for the work that made this read.
+    pub nested: bool,
+    pub body_opens: u64,
+    pub rows: u64,
+    pub bytes: u64,
+    /// Chunks read before and not written since.
+    pub repeated_chunks: u64,
+    /// Chunks read before and written since.
+    pub changed_chunks: u64,
     pub elapsed_micros: u64,
 }
 
@@ -336,15 +458,33 @@ impl HistoryCounterLedger {
             let cell = &mut row[metric.index()];
             *cell = cell.saturating_add(value);
         };
-        add(HistoryMetric::SqliteRows, sample.sqlite_rows);
-        add(HistoryMetric::SqliteBytes, sample.sqlite_bytes);
-        add(HistoryMetric::DecodedBodies, sample.decoded_bodies);
         add(HistoryMetric::DecodedBytes, sample.decoded_bytes);
         add(HistoryMetric::StatementWork, sample.statement_work);
         add(HistoryMetric::MetadataRows, sample.metadata_rows);
         add(HistoryMetric::ChainHops, sample.chain_hops);
         add(HistoryMetric::LockWaitMicros, sample.lock_wait_micros);
         add(HistoryMetric::ElapsedMicros, sample.elapsed_micros);
+    }
+
+    /// Count one read of the event store. The store calls this once per read,
+    /// so nothing else adds to these metrics.
+    pub fn record_store_read(&self, origin: HistoryOrigin, read: HistoryStoreRead) {
+        let mut values = lock_best_effort(&self.values);
+        let row = &mut values[origin.index()];
+        for (metric, value) in [
+            (read.operation.metric(), 1),
+            (HistoryMetric::StoreNestedReads, u64::from(read.nested)),
+            (HistoryMetric::StoreBodyOpens, read.body_opens),
+            (HistoryMetric::SqliteRows, read.rows),
+            (HistoryMetric::DecodedBodies, read.rows),
+            (HistoryMetric::SqliteBytes, read.bytes),
+            (HistoryMetric::StoreRepeatedChunks, read.repeated_chunks),
+            (HistoryMetric::StoreChangedChunks, read.changed_chunks),
+            (HistoryMetric::StoreReadMicros, read.elapsed_micros),
+        ] {
+            let cell = &mut row[metric.index()];
+            *cell = cell.saturating_add(value);
+        }
     }
 
     pub fn value(&self, origin: HistoryOrigin, metric: HistoryMetric) -> u64 {
@@ -419,6 +559,10 @@ pub fn increment_history_metric(origin: HistoryOrigin, metric: HistoryMetric) {
 
 pub fn record_history_work(origin: HistoryOrigin, sample: HistoryWorkSample) {
     global_history_ledger().record_work(origin, sample);
+}
+
+pub fn record_history_store_read(origin: HistoryOrigin, read: HistoryStoreRead) {
+    global_history_ledger().record_store_read(origin, read);
 }
 
 pub fn history_metric_value(origin: HistoryOrigin, metric: HistoryMetric) -> u64 {

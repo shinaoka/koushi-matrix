@@ -361,6 +361,27 @@ impl RoomListProjectionState {
         invalidation: &RoomListProjectionInvalidation,
         ledger: &mut SdkUnreadTraceLedger,
     ) -> RoomListProjectionResult {
+        crate::attribute_history_reads(
+            koushi_diagnostics::HistoryOrigin::RoomProjection,
+            self.project_facts(
+                joined_rooms,
+                invited_rooms,
+                direct_targets_by_room,
+                invalidation,
+                ledger,
+            ),
+        )
+        .await
+    }
+
+    async fn project_facts(
+        &mut self,
+        joined_rooms: Vec<matrix_sdk::Room>,
+        invited_rooms: Vec<matrix_sdk::Room>,
+        direct_targets_by_room: Option<&MatrixDirectTargetsByRoom>,
+        invalidation: &RoomListProjectionInvalidation,
+        ledger: &mut SdkUnreadTraceLedger,
+    ) -> RoomListProjectionResult {
         let joined_ids = joined_rooms
             .iter()
             .filter(|room| room.state() == matrix_sdk::RoomState::Joined)

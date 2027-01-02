@@ -1,7 +1,7 @@
+use crate::history_reads::measure_history_reads;
 use crate::room_projection::{
     matrix_room, matrix_timeline_update_from_ui, matrix_timeline_updates_from_diffs, timeline_room,
 };
-use crate::search::{persisted_read_sample, record_persisted_read_delta};
 use crate::{MatrixClientSession, MatrixRoomOperationError, MatrixRoomOperationFailureKind};
 use futures_util::{Stream, StreamExt};
 use koushi_diagnostics::{HistoryMetric, HistoryOrigin, record_history_metric};
@@ -619,20 +619,13 @@ impl MatrixClientSession {
             .room(room.room_id())
             .await
             .map_err(|_| MatrixTimelineGapError::Sdk)?;
-        let started = std::time::Instant::now();
-        let before = persisted_read_sample(self).await;
-        let inspection = cache
-            .inspect_timeline_gaps()
-            .await
-            .map_err(|_| MatrixTimelineGapError::Sdk)?;
-        let after = persisted_read_sample(self).await;
-        record_persisted_read_delta(
+        let inspection = measure_history_reads(
             HistoryOrigin::GapRepair,
-            before,
-            after,
-            started.elapsed(),
-            0,
-        );
+            cache.inspect_timeline_gaps(),
+            |_| 0,
+        )
+        .await
+        .map_err(|_| MatrixTimelineGapError::Sdk)?;
         record_history_metric(
             HistoryOrigin::GapRepair,
             HistoryMetric::MetadataRows,
@@ -689,11 +682,10 @@ impl MatrixClientSession {
             .room(room.room_id())
             .await
             .map_err(|_| MatrixTimelineGapError::Sdk)?;
-        let started = std::time::Instant::now();
-        let before = persisted_read_sample(self).await;
-        let result = cache
-            .pagination()
-            .repair_timeline_gap_with_projection(
+        let pagination = cache.pagination();
+        let result = measure_history_reads(
+            HistoryOrigin::GapRepair,
+            pagination.repair_timeline_gap_with_projection(
                 &gap.descriptor,
                 RoomTimelineGapRepairBudget {
                     event_limit: budget.event_limit,
@@ -703,25 +695,23 @@ impl MatrixClientSession {
                     actor_generation,
                     repair_generation,
                 },
-            )
-            .await
-            .map_err(|_| MatrixTimelineGapError::Sdk)?;
-        let after = persisted_read_sample(self).await;
-        let repaired_events = match &result.outcome {
-            RoomTimelineGapRepairOutcome::Progress { events }
-            | RoomTimelineGapRepairOutcome::BoundariesJoined { events }
-            | RoomTimelineGapRepairOutcome::StartReached { events } => *events as u64,
-            RoomTimelineGapRepairOutcome::Stale
-            | RoomTimelineGapRepairOutcome::Deferred { .. }
-            | RoomTimelineGapRepairOutcome::Failed => 0,
-        };
-        record_persisted_read_delta(
-            HistoryOrigin::GapRepair,
-            before,
-            after,
-            started.elapsed(),
-            repaired_events,
-        );
+            ),
+            |result| match result.as_ref().map(|result| &result.outcome) {
+                Ok(
+                    RoomTimelineGapRepairOutcome::Progress { events }
+                    | RoomTimelineGapRepairOutcome::BoundariesJoined { events }
+                    | RoomTimelineGapRepairOutcome::StartReached { events },
+                ) => *events as u64,
+                Ok(
+                    RoomTimelineGapRepairOutcome::Stale
+                    | RoomTimelineGapRepairOutcome::Deferred { .. }
+                    | RoomTimelineGapRepairOutcome::Failed,
+                )
+                | Err(_) => 0,
+            },
+        )
+        .await
+        .map_err(|_| MatrixTimelineGapError::Sdk)?;
         let outcome = match result.outcome {
             RoomTimelineGapRepairOutcome::Stale => MatrixTimelineGapRepairOutcome::Stale,
             RoomTimelineGapRepairOutcome::Deferred {
@@ -765,29 +755,26 @@ impl MatrixClientSession {
         let Ok((cache, _drop_handles)) = event_cache.room(room.room_id()).await else {
             return failed_live_tail_refresh_result();
         };
-        let started = std::time::Instant::now();
-        let before = persisted_read_sample(self).await;
-        let result = cache
-            .pagination()
-            .refresh_live_tail_with_projection(
-                event_limit,
-                matrix_sdk::event_cache::RoomTimelineGapProjectionId {
-                    actor_generation,
-                    repair_generation: operation_generation,
-                },
-                cancellation.inner,
-            )
-            .await;
-        let after = persisted_read_sample(self).await;
-        let mapped = map_live_tail_refresh_result(result);
-        record_persisted_read_delta(
+        let pagination = cache.pagination();
+        measure_history_reads(
             HistoryOrigin::GapRepair,
-            before,
-            after,
-            started.elapsed(),
-            mapped.returned_events as u64,
-        );
-        mapped
+            async {
+                map_live_tail_refresh_result(
+                    pagination
+                        .refresh_live_tail_with_projection(
+                            event_limit,
+                            matrix_sdk::event_cache::RoomTimelineGapProjectionId {
+                                actor_generation,
+                                repair_generation: operation_generation,
+                            },
+                            cancellation.inner,
+                        )
+                        .await,
+                )
+            },
+            |result| result.returned_events as u64,
+        )
+        .await
     }
 }
 
@@ -826,7 +813,6 @@ pub type MatrixTimelineUpdateStream = Pin<Box<dyn Stream<Item = Vec<MatrixTimeli
 
 pub struct MatrixTimelineSubscription {
     room_id: String,
-    session: MatrixClientSession,
     timeline: Arc<matrix_sdk_ui::Timeline>,
     initial_items: Vec<MatrixTimelineItem>,
     updates: MatrixTimelineUpdateStream,
@@ -834,28 +820,18 @@ pub struct MatrixTimelineSubscription {
 
 #[derive(Clone)]
 pub struct MatrixTimelinePaginationHandle {
-    session: MatrixClientSession,
     timeline: Arc<matrix_sdk_ui::Timeline>,
 }
 
 impl MatrixTimelinePaginationHandle {
     pub async fn paginate_backwards(&self, event_count: u16) -> Result<bool, MatrixTimelineError> {
-        let started = std::time::Instant::now();
-        let before = persisted_read_sample(&self.session).await;
-        let result = self
-            .timeline
-            .paginate_backwards(event_count)
-            .await
-            .map_err(|_| MatrixTimelineError::Sdk);
-        let after = persisted_read_sample(&self.session).await;
-        record_persisted_read_delta(
+        measure_history_reads(
             HistoryOrigin::Pagination,
-            before,
-            after,
-            started.elapsed(),
-            0,
-        );
-        result
+            self.timeline.paginate_backwards(event_count),
+            |_| 0,
+        )
+        .await
+        .map_err(|_| MatrixTimelineError::Sdk)
     }
 }
 
@@ -879,7 +855,6 @@ impl MatrixTimelineSubscription {
 
     pub fn pagination_handle(&self) -> MatrixTimelinePaginationHandle {
         MatrixTimelinePaginationHandle {
-            session: self.session.clone(),
             timeline: self.timeline.clone(),
         }
     }
@@ -1028,27 +1003,29 @@ pub async fn subscribe_room_timeline(
     session: &MatrixClientSession,
     room_id: &str,
 ) -> Result<MatrixTimelineSubscription, MatrixTimelineError> {
-    let started = std::time::Instant::now();
-    let before = persisted_read_sample(session).await;
     let room = timeline_room(session, room_id)?;
-    let timeline = matrix_sdk_ui::timeline::TimelineBuilder::new(&room)
-        .build()
-        .await
-        .map_err(|_| MatrixTimelineError::Sdk)?;
-    let timeline = Arc::new(timeline);
-    let (items, updates) = timeline.subscribe().await;
-    let initial_items = items
-        .iter()
-        .filter_map(|item| matrix_timeline_item_from_ui(room_id, item))
-        .collect::<Vec<_>>();
-    let after = persisted_read_sample(session).await;
-    record_persisted_read_delta(
+    let (timeline, initial_items, updates) = measure_history_reads(
         HistoryOrigin::Hydration,
-        before,
-        after,
-        started.elapsed(),
-        initial_items.len() as u64,
-    );
+        async {
+            let timeline = matrix_sdk_ui::timeline::TimelineBuilder::new(&room)
+                .build()
+                .await
+                .map_err(|_| MatrixTimelineError::Sdk)?;
+            let timeline = Arc::new(timeline);
+            let (items, updates) = timeline.subscribe().await;
+            let initial_items = items
+                .iter()
+                .filter_map(|item| matrix_timeline_item_from_ui(room_id, item))
+                .collect::<Vec<_>>();
+            Ok((timeline, initial_items, updates))
+        },
+        |result: &Result<(_, Vec<MatrixTimelineItem>, _), MatrixTimelineError>| {
+            result
+                .as_ref()
+                .map_or(0, |(_, items, _)| items.len() as u64)
+        },
+    )
+    .await?;
     let update_room_id = room_id.to_owned();
     let updates = updates
         .map(move |diffs| matrix_timeline_updates_from_diffs(&update_room_id, diffs))
@@ -1056,7 +1033,6 @@ pub async fn subscribe_room_timeline(
 
     Ok(MatrixTimelineSubscription {
         room_id: room_id.to_owned(),
-        session: session.clone(),
         timeline,
         initial_items,
         updates,
@@ -1068,8 +1044,19 @@ pub async fn room_timeline_visible_items(
     room_id: &str,
     backfill_event_count: u16,
 ) -> Result<Vec<MatrixTimelineItem>, MatrixTimelineError> {
-    let started = std::time::Instant::now();
-    let before = persisted_read_sample(session).await;
+    measure_history_reads(
+        HistoryOrigin::Hydration,
+        load_visible_timeline_items(session, room_id, backfill_event_count),
+        |items| items.as_ref().map_or(0, |items| items.len() as u64),
+    )
+    .await
+}
+
+async fn load_visible_timeline_items(
+    session: &MatrixClientSession,
+    room_id: &str,
+    backfill_event_count: u16,
+) -> Result<Vec<MatrixTimelineItem>, MatrixTimelineError> {
     let room = timeline_room(session, room_id)?;
     let timeline = matrix_sdk_ui::timeline::TimelineBuilder::new(&room)
         .build()
@@ -1081,14 +1068,6 @@ pub async fn room_timeline_visible_items(
         .filter_map(|item| matrix_timeline_item_from_ui(room_id, item))
         .collect::<Vec<_>>();
     if !items.is_empty() || backfill_event_count == 0 {
-        let after = persisted_read_sample(session).await;
-        record_persisted_read_delta(
-            HistoryOrigin::Hydration,
-            before,
-            after,
-            started.elapsed(),
-            items.len() as u64,
-        );
         return Ok(items);
     }
 
@@ -1118,14 +1097,6 @@ pub async fn room_timeline_visible_items(
         }
     }
 
-    let after = persisted_read_sample(session).await;
-    record_persisted_read_delta(
-        HistoryOrigin::Hydration,
-        before,
-        after,
-        started.elapsed(),
-        items.len() as u64,
-    );
     Ok(items)
 }
 

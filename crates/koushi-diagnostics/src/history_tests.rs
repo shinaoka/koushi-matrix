@@ -27,9 +27,6 @@ fn ledger_aggregates_by_origin_and_exports_only_nonzero_metrics() {
     ledger.record_work(
         HistoryOrigin::Crawler,
         HistoryWorkSample {
-            sqlite_rows: 7,
-            sqlite_bytes: 1_024,
-            decoded_bodies: 7,
             statement_work: 3,
             metadata_rows: 2,
             chain_hops: 4,
@@ -37,6 +34,27 @@ fn ledger_aggregates_by_origin_and_exports_only_nonzero_metrics() {
             elapsed_micros: 250,
             ..HistoryWorkSample::default()
         },
+    );
+    ledger.record_store_read(
+        HistoryOrigin::Crawler,
+        HistoryStoreRead {
+            operation: HistoryStoreOperation::Tail,
+            nested: false,
+            body_opens: 1,
+            rows: 7,
+            bytes: 1_024,
+            repeated_chunks: 1,
+            changed_chunks: 0,
+            elapsed_micros: 20,
+        },
+    );
+    assert_eq!(
+        ledger.value(HistoryOrigin::Crawler, HistoryMetric::StoreTailReads),
+        1
+    );
+    assert_eq!(
+        ledger.value(HistoryOrigin::Crawler, HistoryMetric::StoreRepeatedChunks),
+        1
     );
     ledger.increment(HistoryOrigin::Crawler, HistoryMetric::CrawlerAttempts);
     ledger.increment(HistoryOrigin::Pagination, HistoryMetric::ElapsedMicros);

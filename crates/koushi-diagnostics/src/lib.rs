@@ -14,9 +14,9 @@ pub use change_ledger::DiagnosticChangeLedger;
 
 mod history;
 pub use history::{
-    HistoryCounterLedger, HistoryMetric, HistoryOrigin, HistoryWorkSample, history_metric_value,
-    increment_history_metric, process_cpu_nanos, record_history_metric, record_history_work,
-    reset_history_metrics,
+    HistoryCounterLedger, HistoryMetric, HistoryOrigin, HistoryStoreOperation, HistoryStoreRead,
+    HistoryWorkSample, history_metric_value, increment_history_metric, process_cpu_nanos,
+    record_history_metric, record_history_store_read, record_history_work, reset_history_metrics,
 };
 
 pub const DEFAULT_DIAGNOSTIC_CAPACITY: usize = 10_000;

@@ -27,8 +27,10 @@ pub use contact_security::{
 };
 
 mod e2ee;
+mod history_reads;
 mod image_packs;
 
+pub use history_reads::{attribute_history_reads, measure_history_reads};
 pub use image_packs::{
     LEGACY_ROOM_EMOTES_STATE_TYPE, MAX_IMAGE_PACK_UPLOAD_BYTES, ROOM_IMAGE_PACK_STATE_TYPE,
     USER_EMOTES_ACCOUNT_DATA_TYPE, add_image_to_pack, build_sticker_event_content,
@@ -225,11 +227,10 @@ pub use search::{
     cached_invalid_replacement_ids, cached_redacted_event_ids, index_room_events_now,
     index_room_events_now_for_origin, index_room_events_now_for_origin_committed,
     live_search_batch_delay, live_search_pending_deadlines, merge_room_index,
-    merge_room_index_for_origin, persisted_event_read_diagnostics, persisted_read_sample,
-    persisted_room_event_page, persisted_room_event_page_validated, record_persisted_read_delta,
-    resolve_cached_message, resolve_persisted_gap, search_message_candidates,
-    search_message_candidates_blocking, search_message_candidates_scoped,
-    validate_persisted_room_cursor,
+    merge_room_index_for_origin, persisted_event_read_diagnostics, persisted_room_event_page,
+    persisted_room_event_page_validated, resolve_cached_message, resolve_persisted_gap,
+    search_message_candidates, search_message_candidates_blocking,
+    search_message_candidates_scoped, validate_persisted_room_cursor,
 };
 
 pub use sync::{

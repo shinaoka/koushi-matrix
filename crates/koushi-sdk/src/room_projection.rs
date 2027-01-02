@@ -3397,14 +3397,19 @@ async fn matrix_room_cached_conversation_activity(
         .ok()?;
     // #2614: an unloaded room keeps nothing in memory; read its persisted
     // tail transiently (a bounded number of stored chunks, never resident).
-    event_cache
-        .rfind_map_event_with_store_by(
+    match event_cache
+        .rfind_map_event_until_gap_by(
             CACHED_ACTIVITY_MAX_STORED_CHUNKS,
             matrix_conversation_activity_from_timeline_event,
         )
         .await
-        .ok()
-        .flatten()
+        .ok()?
+    {
+        matrix_sdk::event_cache::RFindMapOutcome::Found(activity) => Some(activity),
+        matrix_sdk::event_cache::RFindMapOutcome::ReachedGap
+        | matrix_sdk::event_cache::RFindMapOutcome::ReachedStart
+        | matrix_sdk::event_cache::RFindMapOutcome::ReachedLimit => None,
+    }
 }
 
 fn matrix_conversation_activity_from_timeline_event(

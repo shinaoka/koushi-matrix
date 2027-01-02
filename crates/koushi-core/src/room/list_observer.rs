@@ -2514,4 +2514,6 @@ impl RoomActor {
 #[cfg(test)]
 mod projection_cache_tests;
 #[cfg(test)]
+mod read_budget_tests;
+#[cfg(test)]
 mod tests;

@@ -105,7 +105,6 @@ use super::thread_projection::ThreadAttentionBatchProvenance;
 const TIMELINE_ACTOR_CONTROL_QUEUE_CAPACITY: usize = 16;
 
 async fn subscribe_timeline_with_history(
-    session: &MatrixClientSession,
     timeline: Arc<Timeline>,
 ) -> (
     eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
@@ -114,18 +113,12 @@ async fn subscribe_timeline_with_history(
     > + Send
     + use<>,
 ) {
-    let started = std::time::Instant::now();
-    let before = koushi_sdk::persisted_read_sample(session).await;
-    let (items, stream) = koushi_timeline_subscribe(timeline).await;
-    let after = koushi_sdk::persisted_read_sample(session).await;
-    koushi_sdk::record_persisted_read_delta(
+    koushi_sdk::measure_history_reads(
         koushi_diagnostics::HistoryOrigin::Hydration,
-        before,
-        after,
-        started.elapsed(),
-        items.len() as u64,
-    );
-    (items, stream)
+        koushi_timeline_subscribe(timeline),
+        |(items, _)| items.len() as u64,
+    )
+    .await
 }
 
 /// #1634: whether beginning the foreground gap demand inspects gaps now. A
@@ -2146,7 +2139,7 @@ impl TimelineActor {
         // Subscribe to the SDK timeline to get initial items + diff stream.
         let subscribe_started = Some(startup_trace::now());
         let (mut initial_sdk_items, mut diff_stream) =
-            subscribe_timeline_with_history(&session, timeline.clone()).await;
+            subscribe_timeline_with_history(timeline.clone()).await;
         startup_trace::trace_phase_items(
             StartupPhase::TimelineSubscribe,
             subscribe_started,
@@ -2200,7 +2193,7 @@ impl TimelineActor {
                     if account_work.is_selected_room_claim_current() {
                         let resubscribe_started = Some(startup_trace::now());
                         let (hydrated_items, hydrated_stream) =
-                            subscribe_timeline_with_history(&session, timeline.clone()).await;
+                            subscribe_timeline_with_history(timeline.clone()).await;
                         startup_trace::trace_phase_items(
                             StartupPhase::TimelineSubscribe,
                             resubscribe_started,
@@ -2264,19 +2257,12 @@ impl TimelineActor {
                     );
                     let paginate_started = Some(startup_trace::now());
                     let trace_started = Some(std::time::Instant::now());
-                    let read_started = std::time::Instant::now();
-                    let read_before = koushi_sdk::persisted_read_sample(&session).await;
-                    let outcome = timeline
-                        .paginate_backwards(INITIAL_EMPTY_ROOM_BACKFILL_EVENT_COUNT)
-                        .await;
-                    let read_after = koushi_sdk::persisted_read_sample(&session).await;
-                    koushi_sdk::record_persisted_read_delta(
+                    let outcome = koushi_sdk::measure_history_reads(
                         koushi_diagnostics::HistoryOrigin::Hydration,
-                        read_before,
-                        read_after,
-                        read_started.elapsed(),
-                        0,
-                    );
+                        timeline.paginate_backwards(INITIAL_EMPTY_ROOM_BACKFILL_EVENT_COUNT),
+                        |_| 0,
+                    )
+                    .await;
                     let outcome_token = match &outcome {
                         Ok(true) => "end_reached",
                         Ok(false) => "idle",
@@ -2309,7 +2295,7 @@ impl TimelineActor {
                 }
                 let resubscribe_started = Some(startup_trace::now());
                 let (hydrated_items, hydrated_stream) =
-                    subscribe_timeline_with_history(&session, timeline.clone()).await;
+                    subscribe_timeline_with_history(timeline.clone()).await;
                 startup_trace::trace_phase_items(
                     StartupPhase::TimelineSubscribe,
                     resubscribe_started,

@@ -195,23 +195,16 @@ pub fn sync_once_blocking(session: &MatrixClientSession) -> Result<(), MatrixSyn
 
 #[cfg(any(test, feature = "test-hooks", feature = "smoke"))]
 pub async fn sync_once(session: &MatrixClientSession) -> Result<(), MatrixSyncError> {
-    let started = std::time::Instant::now();
-    let before = crate::search::persisted_read_sample(session).await;
-    let result = session
-        .client()
-        .sync_once(matrix_sdk::config::SyncSettings::default())
-        .await
-        .map(|_| ())
-        .map_err(|_| MatrixSyncError::Sdk);
-    let after = crate::search::persisted_read_sample(session).await;
-    crate::search::record_persisted_read_delta(
+    crate::history_reads::measure_history_reads(
         koushi_diagnostics::HistoryOrigin::Sync,
-        before,
-        after,
-        started.elapsed(),
-        0,
-    );
-    result
+        session
+            .client()
+            .sync_once(matrix_sdk::config::SyncSettings::default()),
+        |_| 0,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|_| MatrixSyncError::Sdk)
 }
 
 /// Close every SDK store connection for a session before deleting its keyed
